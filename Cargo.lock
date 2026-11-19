@@ -4998,6 +4998,7 @@ dependencies = [
 [[package]]
 name = "wrat-core"
 version = "0.2.0"
+source = "git+https://github.com/egesecgin/wrat?branch=main#9a5953f9f5c1a2ed58b911774b8eb4d0850bccb6"
 dependencies = [
  "arboard",
  "cpal",

@@ -1,0 +1,4 @@
+# Fetch git dependencies with the system git, so whatever credentials it has
+# (a credential helper, an SSH key) are the ones used.
+[net]
+git-fetch-with-cli = true
