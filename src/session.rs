@@ -110,6 +110,20 @@ pub fn capsule_graph(size: &str) -> (f32, f32) {
     (w - 86.0, h - 14.0)
 }
 
+/// Points. The display's outer size: what was asked for, within reason.
+pub fn display_size(asked: (f32, f32)) -> (f32, f32) {
+    (asked.0.clamp(220.0, 640.0), asked.1.clamp(160.0, 480.0))
+}
+
+pub const DISPLAY_PAD: f32 = 10.0;
+pub const DISPLAY_BAR: f32 = 38.0;
+
+/// Points. The part of the display the graph gets.
+pub fn display_graph(asked: (f32, f32)) -> (f32, f32) {
+    let (w, h) = display_size(asked);
+    (w - 2.0 * DISPLAY_PAD, h - DISPLAY_PAD - DISPLAY_BAR)
+}
+
 /// Points. The main window's graph.
 pub const STAGE: (f32, f32) = (520.0, 150.0);
 /// Images are drawn at twice their point size, crisp on any display.
@@ -215,8 +229,11 @@ impl Session {
         loop {
             // Asleep unless something moves: an idle wrat costs nothing.
             let stage_moving = self.stage_px.is_some() && (self.done_fx.is_some() || self.settle_stage.is_some());
-            let wait = if self.capture.is_some() || self.preview || stage_moving {
+            let wait = if self.capture.is_some() || stage_moving {
                 Some(Duration::from_millis(16))
+            } else if self.preview {
+                // A sample on made-up sound: half the frames are plenty.
+                Some(Duration::from_millis(33))
             } else if self.job.is_some() || self.settle_at.is_some() {
                 Some(Duration::from_millis(50))
             } else {

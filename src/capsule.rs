@@ -4,7 +4,7 @@
 //! you three things: it hears you, how long you have been going, and what
 //! became of your words.
 
-use crate::session::{capsule_graph, capsule_size, Cmd, Phase, Status};
+use crate::session::{capsule_graph, capsule_size, display_graph, display_size, Cmd, Phase, Status, DISPLAY_BAR, DISPLAY_PAD};
 use rune::tok::{type_, TextStyle};
 use rune::{col, el, row, text, Color, Cx, El, LiveText, LoopSpec, Pixels, PopupItem, PopupMenu, Tx};
 
@@ -27,7 +27,13 @@ pub struct Capsule {
     /// Bring the main window forward.
     pub open_main: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Grow into the stage window.
-    pub expand: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// "pill" or "stage": the capsule, or the display with the graph filling it.
+    pub mode: String,
+    /// The display's size as asked for, its graph, and the view's id.
+    pub display: (f32, f32),
+    pub big: Pixels,
+    pub view: String,
+    pub set_mode: Option<Arc<dyn Fn(Option<&'static str>) + Send + Sync>>,
 }
 
 impl Capsule {
@@ -72,6 +78,9 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
     let (w, h) = capsule_size(&c.size);
     let pal = wrat_core::palette::by_name(&c.theme);
     let accent = srgb(pal.rgb(0.85));
+    if c.mode == "stage" {
+        return col().key("capsule").w_full().h_full().center().child(display(c, accent));
+    }
     let big = c.size == "large";
     let label = if big { type_::BODY } else { type_::LABEL };
 
@@ -162,31 +171,107 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
         .border(1.0, INK.alpha(0.13))
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
         .motion(rune::tok::motion::SNAPPY)
-        .on_press(|c: &mut Capsule| c.send(Cmd::Toggle(None)))
-        .on_secondary_press(|c: &mut Capsule, press, tx: &mut Tx| {
-            let recording = c.status.phase == Phase::Recording;
-            let menu = PopupMenu::new()
-                .item(PopupItem::new("cancel", "Discard this take").enabled(recording))
-                .separator()
-                .item(PopupItem::new("expand", "Show as a window"))
-                .item(PopupItem::new("open", "Open wrat"));
-            tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked.as_deref() {
-                Some("cancel") => c.send(Cmd::Cancel),
-                Some("expand") => {
-                    if let Some(expand) = &c.expand {
-                        expand();
-                    }
-                }
-                Some("open") => {
-                    if let Some(open) = &c.open_main {
-                        open();
-                    }
-                }
-                _ => {}
-            });
-        })
         .child(body);
-    col().key("capsule").w_full().h_full().center().child(pill)
+    col().key("capsule").w_full().h_full().center().child(interactive(pill))
+}
+
+/// The display: the graph with room to move, the state on a strip under it.
+fn display(c: &Capsule, accent: Color) -> El {
+    let (w, h) = display_size(c.display);
+    let (gw, gh) = display_graph(c.display);
+    let state = match &c.status.phase {
+        Phase::Recording => row()
+            .key("state")
+            .gap(8.0)
+            .center_y()
+            .child(el().key("dot").size(8.0, 8.0).radius(4.0).fill(rune::oklch(0.66, 0.22, 25.0)).looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0)))
+            .child(text("0:00").key("clock").live_text(&c.clock).font(TABULAR).color(INK.alpha(0.92))),
+        Phase::Transcribing { polishing } => row()
+            .key("state")
+            .gap(10.0)
+            .center_y()
+            .child(dots(accent))
+            .child(text(if *polishing { "Cleaning up" } else { "Transcribing" }).key("label").font(type_::LABEL).color(INK.alpha(0.92))),
+        Phase::Done { pasted } => row()
+            .key("state")
+            .gap(8.0)
+            .center_y()
+            .child(badge("✓", rune::oklch(0.74, 0.17, 150.0)))
+            .child(text(if *pasted { "Pasted" } else { "Copied" }).key("label").font(type_::LABEL).color(INK.alpha(0.95))),
+        Phase::Failed(why) => row()
+            .key("state")
+            .gap(8.0)
+            .center_y()
+            .child(badge("!", rune::oklch(0.8, 0.15, 80.0)))
+            .child(text(short(why)).key("label").font(type_::LABEL).color(INK.alpha(0.92)).truncate()),
+        Phase::Idle => row()
+            .key("state")
+            .gap(8.0)
+            .center_y()
+            .child(mark(accent, 13.0))
+            .child(text("wrat").key("label").font(type_::LABEL).color(INK.alpha(0.9)))
+            .children((!c.hint.is_empty()).then(|| text(c.hint.clone()).key("hint").font(type_::LABEL).color(INK.alpha(0.5)))),
+    };
+    let view_name = crate::viz::VIEWS.iter().find(|(id, _)| *id == c.view).map(|(_, name)| *name).unwrap_or("");
+    let card = col()
+        .key("display")
+        .role("button")
+        .label(match c.status.phase {
+            Phase::Recording => "Stop and transcribe",
+            _ => "Start dictation",
+        })
+        .size(w, h)
+        .radius(20.0)
+        .fill(rune::oklch(0.15, 0.012, 285.0).alpha(0.97))
+        .border(1.0, INK.alpha(0.13))
+        .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
+        .items_center()
+        .child(el().key("top").h(DISPLAY_PAD).w_full())
+        .child(el().key("graph").size(gw, gh).pixels(&c.big))
+        .child(
+            row()
+                .key("bar")
+                .h(DISPLAY_BAR)
+                .w_full()
+                .px(14.0)
+                .center_y()
+                .child(state)
+                .child(el().key("gap").grow(1.0))
+                .child(text(view_name).key("view").font(type_::LABEL).color(INK.alpha(0.42))),
+        );
+    interactive(card)
+}
+
+/// What a click and a right-click do, the same on the capsule and the display.
+fn interactive(el: El) -> El {
+    el.on_press(|c: &mut Capsule| c.send(Cmd::Toggle(None))).on_secondary_press(|c: &mut Capsule, press, tx: &mut Tx| {
+        let recording = c.status.phase == Phase::Recording;
+        let display = c.mode == "stage";
+        let menu = PopupMenu::new()
+            .item(PopupItem::new("cancel", "Discard this take").enabled(recording))
+            .separator()
+            .item(PopupItem::new("view", "Next view"))
+            .item(PopupItem::new("colors", "Next colors"))
+            .item(PopupItem::new("mode", if display { "Show as a capsule" } else { "Show as a display" }))
+            .separator()
+            .item(PopupItem::new("open", "Open wrat"));
+        tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked.as_deref() {
+            Some("cancel") => c.send(Cmd::Cancel),
+            Some("view") => c.send(Cmd::NextView),
+            Some("colors") => c.send(Cmd::NextColors),
+            Some("mode") => {
+                if let Some(set_mode) = &c.set_mode {
+                    set_mode(None);
+                }
+            }
+            Some("open") => {
+                if let Some(open) = &c.open_main {
+                    open();
+                }
+            }
+            _ => {}
+        });
+    })
 }
 
 /// Three dots taking turns, the universal "working on it".
@@ -254,6 +339,22 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         hint: "⌃⇧".to_string(),
         tx: None,
         open_main: None,
-        expand: None,
+        mode: "pill".to_string(),
+        display: (360.0, 280.0),
+        big: Pixels::new(),
+        view: view.to_string(),
+        set_mode: None,
     }
+}
+
+/// The display on made-up sound, for previews and snapshots.
+pub fn demo_display(phase: Phase, view: &str, theme: &str, size: (f32, f32)) -> Capsule {
+    let mut c = demo(phase, "medium", theme, view);
+    let (gw, gh) = display_graph(size);
+    let (pw, ph) = ((gw * 2.0) as usize, (gh * 2.0) as usize);
+    let signal = crate::viz::demo_signal(2.6);
+    c.big.set(pw as u32, ph as u32, crate::viz::render(view, &signal, wrat_core::palette::by_name(theme), pw, ph, 2.0));
+    c.mode = "stage".to_string();
+    c.display = size;
+    c
 }

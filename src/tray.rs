@@ -20,7 +20,7 @@ const ITEMS: [(&str, &str, Pick); 6] = [
     ("system", "Record system audio", Pick::System),
     ("both", "Record mic + system audio", Pick::Both),
     ("open", "Open wrat", Pick::Open),
-    ("stage", "Show as a window", Pick::Stage),
+    ("stage", "Switch capsule / display", Pick::Stage),
     ("quit", "Quit wrat", Pick::Quit),
 ];
 

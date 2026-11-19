@@ -32,7 +32,7 @@ const TABS: [(Tab, &str, &str); 6] = [
     (Tab::Look, "look", "Look"),
     (Tab::Engine, "engine", "Speech"),
     (Tab::Shortcuts, "shortcuts", "Shortcuts"),
-    (Tab::Cleanup, "cleanup", "Clean-up"),
+    (Tab::Cleanup, "cleanup", "Post-processing"),
 ];
 
 /// The four hotkeys, in config order.
@@ -133,6 +133,11 @@ impl Studio {
         self.models = engine::models(&self.cfg.engine);
         self.history = history::load();
         self.usage = history::recordings_usage();
+    }
+
+    /// The page in front has the sample graph on it: only then is it drawn.
+    pub fn shows_graph(&self) -> bool {
+        matches!(self.tab, Tab::Home | Tab::Look)
     }
 
     pub fn send(&self, cmd: Cmd) {
@@ -370,6 +375,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
                 .hover(t.hover)
                 .on_press_tx(move |s: &mut Studio, tx: &mut Tx| {
                     s.tab = tab;
+                    s.send(Cmd::Preview(s.shows_graph()));
                     if s.capturing.take().is_some() {
                         // Walked away mid-recording: the shortcuts work again.
                         s.listen();
@@ -709,36 +715,38 @@ fn look(s: &Studio, p: Ink) -> El {
             p,
             "shape",
             "Shape",
-            vec![setting(p, "mode", "Shown as", "", segmented(p, "mode", &[("pill", "Capsule"), ("stage", "Window")], &d.mode, |s, v| {
+            vec![setting(p, "mode", "Shown as", "", segmented(p, "mode", &[("pill", "Capsule"), ("stage", "Display")], &d.mode, |s, v| {
                 s.cfg.desk.mode = v.to_string();
                 s.changed();
             }), None)],
         ));
-    if d.mode != "stage" {
-        page = page.child(section(
-            p,
-            "capsule",
-            "Capsule",
-            vec![
-                setting(p, "size", "Size", "", segmented(p, "size", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], &d.size, |s, v| {
-                    s.cfg.desk.size = v.to_string();
-                    s.changed();
-                }), None),
-                setting(p, "edge", "Edge", "", segmented(p, "edge", &[("top", "Top"), ("bottom", "Bottom")], &d.edge, |s, v| {
-                    s.cfg.desk.edge = v.to_string();
-                    s.changed();
-                }), None),
-                setting(p, "align", "Position", "", segmented(p, "align", &[("left", "Left"), ("center", "Center"), ("right", "Right")], &d.align, |s, v| {
-                    s.cfg.desk.align = v.to_string();
-                    s.changed();
-                }), None),
-                setting(p, "show", "Visible", "", segmented(p, "show", &[("recording", "While recording"), ("always", "Always")], &d.show, |s, v| {
-                    s.cfg.desk.show = v.to_string();
-                    s.changed();
-                }), None),
-            ],
-        ));
+    let display = d.mode == "stage";
+    let mut place = vec![if display {
+        setting(p, "display-size", "Size", "", segmented(p, "display-size", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], display_id(d.stage), |s, v| {
+            s.cfg.desk.stage = DISPLAYS.iter().find(|(id, _)| *id == v).map(|(_, size)| *size).unwrap_or(DISPLAYS[1].1);
+            s.changed();
+        }), None)
+    } else {
+        setting(p, "size", "Size", "", segmented(p, "size", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], &d.size, |s, v| {
+            s.cfg.desk.size = v.to_string();
+            s.changed();
+        }), None)
+    }];
+    place.push(setting(p, "edge", "Edge", "", segmented(p, "edge", &[("top", "Top"), ("bottom", "Bottom")], &d.edge, |s, v| {
+        s.cfg.desk.edge = v.to_string();
+        s.changed();
+    }), None));
+    place.push(setting(p, "align", "Position", "", segmented(p, "align", &[("left", "Left"), ("center", "Center"), ("right", "Right")], &d.align, |s, v| {
+        s.cfg.desk.align = v.to_string();
+        s.changed();
+    }), None));
+    if !display {
+        place.push(setting(p, "show", "Visible", "", segmented(p, "show", &[("recording", "While recording"), ("always", "Always")], &d.show, |s, v| {
+            s.cfg.desk.show = v.to_string();
+            s.changed();
+        }), None));
     }
+    page = page.child(section(p, "capsule", if display { "Display" } else { "Capsule" }, place));
     page.child(section(
         p,
         "window",
@@ -748,6 +756,17 @@ fn look(s: &Studio, p: Ink) -> El {
             s.changed();
         }), None)],
     ))
+}
+
+/// The display's sizes, in points.
+const DISPLAYS: [(&str, (f32, f32)); 3] = [("small", (280.0, 210.0)), ("medium", (380.0, 290.0)), ("large", (540.0, 400.0))];
+
+fn display_id(size: (f32, f32)) -> &'static str {
+    match size.0 {
+        w if w < 330.0 => "small",
+        w if w < 460.0 => "medium",
+        _ => "large",
+    }
 }
 
 /// One line per model for the picker: its name, what it is, and whether it is
@@ -1002,25 +1021,26 @@ fn shortcuts(s: &Studio, p: Ink) -> El {
 fn cleanup(s: &Studio, p: Ink) -> El {
     let c = &s.cfg.polish;
     let on = !c.backend.is_empty();
-    let backend = if on { polish::backend_label(&c.backend).to_string() } else { "Off".to_string() };
     let style = if c.style.is_empty() { "clean".to_string() } else { c.style.clone() };
     let style_says = polish::STYLES.iter().find(|(id, ..)| *id == style).map(|(.., says)| *says).unwrap_or("");
     let model = polish::model_for(&s.cfg, &c.backend);
-    let needs_key = on && engine::is_cloud(&c.backend) && s.cfg.api_key_for(&c.backend).is_none();
+    let needs_key = on && polish::needs_key(&c.backend) && s.cfg.api_key_for(&c.backend).is_none();
 
-    let mut rewrite = vec![setting(p, "backend", "Model runs on", "", picker(p, "backend-pick", &backend, |s: &mut Studio, tx: &mut Tx| {
-        let options: Vec<(String, String)> = polish::BACKENDS.iter().map(|b| (b.to_string(), if b.is_empty() { "Off".to_string() } else { polish::backend_label(b).to_string() })).collect();
-        let current = s.cfg.polish.backend.clone();
-        tx.popup_menu(PopupMenu::picker(options, &current), "backend-pick", |s: &mut Studio, picked, _| {
-            if let Some(id) = picked {
-                s.cfg.polish.backend = id.to_string();
-                s.trial = None;
-                s.note.clear();
-                s.changed();
-                s.refresh_polish_models();
-            }
-        });
-    }), None)];
+    // Every place it can run, in sight: one click turns the rewrite on.
+    let mut rewrite = vec![col().key("backend").px(space::S3).py(10.0).gap(8.0).child(text("Runs on").font(type_::BODY).color(p.t.text)).child(chips(
+        p,
+        "run-on",
+        &PROVIDERS,
+        &c.backend,
+        |s: &mut Studio, id| {
+            s.cfg.polish.backend = id.to_string();
+            s.trial = None;
+            s.note.clear();
+            s.changed();
+            s.refresh_polish_models();
+        },
+    ))];
+    let mut voice: Vec<El> = Vec::new();
     if on {
         if c.backend == "custom" {
             rewrite.push(key_row(p, "url-row", &s.base_url, "http://localhost:1234/v1", |s: &mut Studio| &mut s.base_url, |s: &mut Studio| {
@@ -1067,19 +1087,36 @@ fn cleanup(s: &Studio, p: Ink) -> El {
                 _ => "Could not list models.",
             }));
         }
-        rewrite.push(setting(p, "style", "Style", style_says, picker(p, "style-pick", &style, |s: &mut Studio, tx: &mut Tx| {
-            let options: Vec<(String, String)> = polish::STYLES.iter().map(|(id, ..)| (id.to_string(), id.to_string())).collect();
-            let current = if s.cfg.polish.style.is_empty() { "clean".to_string() } else { s.cfg.polish.style.clone() };
-            tx.popup_menu(PopupMenu::picker(options, &current), "style-pick", |s: &mut Studio, picked, _| {
-                if let Some(id) = picked {
+        let styles: Vec<(&'static str, &'static str)> = polish::STYLES.iter().map(|(id, name, _)| (*id, *name)).collect();
+        voice.push(
+            col()
+                .key("style")
+                .px(space::S3)
+                .py(10.0)
+                .gap(8.0)
+                .child(text("Style").font(type_::BODY).color(p.t.text))
+                .child(chips(p, "style", &styles, &style, |s: &mut Studio, id| {
                     s.cfg.polish.style = id.to_string();
+                    s.trial = None;
+                    s.changed();
+                }))
+                .child(text(style_says.to_string()).key("style-says").font(TextStyle::new(12.0, 400.0).lh(18.0)).color(p.t.text_secondary).wrap()),
+        );
+        let translate = if c.translate.is_empty() { "Off".to_string() } else { c.translate.clone() };
+        voice.push(setting(p, "translate", "Translate to", "", picker(p, "translate-pick", &translate, |s: &mut Studio, tx: &mut Tx| {
+            let mut options = vec![(String::new(), "Off".to_string())];
+            options.extend(polish::TRANSLATE.iter().map(|l| (l.to_string(), l.to_string())));
+            let current = s.cfg.polish.translate.clone();
+            tx.popup_menu(PopupMenu::picker(options, &current), "translate-pick", |s: &mut Studio, picked, _| {
+                if let Some(id) = picked {
+                    s.cfg.polish.translate = id.to_string();
                     s.trial = None;
                     s.changed();
                 }
             });
         }), None));
         let dirty = s.instructions.text.trim() != c.instructions.trim();
-        rewrite.push(
+        voice.push(
             col()
                 .key("instructions-block")
                 .px(space::S3)
@@ -1109,7 +1146,7 @@ fn cleanup(s: &Studio, p: Ink) -> El {
                 ),
         );
         if let Some(result) = &s.trial {
-            rewrite.push(match result {
+            voice.push(match result {
                 Ok(out) => col()
                     .key("trial")
                     .px(space::S3)
@@ -1125,7 +1162,9 @@ fn cleanup(s: &Studio, p: Ink) -> El {
     col()
         .key("cleanup")
         .gap(16.0)
-        .child(heading(p, "Clean-up", ""))
+        .child(heading(p, "Post-processing", ""))
+        .child(section(p, "rewrite", "Rewrite with AI", rewrite))
+        .children((!voice.is_empty()).then(|| section(p, "voice", "How it writes", voice)))
         .child(section(
             p,
             "quick",
@@ -1135,7 +1174,6 @@ fn cleanup(s: &Studio, p: Ink) -> El {
                 s.changed();
             }))],
         ))
-        .child(section(p, "rewrite", "Rewrite", rewrite))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(
             p,
@@ -1147,6 +1185,44 @@ fn cleanup(s: &Studio, p: Ink) -> El {
                 setting(p, "app-styles", "Style per app", "", button(p, "open-styles", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::app_styles_path())), None),
             ],
         ))
+}
+
+/// Where the rewrite can run, hosted ones first.
+const PROVIDERS: [(&str, &str); 9] = [
+    ("", "Off"),
+    ("groq", "Groq"),
+    ("openai", "OpenAI"),
+    ("xai", "xAI Grok"),
+    ("mistral", "Mistral"),
+    ("fireworks", "Fireworks"),
+    ("ollama", "Ollama"),
+    ("mlx", "MLX"),
+    ("custom", "Custom server"),
+];
+
+/// A block of choices, all in sight, one of them on.
+fn chips(p: Ink, key: &str, options: &[(&'static str, &'static str)], current: &str, set: fn(&mut Studio, &'static str)) -> El {
+    let mut block = row().key(format!("{key}-chips")).role("radiogroup").flex_wrap().gaps(6.0, 6.0);
+    for &(id, title) in options {
+        let on = current == id;
+        block = block.child(
+            row()
+                .key(format!("{key}-{}", if id.is_empty() { "off" } else { id }))
+                .role("radio")
+                .label(title)
+                .checked(on)
+                .focusable(true)
+                .h(26.0)
+                .px(11.0)
+                .center()
+                .radius(13.0)
+                .fill(if on { p.accent } else { p.t.control_track })
+                .hover(if on { Color::TRANSPARENT } else { p.t.hover })
+                .on_press(move |s: &mut Studio| set(s, id))
+                .child(text(title).font(type_::LABEL).color(if on { Color::WHITE } else { p.t.text })),
+        );
+    }
+    block
 }
 
 /// What "Try it" cleans up.
@@ -1586,6 +1662,15 @@ mod tests {
         let Some(mut rt) = window() else { return };
         click(&mut rt, "cleanup");
         assert!(rt.find("polish-model-pick").is_none(), "off: nothing to choose");
+        // Every provider is in sight; a click turns the rewrite on.
+        click(&mut rt, "run-on-ollama");
+        assert_eq!(rt.state.cfg.polish.backend, "ollama");
+        assert!(rt.find("style-email").is_some());
+        assert!(rt.find("translate-pick").is_some());
+        click(&mut rt, "style-email");
+        assert_eq!(rt.state.cfg.polish.style, "email");
+        click(&mut rt, "run-on-off");
+        assert!(rt.state.cfg.polish.backend.is_empty());
         rt.state.cfg.polish.backend = "custom".into();
         click(&mut rt, "cleanup"); // re-run the view on the changed state
         assert!(rt.find("url-row").is_some());

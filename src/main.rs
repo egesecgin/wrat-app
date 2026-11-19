@@ -5,7 +5,6 @@
 mod capsule;
 mod icon;
 mod session;
-mod stage;
 mod studio;
 mod tray;
 mod viz;
@@ -46,11 +45,18 @@ struct Shown {
     active: bool,
     /// The capsule is on screen right now.
     visible: bool,
-    /// The stage window is open (then the capsule stays away).
-    stage: bool,
     /// Show the capsule until then regardless: it just moved, and where it
     /// landed is the whole point of having moved it.
     peek: Option<std::time::Instant>,
+}
+
+/// Points. What a take shows: the capsule, or the display.
+fn overlay_size(desk: &Desk) -> (f32, f32) {
+    if desk.mode == "stage" {
+        session::display_size(desk.stage)
+    } else {
+        capsule_size(&desk.size)
+    }
 }
 
 fn run() {
@@ -84,7 +90,7 @@ fn run() {
     let main = app.handle();
 
     let mut overlay_spec: ConfiguredOverlay<Capsule> =
-        rune::OverlaySpec::new("wrat", capsule_size(&cfg.desk.size), capsule::view).options(rune::OverlayOptions {
+        rune::OverlaySpec::new("wrat", overlay_size(&cfg.desk), capsule::view).options(rune::OverlayOptions {
             placement: Some(placement(&cfg.desk)),
             // Wherever you are looking: the display the pointer is on.
             display: DisplayTarget::UnderPointer,
@@ -104,45 +110,15 @@ fn run() {
             hint: hint(&cfg),
             tx: Some(tx.clone()),
             open_main: None,
-            expand: None,
+            mode: cfg.desk.mode.clone(),
+            display: cfg.desk.stage,
+            big: big.clone(),
+            view: cfg.desk.viz.clone(),
+            set_mode: None,
         },
     );
 
-    // The stage: the same take, as a window you can put anywhere.
-    let stage_spec = AppSpec::<stage::Stage> {
-        min_size: Some((220.0, 170.0)),
-        on_key: Some(stage::on_key),
-        ..AppSpec::new("wrat", cfg.desk.stage, || unreachable!("the app supplies its own first state"), stage::view)
-    };
-    let stage_state = stage::Stage {
-        status: Status::default(),
-        pixels: big.clone(),
-        clock: clock.clone(),
-        view: cfg.desk.viz.clone(),
-        theme: cfg.theme.clone(),
-        hint: hint(&cfg),
-        tx: Some(tx.clone()),
-        graph: (0.0, 0.0),
-        size: cfg.desk.stage,
-        closed: None,
-    };
-    let stage_app = App::new(stage_spec)
-        .init(move || stage_state)
-        .keep_running()
-        .chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((10.0, 8.0)), drag_regions: true })
-        .on_close(|s: &mut stage::Stage, _| {
-            if let Some(closed) = &s.closed {
-                closed(s.size);
-            }
-        });
-    let (stage_win, _) = app.window(rune::WindowSpec::from_app("stage", stage_app).options(rune::WindowOptions {
-        always_on_top: true,
-        visible: false,
-        min_size: Some((220.0, 170.0)),
-        ..Default::default()
-    }));
-
-    let shown = Arc::new(Mutex::new(Shown { desk: cfg.desk.clone(), active: false, visible: false, stage: false, peek: None }));
+    let shown = Arc::new(Mutex::new(Shown { desk: cfg.desk.clone(), active: false, visible: false, peek: None }));
     // One place decides whether the capsule is on screen: while a take is in
     // any state but idle, or always if you asked for the idle pill.
     let sync = {
@@ -150,7 +126,9 @@ fn run() {
         move || {
             let Ok(mut s) = shown.lock() else { return };
             let peeking = s.peek.is_some_and(|until| std::time::Instant::now() < until);
-            let want = !s.stage && (s.active || s.desk.show == "always" || peeking);
+            // The display is there for a take and gone after it; only the
+            // capsule can be asked to stay.
+            let want = s.active || peeking || (s.desk.mode != "stage" && s.desk.show == "always");
             if want != s.visible {
                 s.visible = want;
                 if want {
@@ -163,65 +141,47 @@ fn run() {
     };
 
     let open_main: Arc<dyn Fn() + Send + Sync> = {
-        let (main, tx) = (main.clone(), tx.clone());
+        let main = main.clone();
         Arc::new(move || {
-            main.update(|s: &mut Studio, _| s.reload());
+            main.update(|s: &mut Studio, _| {
+                s.reload();
+                s.send(Cmd::Preview(s.shows_graph()));
+            });
             main.open();
-            let _ = tx.send(Cmd::Preview(true));
         })
     };
 
-    // The look changed (in the window, by a key on the stage, by surprise):
-    // restyle and re-place the capsule, open or shut the stage.
+    // The look changed (in the window, from the menu, by surprise): restyle,
+    // resize and re-place what a take shows.
     let apply: Arc<dyn Fn(&Config) + Send + Sync> = {
-        let (shown, overlay, sync, stage_win, tx) = (shown.clone(), overlay.clone(), sync.clone(), stage_win.clone(), tx.clone());
+        let (shown, overlay, sync, tx) = (shown.clone(), overlay.clone(), sync.clone(), tx.clone());
         Arc::new(move |cfg: &Config| {
-            let want_stage = cfg.desk.mode == "stage";
-            let (moved, stage_changed) = match shown.lock() {
+            let display = cfg.desk.mode == "stage";
+            let moved = match shown.lock() {
                 Ok(mut s) => {
-                    let moved = (s.desk.edge != cfg.desk.edge || s.desk.align != cfg.desk.align || s.desk.size != cfg.desk.size) && !want_stage;
-                    let stage_changed = s.stage != want_stage;
+                    let (a, b) = (&s.desk, &cfg.desk);
+                    let moved = a.edge != b.edge || a.align != b.align || a.size != b.size || a.mode != b.mode || a.stage != b.stage;
                     s.desk = cfg.desk.clone();
-                    s.stage = want_stage;
                     if moved {
                         s.peek = Some(std::time::Instant::now() + Duration::from_millis(1800));
                     }
-                    (moved, stage_changed)
+                    moved
                 }
-                Err(_) => (false, false),
+                Err(_) => false,
             };
-            overlay.resize(capsule_size(&cfg.desk.size));
+            overlay.resize(overlay_size(&cfg.desk));
             overlay.set_placement(Some(placement(&cfg.desk)));
-            let (size, theme, idle, hint_text, view) = (cfg.desk.size.clone(), cfg.theme.clone(), cfg.desk.show == "always", hint(cfg), cfg.desk.viz.clone());
-            overlay.update({
-                let (theme, hint_text) = (theme.clone(), hint_text.clone());
-                move |c: &mut Capsule, _| {
-                    c.size = size;
-                    c.theme = theme;
-                    c.idle_pill = idle;
-                    c.hint = hint_text;
-                }
+            let _ = tx.send(Cmd::Stage(display.then(|| session::display_graph(cfg.desk.stage))));
+            let (desk, theme, hint_text) = (cfg.desk.clone(), cfg.theme.clone(), hint(cfg));
+            overlay.update(move |c: &mut Capsule, _| {
+                c.size = desk.size;
+                c.theme = theme;
+                c.idle_pill = desk.show == "always";
+                c.hint = hint_text;
+                c.mode = desk.mode;
+                c.display = desk.stage;
+                c.view = desk.viz;
             });
-            stage_win.update(move |s: &mut stage::Stage, _| {
-                s.theme = theme;
-                s.view = view;
-                s.hint = hint_text;
-            });
-            if stage_changed {
-                if want_stage {
-                    stage_win.show();
-                    // Reopened at the size it had: say so again, the layout
-                    // has nothing new to report.
-                    stage_win.update(|s: &mut stage::Stage, _| {
-                        if s.graph.0 > 0.0 {
-                            s.send(Cmd::Stage(Some(s.graph)));
-                        }
-                    });
-                } else {
-                    stage_win.hide();
-                    let _ = tx.send(Cmd::Stage(None));
-                }
-            }
             sync();
             if moved {
                 // Take the peek away again once it has been seen.
@@ -234,38 +194,32 @@ fn run() {
         })
     };
 
-    // Change one thing about the look from outside the main window (the
-    // capsule's menu, the stage closing): it goes through the same door.
-    let set_mode: Arc<dyn Fn(&'static str, Option<(f32, f32)>) + Send + Sync> = {
+    // The capsule or the display, switched from outside the main window (the
+    // right-click menu, the menu bar): it goes through the same door. None
+    // flips it.
+    let set_mode: Arc<dyn Fn(Option<&'static str>) + Send + Sync> = {
         let main = main.clone();
-        Arc::new(move |mode, stage_size| {
+        Arc::new(move |mode| {
             main.update(move |s: &mut Studio, _| {
                 s.cfg.refresh();
-                s.cfg.desk.mode = mode.to_string();
-                if let Some(size) = stage_size {
-                    s.cfg.desk.stage = size;
-                }
+                let next = mode.unwrap_or(if s.cfg.desk.mode == "stage" { "pill" } else { "stage" });
+                s.cfg.desk.mode = next.to_string();
                 s.changed();
             });
         })
     };
-    stage_win.update({
-        let set_mode = set_mode.clone();
-        move |s: &mut stage::Stage, _| s.closed = Some(Arc::new(move |size| set_mode("pill", Some(size))))
-    });
 
     session::spawn(
         rx,
         Outputs {
             publish: {
-                let (main, overlay, shown, sync, stage_win) = (main.clone(), overlay.clone(), shown.clone(), sync.clone(), stage_win.clone());
+                let (main, overlay, shown, sync) = (main.clone(), overlay.clone(), shown.clone(), sync.clone());
                 Box::new(move |status: Status| {
                     if let Ok(mut s) = shown.lock() {
                         s.active = status.phase != Phase::Idle;
                     }
-                    let (for_capsule, for_stage) = (status.clone(), status.clone());
+                    let for_capsule = status.clone();
                     overlay.update(move |c: &mut Capsule, _| c.status = for_capsule);
-                    stage_win.update(move |s: &mut stage::Stage, _| s.status = for_stage);
                     main.update(move |s: &mut Studio, _| s.status = status);
                     sync();
                 })
@@ -299,14 +253,13 @@ fn run() {
             let (open_main, set_mode) = (open_main.clone(), set_mode.clone());
             move |c: &mut Capsule, _| {
                 c.open_main = Some(open_main);
-                c.expand = Some(Arc::new(move || set_mode("stage", None)));
+                c.set_mode = Some(set_mode);
             }
         });
         let (first_look, me) = (cfg.clone(), main.clone());
         main.update(move |s: &mut Studio, _| {
             s.tx = Some(tx.clone());
             s.me = Some(me);
-            // Opens the stage if that is how you left it.
             apply(&first_look);
             s.apply = Some(apply);
             s.open_main = Some(open_main.clone());
@@ -317,7 +270,7 @@ fn run() {
                 tray::Pick::System => drop(menu_tx.send(Cmd::Toggle(Some("desktop")))),
                 tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
                 tray::Pick::Open => open_main(),
-                tray::Pick::Stage => set_mode("stage", None),
+                tray::Pick::Stage => set_mode(None),
                 tray::Pick::Quit => {
                     wrat_core::daemon::clear_app();
                     let _ = menu_tx.send(Cmd::Quit);
@@ -465,9 +418,9 @@ fn preview(what: &str) -> bool {
             rune::run(AppSpec::new("capsule", (size.0 + 28.0, size.1 + 28.0), preview_capsule, capsule::view));
             true
         }
-        Some("stage") => {
-            let size = (parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(360.0), parts.get(5).and_then(|v| v.parse().ok()).unwrap_or(300.0));
-            rune::run(AppSpec::new("wrat", size, preview_stage, stage::view));
+        Some("display") => {
+            let size = session::display_size(preview_display_size(&parts));
+            rune::run(AppSpec::new("capsule", (size.0 + 28.0, size.1 + 28.0), preview_display, capsule::view));
             true
         }
         Some("studio") => {
@@ -496,17 +449,21 @@ fn preview_capsule() -> Capsule {
     capsule::demo(phase, &size, &theme, &view)
 }
 
-/// `stage:<phase>:<view>:<theme>:<width>:<height>`
-fn preview_stage() -> stage::Stage {
+fn preview_display_size(parts: &[&str]) -> (f32, f32) {
+    (parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(380.0), parts.get(5).and_then(|v| v.parse().ok()).unwrap_or(290.0))
+}
+
+/// `display:<phase>:<view>:<theme>:<width>:<height>`
+fn preview_display() -> Capsule {
     let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
     let parts: Vec<&str> = spec.split(':').collect();
     let phase = match parts.get(1).copied().unwrap_or("recording") {
+        "transcribing" => Phase::Transcribing { polishing: false },
         "copied" => Phase::Done { pasted: false },
         "idle" => Phase::Idle,
         _ => Phase::Recording,
     };
-    let size = (parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(360.0), parts.get(5).and_then(|v| v.parse().ok()).unwrap_or(300.0));
-    stage::demo(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), size)
+    capsule::demo_display(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), preview_display_size(&parts))
 }
 
 /// `studio:<tab>:<appearance>:<view>:<theme>`, with made-up content.

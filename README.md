@@ -23,15 +23,15 @@ This is the native app. The same engine also runs in a terminal: [wrat](https://
 ## What it does
 
 - **Global shortcuts.** Tap to start and stop, or hold to talk. Any key or combination, a pair of modifiers, or a single modifier key such as right ⌥.
-- **Two shapes.** A capsule on the edge of the screen, or a window you can drag anywhere and resize.
+- **Two shapes.** A capsule on the edge of the screen, or a display: a bigger card with the graph filling it. Either one comes in when a take starts and leaves when it is done.
 - **Twelve views, five palettes.** Wave, bars, aura, scope, waterfall, pixel, ridge, rings, lissa, swarm, plasma, warp.
 - **On-device or cloud speech.** Whistle, Parakeet, MLX Whisper and whisper.cpp run locally; Groq, OpenAI, Mistral, Fireworks, ElevenLabs and Deepgram use your own API key. Models download in the app.
-- **Clean-up.** Remove fillers instantly, or have a model rewrite the take: Ollama, MLX or any OpenAI-compatible server locally, or a cloud provider. Pick a style and add your own instructions.
+- **Post-processing.** Remove fillers instantly, or have a model rewrite the take: Groq, OpenAI, xAI Grok, Mistral or Fireworks in the cloud, or Ollama, MLX or any OpenAI-compatible server on your own machine. Pick a style, translate into another language, add your own instructions.
 - **System audio.** Record what the computer is playing, on its own or together with the microphone.
 - **History.** Every transcript, one click from the clipboard again.
 
 <p align="center">
-  <img src="docs/shots/stage.png" width="560" alt="the stage window in four views">
+  <img src="docs/shots/display.png" width="380" alt="the display during a take">
 </p>
 
 <p align="center">
@@ -63,10 +63,10 @@ Rust, on [Rune](https://github.com/anomalyco/rune) for the windows and [wrat-cor
 
 | file | what it does |
 |---|---|
-| `main.rs` | wiring: the app, the capsule, the stage window, the menu-bar item |
+| `main.rs` | wiring: the app, the capsule and display, the menu-bar item |
 | `session.rs` | the one thread that records: owns the microphone and the take |
 | `viz.rs` | the views, drawn on the CPU into an image streamed to the GPU |
-| `capsule.rs`, `stage.rs` | the two shapes |
+| `capsule.rs` | the two shapes |
 | `studio.rs` | the main window |
 | `icon.rs` | the app icon, drawn from geometry |
 
