@@ -47,6 +47,8 @@ pub struct Studio {
     pub cfg: Config,
     pub status: Status,
     pub tab: Tab,
+    /// wrat opens when you log in.
+    pub at_login: bool,
     pub history: Vec<history::Entry>,
     pub stage: Pixels,
     pub tx: Option<Sender<Cmd>>,
@@ -95,6 +97,7 @@ impl Studio {
             cfg,
             status: Status::default(),
             tab: Tab::Home,
+            at_login: login::on(),
             history: Vec::new(),
             stage,
             tx: None,
@@ -694,6 +697,10 @@ fn look(s: &Studio, p: Ink) -> El {
             vec![
                 col().key("view").px(space::S3).py(10.0).gap(8.0).child(text("View").font(type_::BODY).color(p.t.text)).child(views),
                 setting(p, "colors", "Colors", "", swatches, None),
+                setting(p, "split", "Mic and system audio", "when both are recorded", segmented(p, "split", &[("one", "One graph"), ("two", "Side by side")], if s.cfg.desk.split { "two" } else { "one" }, |s, v| {
+                    s.cfg.desk.split = v == "two";
+                    s.changed();
+                }), None),
                 setting(p, "surprise", "Surprise me", "a different view and colors for every take", toggle(p, s.cfg.randomize), Some(|s: &mut Studio| {
                     s.cfg.randomize = !s.cfg.randomize;
                     s.changed();
@@ -756,6 +763,62 @@ fn look(s: &Studio, p: Ink) -> El {
             s.changed();
         }), None)],
     ))
+    .child(section(p, "app", "App", {
+        let mut rows = vec![setting(p, "private", "Hide from screen sharing", "keeps it out of recordings and shared screens", toggle(p, d.private), Some(|s: &mut Studio| {
+            s.cfg.desk.private = !s.cfg.desk.private;
+            s.changed();
+        }))];
+        if cfg!(target_os = "macos") {
+            rows.insert(0, setting(p, "login", "Open at login", "", toggle(p, s.at_login), Some(|s: &mut Studio| {
+                match login::set(!s.at_login) {
+                    Ok(()) => s.at_login = !s.at_login,
+                    Err(why) => s.note = why,
+                }
+            })));
+        }
+        rows
+    }))
+    .children((!s.note.is_empty()).then(|| note(p, &s.note)))
+}
+
+/// Opening at login: a launch agent that opens the app, there or not.
+mod login {
+    use std::path::PathBuf;
+
+    const LABEL: &str = "dev.wrat.desk.login";
+
+    fn plist() -> Option<PathBuf> {
+        Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/LaunchAgents").join(format!("{LABEL}.plist")))
+    }
+
+    pub fn on() -> bool {
+        plist().is_some_and(|p| p.exists())
+    }
+
+    /// The .app this binary runs from, if it runs from one.
+    fn bundle() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(PathBuf::from)
+    }
+
+    pub fn set(on: bool) -> Result<(), String> {
+        let path = plist().ok_or("No home folder to put the login item in")?;
+        if !on {
+            return match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            };
+        }
+        let app = bundle().ok_or("Open at login needs wrat to run as an app")?;
+        let app = app.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;");
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{LABEL}</string>\n  <key>ProgramArguments</key>\n  <array><string>/usr/bin/open</string><string>-g</string><string>{app}</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
+        );
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, body).map_err(|e| e.to_string())
+    }
 }
 
 /// The display's sizes, in points.
@@ -1016,6 +1079,17 @@ fn shortcuts(s: &Studio, p: Ink) -> El {
                 s.listen();
             }))],
         ))
+        .children(cfg!(target_os = "macos").then(|| {
+            section(
+                p,
+                "cues",
+                "Sound",
+                vec![setting(p, "sounds", "Start and stop sounds", "", toggle(p, s.cfg.desk.sounds), Some(|s: &mut Studio| {
+                    s.cfg.desk.sounds = !s.cfg.desk.sounds;
+                    s.changed();
+                }))],
+            )
+        }))
 }
 
 fn cleanup(s: &Studio, p: Ink) -> El {
@@ -1571,7 +1645,8 @@ mod tests {
         let mut cfg = Config::default();
         cfg.hotkey = Some("ctrl+shift".into());
         let s = Studio::new(cfg, Pixels::new(), rune::LiveText::new("0:00"));
-        let mut rt = Runtime::new(s, view, (800.0, 620.0), Env::new(true, 2.0));
+        // Tall enough that every row of the longest page is on screen to click.
+        let mut rt = Runtime::new(s, view, (800.0, 1500.0), Env::new(true, 2.0));
         rt.on_key = Some(on_key);
         rt.frame(0.0);
         Some(rt)
@@ -1655,6 +1730,21 @@ mod tests {
         click(&mut rt, "clear3");
         assert_eq!(rt.state.cfg.hotkey_command, None);
         assert!(rt.find("clear0").is_none());
+    }
+
+    #[test]
+    fn the_newer_settings_flip() {
+        let Some(mut rt) = window() else { return };
+        click(&mut rt, "look");
+        click(&mut rt, "split-control/segments/two");
+        assert!(rt.state.cfg.desk.split);
+        click(&mut rt, "private");
+        assert!(rt.state.cfg.desk.private);
+        if cfg!(target_os = "macos") {
+            click(&mut rt, "shortcuts");
+            click(&mut rt, "sounds");
+            assert!(rt.state.cfg.desk.sounds);
+        }
     }
 
     #[test]

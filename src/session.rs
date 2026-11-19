@@ -144,6 +144,8 @@ struct Session {
     status: Status,
     capture: Option<Capture>,
     signals: [Signal; 2],
+    /// Mic and system audio added up, for the one graph of both.
+    mix: std::collections::VecDeque<f32>,
     live: usize,
     /// The app the take should go back to, noted when it starts.
     front: Option<String>,
@@ -203,6 +205,7 @@ impl Session {
             status: Status::default(),
             capture: None,
             signals: [Signal::new(16_000), Signal::new(16_000)],
+            mix: std::collections::VecDeque::new(),
             live: 0,
             front: None,
             command: false,
@@ -380,6 +383,10 @@ impl Session {
             self.cfg.desktop_device.as_deref(),
         ) {
             Ok(cap) => {
+                // The cue would end up in a recording of the system's sound.
+                if cap.labels.len() == 1 && source == "mic" {
+                    self.cue("Tink");
+                }
                 self.live = cap.labels.len().clamp(1, 2);
                 for (signal, rate) in self.signals.iter_mut().zip(cap.rates) {
                     signal.reset(rate);
@@ -410,8 +417,27 @@ impl Session {
         }
     }
 
+    /// A short system sound, if sounds are on.
+    fn cue(&self, name: &str) {
+        if !self.cfg.desk.sounds {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("/usr/bin/afplay")
+                .args(["-v", "0.5", &format!("/System/Library/Sounds/{name}.aiff")])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = name;
+    }
+
     fn stop(&mut self) {
         let Some(capture) = self.capture.take() else { return };
+        self.cue("Pop");
         let (wav, seconds) = match capture.finish() {
             Ok(pair) => pair,
             Err(e) => return self.set_phase(Phase::Failed(e)),
@@ -437,10 +463,30 @@ impl Session {
 
     fn tick(&mut self, dt: f32) {
         if let Some(cap) = &self.capture {
-            for (i, signal) in self.signals.iter_mut().enumerate().take(self.live) {
-                let track = &cap.shared.tracks[i];
-                if let Ok(samples) = track.viz.lock() {
-                    signal.feed(&samples, track.level(), dt);
+            if self.live == 2 && !self.cfg.desk.split {
+                // Mic and system audio as one graph: what is heard, together.
+                let (a, b) = (&cap.shared.tracks[0], &cap.shared.tracks[1]);
+                if let (Ok(x), Ok(y)) = (a.viz.lock(), b.viz.lock()) {
+                    let (n, m) = (x.len(), y.len());
+                    self.mix.clear();
+                    if n == 0 {
+                        self.mix.extend(y.iter().copied());
+                    } else {
+                        // The two may run at different rates: line them up by
+                        // their place in the window, which is all a graph needs.
+                        self.mix.extend(x.iter().enumerate().map(|(i, v)| {
+                            let other = if m == 0 { 0.0 } else { y[(i * m / n).min(m - 1)] };
+                            (v + other).clamp(-1.0, 1.0)
+                        }));
+                    }
+                    self.signals[0].feed(&self.mix, a.level().max(b.level()), dt);
+                }
+            } else {
+                for (i, signal) in self.signals.iter_mut().enumerate().take(self.live) {
+                    let track = &cap.shared.tracks[i];
+                    if let Ok(samples) = track.viz.lock() {
+                        signal.feed(&samples, track.level(), dt);
+                    }
                 }
             }
             let seconds = cap.seconds();
@@ -578,7 +624,7 @@ impl Session {
         let (w, h) = capsule_graph(&self.cfg.desk.size);
         let (w, h) = ((w * SCALE) as usize, (h * SCALE) as usize);
         let view = self.cfg.desk.viz.as_str();
-        let rgba = if self.live == 2 {
+        let rgba = if self.live == 2 && self.cfg.desk.split {
             // Mic and system side by side, each in its own half.
             let gap = (6.0 * SCALE) as usize;
             let half = (w - gap) / 2;

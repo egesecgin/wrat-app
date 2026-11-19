@@ -95,6 +95,7 @@ fn run() {
             // Wherever you are looking: the display the pointer is on.
             display: DisplayTarget::UnderPointer,
             input: OverlayInput::All,
+            exclude_from_capture: cfg.desk.private,
             ..Default::default()
         });
     overlay_spec.spec.interactive = true;
@@ -171,6 +172,7 @@ fn run() {
             };
             overlay.resize(overlay_size(&cfg.desk));
             overlay.set_placement(Some(placement(&cfg.desk)));
+            overlay.set_exclude_from_capture(cfg.desk.private);
             let _ = tx.send(Cmd::Stage(display.then(|| session::display_graph(cfg.desk.stage))));
             let (desk, theme, hint_text) = (cfg.desk.clone(), cfg.theme.clone(), hint(cfg));
             overlay.update(move |c: &mut Capsule, _| {
