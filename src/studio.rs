@@ -14,6 +14,7 @@ use std::time::Duration;
 use wrat_core::config::Config;
 use wrat_core::hotkeys::{self, Listener};
 use wrat_core::onboard::Combo;
+use wrat_core::access::{self, Pane, State};
 use wrat_core::{audio, engine, history, polish};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,15 +25,17 @@ pub enum Tab {
     Engine,
     Shortcuts,
     Cleanup,
+    Access,
 }
 
-const TABS: [(Tab, &str, &str); 6] = [
+const TABS: [(Tab, &str, &str); 7] = [
     (Tab::Home, "home", "Dictate"),
     (Tab::History, "history", "History"),
     (Tab::Look, "look", "Look"),
     (Tab::Engine, "engine", "Speech"),
     (Tab::Shortcuts, "shortcuts", "Shortcuts"),
     (Tab::Cleanup, "cleanup", "Post-processing"),
+    (Tab::Access, "access", "Permissions"),
 ];
 
 /// The four hotkeys, in config order.
@@ -49,6 +52,12 @@ pub struct Studio {
     pub tab: Tab,
     /// wrat opens when you log in.
     pub at_login: bool,
+    /// The microphone's answer and whether Accessibility is given, as last read.
+    pub access: (State, bool),
+    /// The .app this runs from: what gets dragged into a list in System Settings.
+    pub bundle: Option<std::path::PathBuf>,
+    /// The main window is open.
+    pub open: bool,
     pub history: Vec<history::Entry>,
     pub stage: Pixels,
     pub tx: Option<Sender<Cmd>>,
@@ -98,6 +107,9 @@ impl Studio {
             status: Status::default(),
             tab: Tab::Home,
             at_login: login::on(),
+            access: (access::microphone(), access::accessibility()),
+            bundle: login::bundle(),
+            open: false,
             history: Vec::new(),
             stage,
             tx: None,
@@ -136,6 +148,28 @@ impl Studio {
         self.models = engine::models(&self.cfg.engine);
         self.history = history::load();
         self.usage = history::recordings_usage();
+    }
+
+    /// The permissions this setup needs and does not have, by name.
+    pub fn access_missing(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if !cfg!(target_os = "macos") {
+            return missing;
+        }
+        if self.access.0 != State::Allowed && self.cfg.source() != "desktop" {
+            missing.push("Microphone");
+        }
+        if self.cfg.auto_paste && !self.access.1 {
+            missing.push("Accessibility");
+        }
+        missing
+    }
+
+    pub fn refresh_access(&mut self) -> bool {
+        let now = (access::microphone(), access::accessibility());
+        let changed = now != self.access;
+        self.access = now;
+        changed
     }
 
     /// The page in front has the sample graph on it: only then is it drawn.
@@ -338,6 +372,7 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         Tab::Engine => speech(s, p),
         Tab::Shortcuts => shortcuts(s, p),
         Tab::Cleanup => cleanup(s, p),
+        Tab::Access => access_page(s, p),
     };
     row()
         .key("window")
@@ -378,6 +413,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
                 .hover(t.hover)
                 .on_press_tx(move |s: &mut Studio, tx: &mut Tx| {
                     s.tab = tab;
+                    s.refresh_access();
                     s.send(Cmd::Preview(s.shows_graph()));
                     if s.capturing.take().is_some() {
                         // Walked away mid-recording: the shortcuts work again.
@@ -503,6 +539,27 @@ fn home(s: &Studio, p: Ink) -> El {
     let mut page = col().key("home").gap(16.0).child(stage).child(
         text(engine_line).key("engine-line").font(type_::LABEL).color(t.text_secondary),
     );
+    let missing = s.access_missing();
+    if !missing.is_empty() {
+        let tint = rune::oklch(0.8, 0.15, 80.0);
+        page = page.child(
+            row()
+                .key("access-needed")
+                .w_full()
+                .px(space::S3)
+                .py(8.0)
+                .gap(space::S2)
+                .center_y()
+                .radius(radius::LG)
+                .fill(tint.alpha(if p.dark { 0.12 } else { 0.16 }))
+                .border(p.hair, tint.alpha(0.4))
+                .child(text(format!("Not allowed yet: {}", missing.join(", "))).font(TextStyle::new(12.5, 450.0).lh(18.0)).color(t.text).grow(1.0))
+                .child(button(p, "fix-access", "Set up", |s: &mut Studio| {
+                    s.tab = Tab::Access;
+                    s.send(Cmd::Preview(false));
+                })),
+        );
+    }
     if let Phase::Failed(why) = &s.status.phase {
         page = page.child(banner(p, "error", why, rune::oklch(0.8, 0.15, 80.0)));
     } else if let Some(notice) = &s.status.notice {
@@ -796,7 +853,7 @@ mod login {
     }
 
     /// The .app this binary runs from, if it runs from one.
-    fn bundle() -> Option<PathBuf> {
+    pub fn bundle() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(PathBuf::from)
     }
@@ -963,8 +1020,9 @@ fn speech(s: &Studio, p: Ink) -> El {
                 s.cfg.auto_paste = !s.cfg.auto_paste;
                 s.changed();
                 #[cfg(target_os = "macos")]
-                if s.cfg.auto_paste && !wrat_core::paste::can_post_keys() {
-                    wrat_core::paste::open_accessibility_settings();
+                if s.cfg.auto_paste && !access::ask_accessibility() {
+                    s.refresh_access();
+                    s.tab = Tab::Access;
                 }
             }))],
         ))
@@ -1092,6 +1150,117 @@ fn shortcuts(s: &Studio, p: Ink) -> El {
         }))
 }
 
+/// A word in a rounded tint: where a permission stands.
+fn pill(key: &str, words: &str, tint: Color) -> El {
+    row().key(key).h(22.0).px(9.0).center().radius(11.0).fill(tint.alpha(0.18)).child(text(words.to_string()).font(TextStyle::new(11.5, 600.0)).color(tint))
+}
+
+fn access_page(s: &Studio, p: Ink) -> El {
+    let (mic, ax) = s.access;
+    let (good, warn, quiet) = (rune::oklch(0.72, 0.17, 150.0), rune::oklch(0.78, 0.15, 75.0), p.t.text_secondary);
+    let stand = |key: &str, state: State| match state {
+        State::Allowed => pill(key, "Allowed", good),
+        State::Denied => pill(key, "Turned off", warn),
+        State::NotAsked => pill(key, "Not asked yet", quiet),
+    };
+    let side = |key: &str, state: El, act: Option<El>| row().key(key).gap(space::S2).center_y().child(state).children(act);
+
+    let mic_act = match mic {
+        State::Allowed => None,
+        // Never asked: macOS shows its own prompt, and lists wrat by itself.
+        State::NotAsked => Some(button(p, "allow-mic", "Allow", |_: &mut Studio| access::ask_microphone())),
+        State::Denied => Some(button(p, "open-mic", "Open Settings", |_: &mut Studio| access::open_pane(Pane::Microphone))),
+    };
+    let ax_act = (!ax).then(|| {
+        button(p, "allow-ax", "Allow", |s: &mut Studio| {
+            // Not allowed, so nothing is lost by clearing what an older build
+            // may have left behind. Then macOS puts wrat in the list, switched
+            // off, and the page opens on it.
+            let _ = access::reset_one("Accessibility", crate::session::BUNDLE_ID);
+            if !access::ask_accessibility() {
+                access::open_pane(Pane::Accessibility);
+            }
+            s.refresh_access();
+        })
+    });
+    let rows = vec![
+        setting(p, "mic", "Microphone", "hears what you say", side("mic-side", stand("mic-state", mic), mic_act), None),
+        setting(
+            p,
+            "ax",
+            "Accessibility",
+            "pastes the text where you were typing",
+            side("ax-side", stand("ax-state", if ax { State::Allowed } else { State::Denied }), ax_act),
+            None,
+        ),
+        setting(
+            p,
+            "sys",
+            "System audio",
+            "records what the computer plays",
+            row()
+                .key("sys-side")
+                .gap(space::S2)
+                .center_y()
+                .child(button(p, "allow-sys", "Ask", |_: &mut Studio| access::ask_system_audio()))
+                .child(button(p, "open-sys", "Open Settings", |_: &mut Studio| access::open_pane(Pane::SystemAudio))),
+            None,
+        ),
+    ];
+
+    let mut by_hand = Vec::new();
+    if s.bundle.is_some() {
+        let tile = row()
+            .key("app-tile")
+            .role("button")
+            .label("Drag wrat into a list in System Settings")
+            .h(40.0)
+            .px(12.0)
+            .gap(9.0)
+            .center_y()
+            .radius(10.0)
+            .fill(rune::oklch(0.16, 0.012, 285.0))
+            .border(p.hair, Color::WHITE.alpha(0.14))
+            .child(crate::capsule::mark(p.accent, 16.0))
+            .child(text("Wrat").font(TextStyle::new(13.0, 600.0)).color(Color::WHITE))
+            .drag_out(|s: &Studio| s.bundle.as_ref().map(|app| rune::DragItem::new().file(app)));
+        by_hand.push(setting(
+            p,
+            "drag",
+            "Drag into a list",
+            "drop it on the list in System Settings",
+            row().key("drag-side").gap(space::S2).center_y().child(tile).child(button(p, "reveal-app", "Show in Finder", |s: &mut Studio| {
+                if let Some(app) = &s.bundle {
+                    history::reveal(app);
+                }
+            })),
+            None,
+        ));
+    }
+    by_hand.push(setting(
+        p,
+        "reset",
+        "Start over",
+        "forgets every answer so each one is asked again",
+        button(p, "reset-access", "Reset", |s: &mut Studio| {
+            s.note = match access::reset(crate::session::BUNDLE_ID) {
+                Ok(()) => "Permissions reset".to_string(),
+                Err(why) => why,
+            };
+            s.refresh_access();
+        }),
+        None,
+    ));
+
+    col()
+        .key("access")
+        .gap(16.0)
+        .child(heading(p, "Permissions", ""))
+        .child(section(p, "needs", "What wrat needs", rows))
+        .child(section(p, "by-hand", "By hand", by_hand))
+        .children((!s.note.is_empty()).then(|| note(p, &s.note)))
+}
+
 fn cleanup(s: &Studio, p: Ink) -> El {
     let c = &s.cfg.polish;
     let on = !c.backend.is_empty();
@@ -1161,6 +1330,8 @@ fn cleanup(s: &Studio, p: Ink) -> El {
                 _ => "Could not list models.",
             }));
         }
+    }
+    {
         let styles: Vec<(&'static str, &'static str)> = polish::STYLES.iter().map(|(id, name, _)| (*id, *name)).collect();
         voice.push(
             col()
@@ -1216,7 +1387,7 @@ fn cleanup(s: &Studio, p: Ink) -> El {
                             s.trial = None;
                             s.changed();
                         }))
-                        .child(button(p, "try", if s.trial_running { "Trying…" } else { "Try it" }, |s: &mut Studio| s.try_polish())),
+                        .children(on.then(|| button(p, "try", if s.trial_running { "Trying…" } else { "Try it" }, |s: &mut Studio| s.try_polish()))),
                 ),
         );
         if let Some(result) = &s.trial {
@@ -1382,6 +1553,11 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// single right ⌥ can be a shortcut.
 pub fn poll(s: &mut Studio, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    // An answer given in System Settings shows here by itself.
+    if s.open && matches!(s.tab, Tab::Access | Tab::Home) && cfg!(target_os = "macos") {
+        tx.wake_after(Duration::from_millis(900));
+        changed |= s.refresh_access();
+    }
     if let Some(dl) = s.download.clone() {
         tx.wake_after(Duration::from_millis(120));
         changed = true;
@@ -1730,6 +1906,38 @@ mod tests {
         click(&mut rt, "clear3");
         assert_eq!(rt.state.cfg.hotkey_command, None);
         assert!(rt.find("clear0").is_none());
+    }
+
+    #[test]
+    fn instructions_can_be_typed_and_saved() {
+        let Some(mut rt) = window() else { return };
+        // Writable whether or not the rewrite is on: what you wrote waits for it.
+        click(&mut rt, "cleanup");
+        assert!(rt.state.cfg.polish.backend.is_empty());
+        click(&mut rt, "instructions");
+        for ch in ["h", "i"] {
+            press(&mut rt, Key::Text(ch.into()), Mods::default());
+        }
+        assert_eq!(rt.state.instructions.text, "hi");
+        click(&mut rt, "save-instructions");
+        assert_eq!(rt.state.cfg.polish.instructions, "hi");
+    }
+
+    #[test]
+    fn permissions_have_a_page_of_their_own() {
+        let Some(mut rt) = window() else { return };
+        click(&mut rt, "access");
+        assert_eq!(rt.state.tab, Tab::Access);
+        for key in ["mic-state", "ax-state", "allow-sys", "open-sys", "reset-access"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        // Whatever is missing is named on the first page, one click from here.
+        rt.state.access = (State::NotAsked, false);
+        rt.state.cfg.auto_paste = true;
+        click(&mut rt, "home");
+        if cfg!(target_os = "macos") {
+            assert_eq!(rt.state.access_missing().len().min(1), rt.find("fix-access").is_some() as usize);
+        }
     }
 
     #[test]

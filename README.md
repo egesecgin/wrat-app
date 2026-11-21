@@ -26,6 +26,7 @@ This is the native app. The same engine also runs in a terminal: [wrat](https://
 - **Two shapes.** A capsule on the edge of the screen, or a display: a bigger card with the graph filling it. Either one comes in when a take starts and leaves when it is done.
 - **Twelve views, five palettes.** Wave, bars, aura, scope, waterfall, pixel, ridge, rings, lissa, swarm, plasma, warp.
 - **On-device or cloud speech.** Whistle, Parakeet, MLX Whisper and whisper.cpp run locally; Groq, OpenAI, Mistral, Fireworks, ElevenLabs and Deepgram use your own API key. Models download in the app.
+- **Permissions, set up properly.** A page shows what is allowed and what is not, and follows the answers live. "Allow" makes macOS ask and put wrat in the right list by itself; there is a tile to drag into a list by hand, and a reset. wrat opens on that page when something it needs is missing.
 - **Post-processing.** Remove fillers instantly, or have a model rewrite the take: Groq, OpenAI, xAI Grok, Mistral or Fireworks in the cloud, or Ollama, MLX or any OpenAI-compatible server on your own machine. Pick a style, translate into another language, add your own instructions.
 - **System audio.** Record what the computer is playing, on its own or together with the microphone.
 - **History.** Every transcript, one click from the clipboard again.
@@ -50,6 +51,10 @@ cd wrat-app
 ```
 
 That builds `Wrat.app` into `~/Applications`. It needs [Rust](https://rustup.rs); the right toolchain is fetched automatically. The first build takes a few minutes.
+
+`./bundle.sh --dmg` makes `target/bundle/Wrat.dmg` instead: a disk image with the app and Applications to drag it onto.
+
+The build signs the app with a code-signing certificate if your keychain has one (or the one named in `WRAT_SIGN_ID`), so macOS keeps the permissions you gave it across updates. Without one the signature is ad hoc and each new build has to be allowed again.
 
 On first use macOS asks for the microphone. Pasting into other apps needs wrat enabled under System Settings > Privacy & Security > Accessibility; without it the text waits on the clipboard.
 

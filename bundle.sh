@@ -9,6 +9,8 @@
 #   ./bundle.sh            build
 #   ./bundle.sh --install  build, then copy to ~/Applications (replaces the
 #                          terminal launcher `wrat app install` put there)
+#   ./bundle.sh --dmg      build, then make target/bundle/Wrat.dmg: a window
+#                          with the app and Applications to drag it onto
 set -eu
 cd "$(dirname "$0")"
 
@@ -42,10 +44,18 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature: enough for macOS to remember the permissions you grant
-# between launches of this build. (A rebuild is a new identity; macOS will ask
-# again. A Developer ID signature would make grants survive updates.)
-codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "note: could not sign the bundle; macOS may ask for permissions on every launch"
+# Sign it. With a code-signing certificate in the keychain (WRAT_SIGN_ID, or
+# the first one there) the app keeps one identity from build to build, so
+# macOS remembers the permissions you gave it across updates. Without one the
+# signature is ad hoc: every build is a stranger and has to be allowed again.
+SIGN_ID=${WRAT_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/[0-9A-F]{40}/{print $2; exit}')}
+if [ -n "$SIGN_ID" ] && codesign --force --sign "$SIGN_ID" "$APP" >/dev/null 2>&1; then
+    echo "signed with your certificate: permissions survive updates"
+elif codesign --force --sign - "$APP" >/dev/null 2>&1; then
+    echo "note: ad-hoc signature; macOS will ask for permissions again after each build"
+else
+    echo "note: could not sign the bundle; macOS may ask for permissions on every launch"
+fi
 
 echo "built $APP ($(du -sh "$APP" | cut -f1))"
 if [ "${1:-}" = "--install" ]; then
@@ -53,4 +63,14 @@ if [ "${1:-}" = "--install" ]; then
     rm -rf "$HOME/Applications/Wrat.app"
     cp -R "$APP" "$HOME/Applications/Wrat.app"
     echo "installed to ~/Applications/Wrat.app: open it from Spotlight"
+fi
+if [ "${1:-}" = "--dmg" ]; then
+    STAGE=target/bundle/dmg
+    rm -rf "$STAGE" target/bundle/Wrat.dmg
+    mkdir -p "$STAGE"
+    cp -R "$APP" "$STAGE/Wrat.app"
+    ln -s /Applications "$STAGE/Applications"
+    hdiutil create -volname Wrat -srcfolder "$STAGE" -ov -format UDZO target/bundle/Wrat.dmg >/dev/null
+    rm -rf "$STAGE"
+    echo "made target/bundle/Wrat.dmg: open it and drag Wrat onto Applications"
 fi

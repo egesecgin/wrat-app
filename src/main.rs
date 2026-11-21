@@ -77,7 +77,10 @@ fn run() {
         .keep_running()
         .accessory()
         .standard_menus()
-        .on_close(|s: &mut Studio, _| s.send(Cmd::Preview(false)))
+        .on_close(|s: &mut Studio, _| {
+            s.open = false;
+            s.send(Cmd::Preview(false));
+        })
         .on_reopen(|s: &mut Studio, _, _| {
             if let Some(open) = &s.open_main {
                 open();
@@ -146,6 +149,8 @@ fn run() {
         Arc::new(move || {
             main.update(|s: &mut Studio, _| {
                 s.reload();
+                s.refresh_access();
+                s.open = true;
                 s.send(Cmd::Preview(s.shows_graph()));
             });
             main.open();
@@ -266,6 +271,12 @@ fn run() {
             s.apply = Some(apply);
             s.open_main = Some(open_main.clone());
             s.listen();
+            // Something wrat needs is not allowed: say so now, with the way
+            // to fix it in front, rather than when a take quietly fails.
+            if !first_run && !s.access_missing().is_empty() {
+                s.tab = studio::Tab::Access;
+                open_main();
+            }
             let menu_tx = tx.clone();
             match tray::install(&hint, move |pick| match pick {
                 tray::Pick::Toggle => drop(menu_tx.send(Cmd::Toggle(None))),
@@ -493,6 +504,7 @@ fn preview_studio() -> Studio {
         "engine" => studio::Tab::Engine,
         "shortcuts" => studio::Tab::Shortcuts,
         "cleanup" => studio::Tab::Cleanup,
+        "access" => studio::Tab::Access,
         _ => studio::Tab::Home,
     };
     if s.tab == studio::Tab::Cleanup {
