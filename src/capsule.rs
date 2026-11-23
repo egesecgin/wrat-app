@@ -33,6 +33,8 @@ pub struct Capsule {
     pub display: (f32, f32),
     pub display_pixels: Pixels,
     pub set_mode: Option<Arc<dyn Fn(Option<&'static str>) + Send + Sync>>,
+    /// Transcribe files dropped on it.
+    pub transcribe: Option<Arc<dyn Fn(Vec<std::path::PathBuf>) + Send + Sync>>,
 }
 
 impl Capsule {
@@ -78,7 +80,7 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
     let pal = wrat_core::palette::by_name(&c.theme);
     let accent = srgb(pal.rgb(0.85));
     if c.mode == "stage" {
-        return col().key("capsule").w_full().h_full().center().child(display(c, accent));
+        return droppable(col().key("capsule").w_full().h_full().center().child(display(c, accent)));
     }
     let big = c.size == "large";
     let words = if big { type_::BODY } else { type_::LABEL };
@@ -117,7 +119,7 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
         .motion(rune::tok::motion::SNAPPY)
         .child(body);
-    col().key("capsule").w_full().h_full().center().child(interactive(pill))
+    droppable(col().key("capsule").w_full().h_full().center().child(interactive(pill)))
 }
 
 /// What a take is doing, as one centred row: the same on the capsule and the
@@ -279,6 +281,16 @@ fn short(why: &str) -> String {
 }
 
 /// A capsule in each state, for previews and headless snapshots.
+/// Files dropped on the capsule or the display are transcribed, as they are
+/// on the main window.
+fn droppable(root: El) -> El {
+    root.on_drop_files(|c: &mut Capsule, files, _| {
+        if let Some(transcribe) = &c.transcribe {
+            transcribe(files.to_vec());
+        }
+    })
+}
+
 pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
     let (gw, gh) = capsule_graph(size);
     let graph = Pixels::new();
@@ -303,6 +315,7 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         display: (360.0, 280.0),
         display_pixels: Pixels::new(),
         set_mode: None,
+        transcribe: None,
     }
 }
 
@@ -316,4 +329,26 @@ pub fn demo_display(phase: Phase, view: &str, theme: &str, size: (f32, f32)) -> 
     c.mode = "stage".to_string();
     c.display = size;
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Files dropped on the capsule, or on the display, go to be transcribed.
+    #[test]
+    fn files_dropped_on_the_capsule_are_transcribed() {
+        static GOT: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+        for mode in ["pill", "stage"] {
+            let mut c = demo(Phase::Recording, "medium", "magma", "wave");
+            c.mode = mode.into();
+            c.transcribe = Some(Arc::new(|files| GOT.lock().unwrap().extend(files)));
+            let mut rt = rune::Runtime::new(c, view, (300.0, 200.0), rune::Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.drop_files(vec!["/tmp/x.wav".into()], Some((150.0, 100.0)));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(GOT.lock().unwrap().drain(..).collect::<Vec<_>>(), vec![std::path::PathBuf::from("/tmp/x.wav")], "{mode}");
+        }
+    }
 }

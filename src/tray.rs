@@ -10,22 +10,35 @@ pub enum Pick {
     Toggle,
     System,
     Both,
+    File,
     Open,
+    Recordings,
     Display,
     Quit,
 }
 
-const ITEMS: [(&str, &str, Pick); 6] = [
+const ITEMS: [(&str, &str, Pick); 8] = [
     ("toggle", "Start or stop dictation", Pick::Toggle),
     ("system", "Record system audio", Pick::System),
     ("both", "Record mic + system audio", Pick::Both),
+    ("file", "Transcribe a file…", Pick::File),
     ("open", "Open wrat", Pick::Open),
+    ("recordings", "Open recordings folder", Pick::Recordings),
     ("display", "Switch capsule / display", Pick::Display),
     ("quit", "Quit wrat", Pick::Quit),
 ];
 
+/// A line goes above these items.
+const SEPARATE: [usize; 3] = [3, 4, 7];
+
 fn pick(id: &str) -> Option<Pick> {
     ITEMS.iter().find(|(i, ..)| *i == id).map(|(.., p)| *p)
+}
+
+/// The menu has an item with this id.
+#[cfg(test)]
+pub fn has_item(id: &str) -> bool {
+    pick(id).is_some()
 }
 
 /// wrat's mark, the icon's five bars, as straight-alpha RGBA. Black with
@@ -74,7 +87,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
     let menu = Menu::new();
     let mut toggle = None;
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
-        if i == 3 || i == 5 {
+        if SEPARATE.contains(&i) {
             menu.append(&PredefinedMenuItem::separator()).map_err(|e| e.to_string())?;
         }
         let title = if i == 0 { toggle_title(hint) } else { title.to_string() };
@@ -108,7 +121,7 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
     use rune::tray::{Tray as RuneTray, TrayEvent, TrayIcon, TrayItem, TraySpec};
     let mut menu = Vec::new();
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
-        if i == 3 || i == 5 {
+        if SEPARATE.contains(&i) {
             menu.push(TrayItem::Separator);
         }
         menu.push(TrayItem::action(*id, *title));

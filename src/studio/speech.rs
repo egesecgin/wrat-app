@@ -118,16 +118,21 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
         s.cfg.source = v.to_string();
         s.changed();
     }), None)];
-    // System audio alone has no microphone to choose.
-    if s.cfg.source() != "desktop" {
-        audio.push(setting(p, "mic", "Microphone", "", picker(p, "mic-pick", s.cfg.device.as_deref().unwrap_or("System default"), |s: &mut Studio, tx: &mut Tx| {
+    // System audio alone uses no microphone: the row stays, says so, and
+    // can't be opened, rather than vanishing.
+    let shown = s.cfg.device.as_deref().unwrap_or("System default");
+    if s.cfg.source() == "desktop" {
+        audio.push(setting(p, "mic", "Microphone", "Not used while Source is System audio", picker_off(p, "mic-pick", shown), None));
+    } else {
+        audio.push(setting(p, "mic", "Microphone", "", picker(p, "mic-pick", shown, |s: &mut Studio, tx: &mut Tx| {
+            // Asked every time the menu opens: a microphone plugged in a
+            // moment ago is in it.
             s.devices = audio::list_devices().unwrap_or_default();
-            let mut options = vec![(String::new(), "System default".to_string())];
-            options.extend(s.devices.iter().map(|d| (d.clone(), d.clone())));
-            let current = s.cfg.device.clone().unwrap_or_default();
+            let options = mic_options(&s.devices);
+            let current = s.cfg.device.clone().unwrap_or_else(|| SYSTEM_DEFAULT.to_string());
             tx.popup_menu(PopupMenu::picker(options, &current), "mic-pick", |s: &mut Studio, picked, _| {
                 if let Some(id) = picked {
-                    s.cfg.device = (!id.is_empty()).then(|| id.to_string());
+                    s.cfg.device = (id != SYSTEM_DEFAULT).then(|| id.to_string());
                     s.changed();
                 }
             });
@@ -150,6 +155,22 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
         .child(section(p, "engine", "Recognition", engine_rows))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(p, "input", "Input and output", audio))
+}
+
+/// The microphone menu's id for "whatever macOS uses": a menu item can't
+/// have an empty id (Rune refuses to open a menu that has one, which is why
+/// this menu once never opened at all).
+pub(super) const SYSTEM_DEFAULT: &str = "wrat:system-default";
+
+/// "System default" first, then each microphone once, by its name.
+pub(super) fn mic_options(devices: &[String]) -> Vec<(String, String)> {
+    let mut options = vec![(SYSTEM_DEFAULT.to_string(), "System default".to_string())];
+    for d in devices {
+        if !d.is_empty() && !options.iter().any(|(id, _)| id == d) {
+            options.push((d.clone(), d.clone()));
+        }
+    }
+    options
 }
 
 /// A language code as people say it.

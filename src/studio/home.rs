@@ -44,13 +44,49 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
         match s.cfg.source() {
             "desktop" => "system audio".to_string(),
             "both" => "mic + system audio".to_string(),
+            // While recording: the microphone the take really opened.
+            _ if recording && !s.status.device.is_empty() => format!("recording from {}", s.status.device),
             _ => s.cfg.device.clone().unwrap_or_else(|| "default microphone".into()),
         }
     );
 
     let mut page = col().key("home").gap(16.0).child(heading(p, "Dictate", "")).child(panel).child(
-        text(engine_line).key("engine-line").font(type_::LABEL).color(t.text_secondary),
+        row()
+            .key("under-panel")
+            .gap(space::S3)
+            .center_y()
+            .child(text(engine_line).key("engine-line").font(type_::LABEL).color(t.text_secondary).grow(1.0).min_w(0.0).truncate())
+            .child(button_tx(p, "transcribe-file", "Transcribe a file…", |_: &mut Studio, tx: &mut Tx| pick_file(tx))),
     );
+    if let Some(f) = &s.status.file {
+        let stage = match f.stage {
+            FileStage::Converting => "Converting",
+            FileStage::Transcribing => "Transcribing",
+            FileStage::Rewriting => "Rewriting",
+        };
+        let place = if f.total > 1 { format!("  ·  {} of {}", f.index, f.total) } else { String::new() };
+        page = page.child(
+            card(p, "file-work").padding(14.0).child(
+                row()
+                    .key("file-row")
+                    .gap(space::S3)
+                    .center_y()
+                    .child(
+                        col()
+                            .key("file-words")
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(3.0)
+                            .child(text(f.name.clone()).key("file-name").font(type_::BODY).color(t.text).truncate())
+                            .child(text(format!("{stage}…{place}")).key("file-stage").font(type_::LABEL).color(t.text_secondary)),
+                    )
+                    .child(button(p, "cancel-file", "Cancel", |s: &mut Studio| s.send(Cmd::CancelFiles))),
+            ),
+        );
+    }
+    if let Some(problem) = &s.status.file_problem {
+        page = page.child(text(problem.clone()).key("file-problem").font(type_::LABEL).color(rune::oklch(if p.dark { 0.8 } else { 0.55 }, 0.15, 70.0)).wrap());
+    }
     // A hand edit that broke the settings file: what is in use is not what
     // the file says, and that is worth knowing before anything else.
     if let Some(why) = s.cfg.load_error() {
@@ -108,13 +144,16 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
             card(p, "last")
                 .padding(14.0)
                 .gap(12.0)
-                .child(text("Last take").font(type_::SECTION).color(t.text_secondary))
+                .child(text(match &s.status.last_file {
+                    Some(name) => format!("Last take  ·  from {name}"),
+                    None => "Last take".to_string(),
+                }).key("last-title").font(type_::SECTION).color(t.text_secondary).truncate())
                 .child(text(showing.to_string()).key("last-text").font(TextStyle::new(14.0, 400.0).lh(21.0)).color(t.text).wrap().selectable(true))
                 .child(actions),
         );
     } else {
         page = page.child(
-            text("Press the shortcut to start, press it again to finish. Hold it to record only while it is held.")
+            text("Press the shortcut to start, press it again to finish. Hold it to record only while it is held. Drop an audio or video file on this window to transcribe it.")
                 .key("intro")
                 .font(TextStyle::new(13.0, 400.0).lh(20.0))
                 .color(t.text_secondary)

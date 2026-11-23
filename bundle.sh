@@ -23,6 +23,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/wrat-app "$APP/Contents/MacOS/wrat-app"
 "$APP/Contents/MacOS/wrat-app" --write-icon "$APP/Contents/Resources/AppIcon.icns"
 
+# Audio and video files can be dropped on the app's icon or opened with it
+# (they are transcribed). Ranked Alternate: wrat is offered under "Open With",
+# never made the default app for a file type.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -40,6 +43,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>wrat listens to your microphone only while you dictate, to turn what you say into text.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Audio or video</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.audio</string>
+                <string>public.movie</string>
+                <string>public.audiovisual-content</string>
+            </array>
+        </dict>
+    </array>
     <key>NSAudioCaptureUsageDescription</key><string>wrat records what your Mac is playing when you ask it to transcribe system audio.</string>
 </dict>
 </plist>

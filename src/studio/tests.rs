@@ -1,5 +1,6 @@
 use super::*;
 use rune::{Env, Mods, Runtime};
+use super::speech::{mic_options, SYSTEM_DEFAULT};
 use std::cell::Cell;
 
 /// The app's own window size.
@@ -304,10 +305,15 @@ fn speech_settings_show_what_applies() {
     let mut rt = window();
     click(&mut rt, "engine");
     assert!(rt.find("mic-pick").is_some());
-    // System audio alone: no microphone to pick.
+    assert!(rt.find("mic/words/about").is_none());
+    // System audio alone: the microphone row stays, says why it isn't used,
+    // and its menu doesn't open.
     click(&mut rt, "source-control/segments/desktop");
     assert_eq!(rt.state.cfg.source(), "desktop");
-    assert!(rt.find("mic-pick").is_none());
+    assert!(rt.find("mic-pick").is_some());
+    assert!(rt.find("mic/words/about").is_some());
+    click(&mut rt, "mic-pick");
+    assert!(rt.popup_menu().is_none());
     click(&mut rt, "source-control/segments/mic");
     assert!(rt.find("mic-pick").is_some());
     assert_eq!(language_name(rt.state.cfg.language_label()), "Automatic");
@@ -425,4 +431,151 @@ fn styles_go_by_their_names() {
     for label in polish::STYLE_LABELS {
         assert!(rt.find(&format!("style-{}", label.id)).is_some(), "{}", label.id);
     }
+}
+
+/// The menu `key` opened, and that it is one Rune will show: an item with an
+/// empty (or repeated) id makes Rune refuse the whole menu, which is how the
+/// microphone menu never opened.
+fn opened(rt: &Runtime<Studio>, key: &str) -> PopupMenu {
+    let menu = rt.popup_menu().unwrap_or_else(|| panic!("{key}: no menu opened")).clone();
+    let dump = format!("{menu:?}");
+    assert!(!dump.contains("id: \"\""), "{key}: an item has an empty id: {dump}");
+    menu
+}
+
+fn pick(rt: &mut Runtime<Studio>, id: &str) {
+    rt.resolve_popup(Some(id)).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn the_microphone_menu_opens_and_its_choice_is_saved() {
+    let mut rt = window();
+    click(&mut rt, "engine");
+    click(&mut rt, "mic-pick");
+    let menu = opened(&rt, "mic-pick");
+    assert!(menu.find(SYSTEM_DEFAULT).is_some(), "System default is a choice");
+    // A microphone this machine has, when it has one.
+    if let Some(device) = rt.state.devices.first().cloned() {
+        assert!(menu.find(&device).is_some());
+        pick(&mut rt, &device);
+        assert_eq!(rt.state.cfg.device.as_deref(), Some(device.as_str()));
+        assert_eq!(Config::load().device.as_deref(), Some(device.as_str()), "written to the settings file");
+        click(&mut rt, "mic-pick");
+        opened(&rt, "mic-pick");
+    }
+    pick(&mut rt, SYSTEM_DEFAULT);
+    assert_eq!(rt.state.cfg.device, None);
+    assert_eq!(Config::load().device, None);
+    // Any name the system gives, once each, and never an empty id.
+    let options = mic_options(&["USB Mic".into(), String::new(), "USB Mic".into()]);
+    assert_eq!(options.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), [SYSTEM_DEFAULT, "USB Mic"]);
+}
+
+/// Every picker in the window opens a menu Rune will show.
+#[test]
+fn every_menu_opens() {
+    let mut rt = window();
+    rt.state.cfg.polish.backend = "ollama".into();
+    for (tab, key) in [("engine", "engine-pick"), ("engine", "model-pick"), ("engine", "lang-pick"), ("engine", "mic-pick"), ("look", "done-pick"), ("cleanup", "translate-pick")] {
+        click(&mut rt, tab);
+        click(&mut rt, key);
+        opened(&rt, key);
+        rt.resolve_popup(None).unwrap();
+        rt.frame(1.0 / 60.0);
+    }
+    // "Off" in the translate menu turns translation off.
+    rt.state.cfg.polish.translate = "German".into();
+    click(&mut rt, "translate-pick");
+    pick(&mut rt, super::cleanup::TRANSLATE_OFF);
+    assert!(rt.state.cfg.polish.translate.is_empty());
+}
+
+/// A window whose commands land in a channel the test reads.
+fn listening() -> (Runtime<Studio>, std::sync::mpsc::Receiver<Cmd>) {
+    let mut rt = window();
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.state.tx = Some(tx);
+    (rt, rx)
+}
+
+fn files_sent(rx: &std::sync::mpsc::Receiver<Cmd>) -> Vec<std::path::PathBuf> {
+    rx.try_iter().filter_map(|c| if let Cmd::Files(f) = c { Some(f) } else { None }).flatten().collect()
+}
+
+#[test]
+fn files_dropped_on_any_page_are_transcribed() {
+    let (mut rt, rx) = listening();
+    let files = vec![std::path::PathBuf::from("/tmp/a.m4a"), std::path::PathBuf::from("/tmp/b.mp4")];
+    for tab in ["history", "engine", "cleanup", "look"] {
+        click(&mut rt, tab);
+        rt.drop_files(files.clone(), Some((REAL.0 * 0.6, REAL.1 * 0.5)));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(files_sent(&rx), files, "dropped on {tab}");
+        assert_eq!(rt.state.tab, Tab::Home, "the Dictate page shows them going through");
+    }
+    // Dropped on the sidebar too.
+    rt.drop_files(files.clone(), Some((40.0, 300.0)));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(files_sent(&rx), files);
+}
+
+#[test]
+fn transcribe_a_file_opens_the_file_picker() {
+    let (mut rt, rx) = listening();
+    click(&mut rt, "transcribe-file");
+    let (kind, options) = rt.file_dialog().expect("a file dialog");
+    assert_eq!(kind, rune::FileDialogKind::Open);
+    assert!(options.filters.iter().any(|(_, exts)| exts.iter().any(|e| e == "mp4") && exts.iter().any(|e| e == "m4a")));
+    rt.resolve_file_dialog(Some("/tmp/talk.mov".into())).unwrap();
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(files_sent(&rx), vec![std::path::PathBuf::from("/tmp/talk.mov")]);
+}
+
+/// A file going through, and what came of the last one, on Dictate.
+#[test]
+fn a_file_shows_its_progress_and_can_be_cancelled() {
+    let (mut rt, rx) = listening();
+    rt.state.status.file = Some(crate::session::FileStatus { name: "meeting.mp4".into(), stage: FileStage::Transcribing, index: 1, total: 3 });
+    rt.state.status.file_problem = Some("notes.pdf is not an audio or video file".into());
+    click(&mut rt, "home");
+    assert!(rt.find("file-name").is_some() && rt.find("file-stage").is_some() && rt.find("file-problem").is_some());
+    click(&mut rt, "cancel-file");
+    assert!(rx.try_iter().any(|c| matches!(c, Cmd::CancelFiles)));
+    rt.state.status.file = None;
+    rt.state.status.last = Some("words".into());
+    rt.state.status.last_file = Some("meeting.mp4".into());
+    click(&mut rt, "home");
+    assert!(rt.find("last-title").is_some());
+}
+
+/// The folders are a click away: the recordings, the settings file, and
+/// each history entry's recording (or file).
+#[test]
+fn folder_buttons_are_where_you_look() {
+    let mut rt = window();
+    // The tab reads the history from disk; this one is made up, after it.
+    click(&mut rt, "history");
+    rt.state.history = vec![wrat_core::history::Entry {
+        text: "from a file".into(),
+        timestamp: 0,
+        engine: "mlx".into(),
+        model: String::new(),
+        audio: Some("/nowhere/at all/talk.m4a".into()),
+    }];
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    for key in ["open-folder", "open-settings", "entry0/meta/right/reveal"] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    // Its own button, not the entry's copy; a file that has gone says so.
+    click(&mut rt, "entry0/meta/right/reveal");
+    assert_eq!(rt.state.copied, None);
+    assert_eq!(rt.state.note, "talk.m4a is no longer there");
+    // The menu-bar menu has them too.
+    assert!(crate::tray::has_item("recordings") && crate::tray::has_item("file"));
 }

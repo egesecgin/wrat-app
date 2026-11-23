@@ -6,14 +6,15 @@
 use crate::viz::{self, Signal};
 use rune::{LiveText, Pixels};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wrat_core::audio::{self, Capture, SystemState};
 use wrat_core::config::Config;
 use wrat_core::hotkeys::Fired;
-use wrat_core::take::{self, TakeDone, TakeJob};
+use wrat_core::take::{self, FileJob, TakeDone, TakeJob};
 use wrat_core::{clipboard, history, paste};
 
 /// Our own bundle id: dictating into wrat's own window isn't a thing.
@@ -41,7 +42,31 @@ pub enum Cmd {
     /// Step to the next view, or the next colours (the overlay's menu).
     NextView,
     NextColors,
+    /// Transcribe these files (dropped, picked, opened with the app), one
+    /// after the other. Never pasted: they land in the last take, the
+    /// history and the clipboard.
+    Files(Vec<PathBuf>),
+    /// Stop the file being transcribed and forget the ones waiting.
+    CancelFiles,
     Quit,
+}
+
+/// How far the file being transcribed has got.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FileStage {
+    Converting,
+    Transcribing,
+    Rewriting,
+}
+
+/// The file being transcribed: its name, how far it has got, and where it is
+/// in the queue.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileStatus {
+    pub name: String,
+    pub stage: FileStage,
+    pub index: usize,
+    pub total: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +93,12 @@ pub struct Status {
     /// A problem that didn't cost the transcript (could not paste, ...).
     pub warning: Option<String>,
     pub seconds: f32,
+    /// The file being transcribed, if one is.
+    pub file: Option<FileStatus>,
+    /// Why the last file dropped or picked was not transcribed, in one line.
+    pub file_problem: Option<String>,
+    /// The last take is this file's transcript.
+    pub last_file: Option<String>,
 }
 
 impl Default for Status {
@@ -81,6 +112,9 @@ impl Default for Status {
             raw: None,
             warning: None,
             seconds: 0.0,
+            file: None,
+            file_problem: None,
+            last_file: None,
         }
     }
 }
@@ -149,6 +183,22 @@ fn open_devices(cfg: &Config, path: &std::path::Path, source: &str) -> Result<Ca
     Capture::start_with(cfg.device.as_deref(), path, audio::Source::from_name(source), cfg.desktop_device.as_deref())
 }
 
+/// Transcribes one file: the engine, or a stand-in under test.
+type RunFile = fn(FileJob, &AtomicU8, &AtomicBool) -> Result<TakeDone, String>;
+
+fn run_file(job: FileJob, stage: &AtomicU8, cancel: &AtomicBool) -> Result<TakeDone, String> {
+    job.run(stage, cancel)
+}
+
+/// The file in flight.
+struct FileWork {
+    path: PathBuf,
+    name: String,
+    rx: Receiver<Result<TakeDone, String>>,
+    stage: Arc<AtomicU8>,
+    cancel: Arc<AtomicBool>,
+}
+
 struct Session {
     out: Outputs,
     cfg: Config,
@@ -189,6 +239,15 @@ struct Session {
     silence: VecDeque<f32>,
     /// Hotkeys are being ignored (see `Cmd::Hold`).
     held: bool,
+    /// Files waiting their turn, the one being transcribed, and how many of
+    /// this batch are done. Apart from the take: a file dropped while you
+    /// talk waits for nothing and gets in the way of nothing.
+    files: VecDeque<PathBuf>,
+    file: Option<FileWork>,
+    files_done: usize,
+    run_file: RunFile,
+    /// Puts text on the clipboard: the system's, except under test.
+    copy: fn(&str) -> Result<(), String>,
 }
 
 /// How long a done effect plays.
@@ -244,6 +303,11 @@ impl Session {
             settle_display: None,
             silence: std::iter::repeat_n(0.0, 4096).collect(),
             held: false,
+            files: VecDeque::new(),
+            file: None,
+            files_done: 0,
+            run_file,
+            copy: clipboard::copy,
         }
     }
 
@@ -257,7 +321,7 @@ impl Session {
             } else if self.preview {
                 // A sample on made-up sound: half the frames are plenty.
                 Some(Duration::from_millis(33))
-            } else if self.job.is_some() || self.settle_at.is_some() {
+            } else if self.job.is_some() || self.file.is_some() || self.settle_at.is_some() {
                 Some(Duration::from_millis(50))
             } else {
                 None
@@ -354,12 +418,134 @@ impl Session {
                 (self.out.look_changed)(&self.cfg);
                 self.settle_display = Some(Instant::now() + Duration::from_millis(900));
             }
+            Cmd::Files(paths) => self.queue_files(paths),
+            Cmd::CancelFiles => {
+                self.files.clear();
+                if let Some(work) = self.file.take() {
+                    work.cancel.store(true, Ordering::Relaxed);
+                }
+                self.files_done = 0;
+                self.status.file = None;
+                self.status.file_problem = Some(take::CANCELLED.into());
+                self.publish();
+            }
             Cmd::Quit => {
                 self.capture = None;
+                if let Some(work) = self.file.take() {
+                    work.cancel.store(true, Ordering::Relaxed);
+                }
                 return false;
             }
         }
         true
+    }
+
+    /// Queue the files wrat can read; say in one line why the others are not.
+    fn queue_files(&mut self, paths: Vec<PathBuf>) {
+        let mut refused = Vec::new();
+        for path in paths {
+            match wrat_core::media::check_file(&path) {
+                Ok(()) => self.files.push_back(path),
+                Err(why) => refused.push(why),
+            }
+        }
+        self.status.file_problem = match refused.len() {
+            0 => None,
+            1 => refused.pop(),
+            n => Some(format!("{} and {} more were not transcribed", refused[0], n - 1)),
+        };
+        if self.file.is_none() {
+            self.next_file();
+        }
+        self.publish();
+    }
+
+    /// Start the next file waiting, if any.
+    fn next_file(&mut self) {
+        let Some(path) = self.files.pop_front() else {
+            self.files_done = 0;
+            self.status.file = None;
+            return;
+        };
+        // The engine chosen on the Speech page, as it is now.
+        self.cfg.refresh();
+        let job = FileJob::from_cfg(&self.cfg, path.clone());
+        let (stage, cancel) = (Arc::new(AtomicU8::new(take::STAGE_CONVERTING)), Arc::new(AtomicBool::new(false)));
+        let (tx, rx) = mpsc::channel();
+        let (run, st, ca) = (self.run_file, stage.clone(), cancel.clone());
+        std::thread::Builder::new()
+            .name("wrat-file".into())
+            .spawn(move || drop(tx.send(run(job, &st, &ca))))
+            .expect("could not start a file transcription");
+        let name = wrat_core::media::file_name(&path);
+        self.status.file = Some(FileStatus {
+            name: name.clone(),
+            stage: FileStage::Converting,
+            index: self.files_done + 1,
+            total: self.files_done + 1 + self.files.len(),
+        });
+        self.file = Some(FileWork { path, name, rx, stage, cancel });
+    }
+
+    /// Follow the file in flight: its stage, and its words once they come.
+    fn tick_file(&mut self) {
+        let Some(work) = &self.file else { return };
+        let stage = match work.stage.load(Ordering::Relaxed) {
+            take::STAGE_CONVERTING => FileStage::Converting,
+            take::STAGE_POLISHING => FileStage::Rewriting,
+            _ => FileStage::Transcribing,
+        };
+        let total = self.files_done + 1 + self.files.len();
+        if let Some(f) = self.status.file.as_mut().filter(|f| f.stage != stage || f.total != total) {
+            f.stage = stage;
+            f.total = total;
+            self.publish();
+        }
+        let result = match work.rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("the transcription stopped unexpectedly".into()),
+        };
+        let Some(work) = self.file.take() else { return };
+        self.files_done += 1;
+        self.file_finished(&work, result);
+        self.next_file();
+        self.publish();
+    }
+
+    /// A file's words: the last take, the history (with the file's name),
+    /// the clipboard. Never pasted into whatever happens to be in front.
+    fn file_finished(&mut self, work: &FileWork, result: Result<TakeDone, String>) {
+        let done = match result {
+            Ok(done) if done.text.trim().is_empty() => {
+                self.status.file_problem = Some(format!("No speech found in {}", work.name));
+                return;
+            }
+            Ok(done) => done,
+            Err(e) if e == take::CANCELLED => return,
+            Err(e) => {
+                self.status.file_problem = Some(e);
+                return;
+            }
+        };
+        let engine = wrat_core::engine::resolve(&self.cfg);
+        history::append(&history::Entry {
+            text: done.text.clone(),
+            timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+            model: self.cfg.model_for(&engine),
+            engine,
+            // The file itself: "Show in Finder" finds it, and the history
+            // says which file it was.
+            audio: Some(work.path.to_string_lossy().to_string()),
+        });
+        self.status.warning = done.warning;
+        if let Err(e) = (self.copy)(&done.text) {
+            self.status.warning = Some(e);
+        }
+        self.status.last = Some(done.text);
+        self.status.raw = done.raw;
+        self.status.last_file = Some(work.name.clone());
+        (self.out.history_changed)();
     }
 
     fn publish(&self) {
@@ -427,6 +613,10 @@ impl Session {
                     raw: self.status.raw.take(),
                     warning: None,
                     seconds: 0.0,
+                    // A file being transcribed carries on through the take.
+                    file: self.status.file.take(),
+                    file_problem: self.status.file_problem.take(),
+                    last_file: self.status.last_file.take(),
                 };
                 self.capture = Some(cap);
                 self.take_started = Instant::now();
@@ -611,6 +801,8 @@ impl Session {
             }
         }
 
+        self.tick_file();
+
         if self.settle_at.is_some_and(|at| Instant::now() >= at) {
             self.set_phase(Phase::Idle);
         }
@@ -655,6 +847,7 @@ impl Session {
         });
         self.status.last = Some(done.text);
         self.status.raw = done.raw;
+        self.status.last_file = None;
         self.status.warning = warning;
         self.command = false;
         if self.cfg.desk.done != "off" {
@@ -794,7 +987,107 @@ mod tests {
         };
         let mut s = Session::new(out);
         s.open = |_, _, _| Err("no devices under test".into());
+        s.copy = |text| {
+            COPIED.lock().unwrap().push(text.to_string());
+            Ok(())
+        };
         (s, seen)
+    }
+
+    /// What the session put on the clipboard, under test.
+    static COPIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A stand-in engine: the file's words are its name.
+    fn words_of(job: FileJob, stage: &AtomicU8, _: &AtomicBool) -> Result<TakeDone, String> {
+        stage.store(take::STAGE_TRANSCRIBING, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(30));
+        let name = wrat_core::media::file_name(&job.path);
+        Ok(TakeDone { text: format!("words of {name}"), raw: None, warning: None })
+    }
+
+    fn media(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wrat-test-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, b"stand-in").unwrap();
+        path
+    }
+
+    /// Tick until no file is left, as the session's own loop does.
+    fn settle_files(s: &mut Session) {
+        for _ in 0..200 {
+            s.tick(0.0);
+            if s.file.is_none() && s.files.is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the files never finished");
+    }
+
+    #[test]
+    fn dropped_files_queue_and_land_in_the_last_take_history_and_clipboard() {
+        let (mut s, _) = session();
+        s.run_file = words_of;
+        let (a, b, pdf) = (media("talk.m4a"), media("meeting.mp4"), media("notes.pdf"));
+        s.handle(Cmd::Files(vec![a.clone(), pdf, b.clone()]));
+        assert_eq!(s.status.file_problem.as_deref(), Some("notes.pdf is not an audio or video file"));
+        let shown = s.status.file.clone().expect("a file is in flight");
+        assert_eq!((shown.name.as_str(), shown.index, shown.total), ("talk.m4a", 1, 2));
+        settle_files(&mut s);
+        assert_eq!(s.status.last.as_deref(), Some("words of meeting.mp4"));
+        assert_eq!(s.status.last_file.as_deref(), Some("meeting.mp4"));
+        assert_eq!(s.status.phase, Phase::Idle, "a file is not a take: nothing is pasted");
+        let copied = COPIED.lock().unwrap().clone();
+        assert!(copied.ends_with(&["words of talk.m4a".to_string(), "words of meeting.mp4".to_string()]), "{copied:?}");
+        let history = history::load();
+        assert_eq!(history[0].text, "words of meeting.mp4");
+        assert_eq!(history[0].source_file().as_deref(), Some("meeting.mp4"));
+        assert_eq!(history[1].source_file().as_deref(), Some("talk.m4a"));
+        assert!(a.exists() && b.exists(), "the files themselves are left alone");
+    }
+
+    /// The microphone the settings name is the one a take asks for: after a
+    /// change in the window, and in a session started afresh (a restart).
+    #[test]
+    fn the_chosen_microphone_is_the_one_a_take_opens() {
+        static ASKED: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+        let ask: Open = |cfg, _, _| {
+            ASKED.lock().unwrap().push(cfg.device.clone());
+            Err("no devices under test".into())
+        };
+        let (mut s, _) = session();
+        s.open = ask;
+        let mut cfg = Config::load();
+        cfg.device = Some("USB Mic".into());
+        cfg.save();
+        s.handle(Cmd::ConfigChanged);
+        s.handle(Cmd::Toggle(None));
+        let (mut again, _) = session();
+        again.open = ask;
+        again.handle(Cmd::Fired(Fired::Press(None)));
+        cfg.device = None;
+        cfg.save();
+        s.handle(Cmd::ConfigChanged);
+        s.handle(Cmd::Toggle(None));
+        let asked = ASKED.lock().unwrap().clone();
+        assert_eq!(asked, vec![Some("USB Mic".to_string()), Some("USB Mic".to_string()), None]);
+    }
+
+    #[test]
+    fn a_file_dropped_while_recording_leaves_the_take_alone() {
+        let (mut s, _) = session();
+        s.run_file = words_of;
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Files(vec![media("while.wav")]));
+        settle_files(&mut s);
+        assert_eq!(s.status.phase, Phase::Recording);
+        assert_eq!(s.status.last.as_deref(), Some("words of while.wav"));
+        // Cancelling stops the file and forgets those waiting.
+        s.handle(Cmd::Files(vec![media("one.wav"), media("two.wav")]));
+        s.handle(Cmd::CancelFiles);
+        assert!(s.status.file.is_none() && s.files.is_empty());
+        assert_eq!(s.status.phase, Phase::Recording);
     }
 
     /// A file standing in for a take's recording.

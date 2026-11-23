@@ -314,6 +314,26 @@ pub(super) fn picker(p: Ink, key: &'static str, shown: &str, open: fn(&mut Studi
         .child(text("▾").font(TextStyle::new(10.0, 600.0)).color(p.t.text_secondary))
 }
 
+/// A picker that can't be opened right now; the row says why.
+pub(super) fn picker_off(p: Ink, key: &'static str, shown: &str) -> El {
+    row()
+        .key(key)
+        .role("combobox")
+        .label(shown.to_string())
+        .disabled(true)
+        .h(28.0)
+        .max_w(300.0)
+        .px(space::S3)
+        .gap(space::S2)
+        .center_y()
+        .radius(radius::MD)
+        .fill(p.t.control_track)
+        .border(p.hair, p.t.card_border)
+        .opacity(0.5)
+        .child(text(shown.to_string()).font(type_::BODY).color(p.t.text_secondary).truncate())
+        .child(text("▾").font(TextStyle::new(10.0, 600.0)).color(p.t.text_secondary))
+}
+
 pub(super) fn button(p: Ink, key: &str, label: &str, f: fn(&mut Studio)) -> El {
     button_tx(p, key, label, move |s: &mut Studio, _: &mut Tx| f(s))
 }
@@ -334,6 +354,25 @@ pub(super) fn button_tx(p: Ink, key: &str, label: &str, f: impl Fn(&mut Studio, 
         .press(p.t.press)
         .on_press_tx(f)
         .child(text(label).font(type_::LABEL).color(p.t.text))
+}
+
+/// A button for a row inside something pressable, like a history entry.
+pub(super) fn small_button(p: Ink, key: &str, label: &str, f: impl Fn(&mut Studio) + 'static) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(22.0)
+        .px(8.0)
+        .center()
+        .radius(radius::SM)
+        .fill(p.t.control_track)
+        .border(p.hair, p.t.card_border)
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .on_press(f)
+        .child(text(label).font(TextStyle::new(11.5, 500.0)).color(p.t.text))
 }
 
 /// The one button in a group that does something now.

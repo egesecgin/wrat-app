@@ -14,6 +14,24 @@ pub(super) fn history_page(s: &Studio, p: Ink) -> El {
     for (i, entry) in s.history.iter().take(100).enumerate() {
         let text_owned = entry.text.clone();
         let copied = s.copied == Some(i);
+        let from = entry.source_file();
+        let about = match &from {
+            Some(name) => format!("{}  ·  from {name}", engine::label(&entry.engine)),
+            None => engine::label(&entry.engine).to_string(),
+        };
+        let mut right = row().key("right").gap(space::S2).center_y().child(
+            text(if copied { "Copied".to_string() } else { about }).font(type_::LABEL).color(if copied { p.accent } else { t.text_secondary }).truncate(),
+        );
+        if let Some(audio) = entry.audio.clone() {
+            right = right.child(small_button(p, "reveal", "Show in Finder", move |s: &mut Studio| {
+                let path = std::path::PathBuf::from(&audio);
+                if path.exists() {
+                    history::reveal(&path);
+                } else {
+                    s.note = format!("{} is no longer there", wrat_core::media::file_name(&path));
+                }
+            }));
+        }
         list = list.child(
             col()
                 .key(format!("entry{i}"))
@@ -35,8 +53,10 @@ pub(super) fn history_page(s: &Studio, p: Ink) -> El {
                     row()
                         .key("meta")
                         .justify_between()
+                        .center_y()
+                        .gap(space::S3)
                         .child(text(when(entry.timestamp)).font(type_::LABEL).color(t.text_secondary))
-                        .child(text(if copied { "Copied".to_string() } else { engine::label(&entry.engine).to_string() }).font(type_::LABEL).color(if copied { p.accent } else { t.text_secondary })),
+                        .child(right),
                 )
                 .child(text(entry.text.clone()).key("text").font(TextStyle::new(13.0, 400.0).lh(19.0)).color(t.text).wrap().max_lines(3)),
         );
@@ -56,13 +76,13 @@ pub(super) fn history_page(s: &Studio, p: Ink) -> El {
         .child(section(
             p,
             "recordings",
-            "Recordings",
+            "Recordings and settings",
             vec![
                 setting(p, "keep", "Keep recordings", "", toggle(p, s.cfg.keep_recordings), Some(|s: &mut Studio| {
                     s.cfg.keep_recordings = !s.cfg.keep_recordings;
                     s.changed();
                 })),
-                setting(p, "keep-for", "Keep them for", &format!("{files} files, {}", size(bytes)), segmented(p, "keep-for", &keep_options, &keep, |s, v| {
+                setting(p, "keep-for", "Keep them for", &format!("{files} {}, {}", if files == 1 { "file" } else { "files" }, size(bytes)), segmented(p, "keep-for", &keep_options, &keep, |s, v| {
                     s.cfg.keep_days = v.parse().unwrap_or(0);
                     s.changed();
                     if s.cfg.keep_days > 0 {
@@ -71,15 +91,24 @@ pub(super) fn history_page(s: &Studio, p: Ink) -> El {
                         s.note = format!("Removed {gone} recordings older than {} days", s.cfg.keep_days);
                     }
                 }), None),
-                setting(p, "folder", "Recordings folder", "", button(p, "open-folder", "Show in Finder", |_: &mut Studio| {
-                    let dir = history::recordings_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    history::reveal(&dir);
-                }), None),
+                setting(p, "folder", "Recordings folder", &tilde(&history::recordings_dir()), button(p, "open-folder", "Open recordings folder", |_: &mut Studio| open_recordings()), None),
+                setting(p, "settings-file", "Settings file", &Config::path().map(|p| tilde(&p)).unwrap_or_default(), button(p, "open-settings", "Open settings file", |s: &mut Studio| open_settings(&mut s.cfg)), None),
             ],
         ))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(list)
+}
+
+/// A path with the home folder written as ~.
+pub(super) fn tilde(path: &std::path::Path) -> String {
+    match dirs_home().and_then(|home| path.strip_prefix(home).ok().map(|rest| format!("~/{}", rest.display()))) {
+        Some(short) => short,
+        None => path.display().to_string(),
+    }
+}
+
+fn dirs_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(std::path::PathBuf::from)
 }
 
 pub(super) fn size(bytes: u64) -> String {

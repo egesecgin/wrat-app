@@ -4,7 +4,7 @@
 //! click, a shortcut recorder that hears the keys a terminal never sees.
 
 use crate::capsule::srgb;
-use crate::session::{Cmd, Phase, Status, PREVIEW};
+use crate::session::{Cmd, FileStage, Phase, Status, PREVIEW};
 use crate::viz;
 use rune::tok::{self, motion, radius, space, type_, TextStyle, Theme};
 use rune::{col, el, row, text, text_input, Color, Cx, El, Key, KeyEvent, Pixels, PopupMenu, ScrollSpec, TextEdit, Tx};
@@ -132,6 +132,8 @@ pub struct Studio {
     /// Reads the microphone's answer and whether Accessibility is given.
     /// The system's, except under test.
     pub probe_access: fn() -> (State, bool),
+    /// Files are being dragged over the window.
+    pub drop_over: bool,
 }
 
 fn system_access() -> (State, bool) {
@@ -182,6 +184,7 @@ impl Studio {
             base_url: TextEdit::new(""),
             capture_keys: Vec::new(),
             probe_access: system_access,
+            drop_over: false,
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.reload();
@@ -333,6 +336,19 @@ impl Studio {
         }
     }
 
+    /// Transcribe these files (dropped anywhere, picked, opened with the
+    /// app). The Dictate page shows them going through.
+    pub fn transcribe_files(&mut self, files: &[std::path::PathBuf]) {
+        if files.is_empty() {
+            return;
+        }
+        self.send(Cmd::Files(files.to_vec()));
+        self.tab = Tab::Home;
+        self.note.clear();
+        self.end_capture();
+        self.sync_preview();
+    }
+
     /// A setting changed: write it, tell the recorder, restyle the capsule.
     pub fn changed(&mut self) {
         self.cfg.save();
@@ -434,6 +450,33 @@ impl Studio {
     }
 }
 
+/// The native file picker, for one audio or video file to transcribe.
+pub fn pick_file(tx: &mut Tx) {
+    let options = rune::FileDialogOptions { title: "Transcribe a file".into(), ..Default::default() }.filter("Audio or video", &wrat_core::media::extensions());
+    tx.open_file(options, |s: &mut Studio, picked, _| match picked {
+        Ok(Some(path)) => s.transcribe_files(&[path]),
+        Ok(None) => {}
+        Err(e) => s.note = e.to_string(),
+    });
+}
+
+/// The folder kept recordings go to, in Finder.
+pub fn open_recordings() {
+    let dir = history::recordings_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    history::reveal(&dir);
+}
+
+/// The settings file, in the text editor: it is plain JSON, made to be
+/// edited by hand.
+pub fn open_settings(cfg: &mut Config) {
+    let Some(path) = Config::path() else { return };
+    if !path.exists() {
+        cfg.save();
+    }
+    wrat_core::paste::open_file(&path);
+}
+
 /// Everything a control needs to paint itself.
 #[derive(Clone, Copy)]
 struct Ink {
@@ -467,6 +510,10 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         .w_full()
         .h_full()
         .fill(p.t.bg)
+        // A file dropped anywhere, on any page, is transcribed.
+        .on_drop_files(|s: &mut Studio, files, _| s.transcribe_files(files))
+        .on_drop_hover(|s: &mut Studio, over, _| s.drop_over = over)
+        .border(if s.drop_over { 2.0 } else { 0.0 }, p.accent)
         .child(sidebar(s, p))
         .child(
             col().key("page").grow(1.0).h_full().min_h(0.0).child(
@@ -526,6 +573,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
         Phase::Recording => (rune::oklch(0.66, 0.22, 25.0), "Recording".to_string()),
         Phase::Transcribing { .. } => (p.accent, "Transcribing".to_string()),
         Phase::Failed(_) => (rune::oklch(0.8, 0.15, 80.0), "Something went wrong".to_string()),
+        _ if s.status.file.is_some() => (p.accent, "Transcribing a file".to_string()),
         _ => (rune::oklch(0.74, 0.17, 150.0), "Ready".to_string()),
     };
     col()

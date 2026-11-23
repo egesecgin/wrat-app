@@ -132,6 +132,7 @@ fn run() {
             display: cfg.desk.stage,
             display_pixels: display_pixels.clone(),
             set_mode: None,
+            transcribe: None,
         },
     );
 
@@ -176,6 +177,17 @@ fn run() {
                 s.sync_preview();
             });
             main.open();
+        })
+    };
+
+    // Files to transcribe from outside the main window (the capsule, the
+    // Dock or Finder): the window comes forward on the Dictate page, where
+    // they show going through.
+    let transcribe: Arc<dyn Fn(Vec<std::path::PathBuf>) + Send + Sync> = {
+        let (main, open_main) = (main.clone(), open_main.clone());
+        Arc::new(move |files| {
+            open_main();
+            main.update(move |s: &mut Studio, _| s.transcribe_files(&files));
         })
     };
 
@@ -285,13 +297,14 @@ fn run() {
         let (tx, open_main, apply, main_quit) = (tx.clone(), open_main.clone(), apply.clone(), main.clone());
         let hint = hint(&cfg);
         overlay.update({
-            let (open_main, set_mode) = (open_main.clone(), set_mode.clone());
+            let (open_main, set_mode, transcribe) = (open_main.clone(), set_mode.clone(), transcribe.clone());
             move |c: &mut Capsule, _| {
                 c.open_main = Some(open_main);
                 c.set_mode = Some(set_mode);
+                c.transcribe = Some(transcribe);
             }
         });
-        let (first_look, me) = (cfg.clone(), main.clone());
+        let (first_look, me, files_main) = (cfg.clone(), main.clone(), main.clone());
         main.update(move |s: &mut Studio, _| {
             s.tx = Some(tx.clone());
             s.me = Some(me);
@@ -305,12 +318,24 @@ fn run() {
                 s.tab = studio::Tab::Access;
                 open_main();
             }
+            // Files dropped on the app's icon or opened with it.
+            #[cfg(target_os = "macos")]
+            wrat_core::macapp::open_files::listen({
+                let transcribe = transcribe.clone();
+                move |files| transcribe(files)
+            });
             let menu_tx = tx.clone();
             match tray::install(&hint, move |pick| match pick {
                 tray::Pick::Toggle => drop(menu_tx.send(Cmd::Toggle(None))),
                 tray::Pick::System => drop(menu_tx.send(Cmd::Toggle(Some("desktop")))),
                 tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
                 tray::Pick::Open => open_main(),
+                tray::Pick::File => {
+                    // The picker is a sheet on the main window: it comes first.
+                    open_main();
+                    files_main.update(|_: &mut Studio, tx| studio::pick_file(tx));
+                }
+                tray::Pick::Recordings => studio::open_recordings(),
                 tray::Pick::Display => set_mode(None),
                 tray::Pick::Quit => {
                     wrat_core::daemon::clear_app();

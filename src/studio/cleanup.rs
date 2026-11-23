@@ -114,12 +114,13 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
     );
     let translate = if c.translate.is_empty() { "Off".to_string() } else { c.translate.clone() };
     voice.push(setting(p, "translate", "Translate to", "", picker(p, "translate-pick", &translate, |s: &mut Studio, tx: &mut Tx| {
-        let mut options = vec![(String::new(), "Off".to_string())];
+        // Not an empty id for "Off": Rune won't open a menu with one.
+        let mut options = vec![(TRANSLATE_OFF.to_string(), "Off".to_string())];
         options.extend(polish::TRANSLATE.iter().map(|l| (l.to_string(), l.to_string())));
-        let current = s.cfg.polish.translate.clone();
+        let current = if s.cfg.polish.translate.is_empty() { TRANSLATE_OFF.to_string() } else { s.cfg.polish.translate.clone() };
         tx.popup_menu(PopupMenu::picker(options, &current), "translate-pick", |s: &mut Studio, picked, _| {
             if let Some(id) = picked {
-                s.cfg.polish.translate = id.to_string();
+                s.cfg.polish.translate = if id == TRANSLATE_OFF { String::new() } else { id.to_string() };
                 s.trial = None;
                 s.changed();
             }
@@ -255,3 +256,6 @@ pub(super) fn api_key_row(s: &Studio, p: Ink, b: &'static polish::Backend) -> El
 
 /// What "Try it" cleans up.
 pub(super) const TRIAL: &str = "um so the the meeting is on tuesday at two actually no at three and we need to uh bring first the slides second the budget and third the contract";
+
+/// The translate menu's id for "Off".
+pub(super) const TRANSLATE_OFF: &str = "wrat:off";
