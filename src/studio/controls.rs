@@ -176,6 +176,62 @@ pub(super) fn banner(p: Ink, key: &str, words: &str, tint: Color) -> El {
         ))
 }
 
+/// What a speech engine is missing: the sentence, then what to do about it.
+/// The command sits in a chip of its own, never broken across lines, and a
+/// click copies it; the page that helps is a button. `tint` draws it as a
+/// banner, without one it is a row in a card.
+pub(super) fn engine_missing(p: Ink, key: &str, m: &engine::Missing, link: &str, tint: Option<Color>) -> El {
+    let mut actions = row().key("fix").flex_wrap().gaps(space::S2, space::S2).center_y();
+    if let Some(command) = &m.command {
+        let copied = command.clone();
+        actions = actions.child(
+            row()
+                .key("command")
+                .role("button")
+                .label(format!("Copy {command}"))
+                .focusable(true)
+                .h(28.0)
+                .px(10.0)
+                .gap(8.0)
+                .center_y()
+                .radius(radius::MD)
+                .fill(p.t.bg)
+                .border(p.hair, p.t.card_border)
+                .hover(p.t.hover)
+                .press(p.t.press)
+                .on_press(move |s: &mut Studio| {
+                    if wrat_core::clipboard::copy(&copied).is_ok() {
+                        s.note = "Command copied".into();
+                    }
+                })
+                .child(text(command.clone()).key("command-text").font(TextStyle::new(12.0, 500.0).mono()).color(p.t.text))
+                .child(text("Copy").font(TextStyle::new(11.0, 600.0)).color(p.t.text_secondary).a11y_hidden()),
+        );
+    }
+    if let Some(url) = &m.url {
+        let url = url.clone();
+        actions = actions.child(button_tx(p, "open-link", link, move |_: &mut Studio, tx: &mut Tx| {
+            let _ = tx.open_url(&url);
+        }));
+    }
+    let has_actions = m.command.is_some() || m.url.is_some();
+    let block = col()
+        .key(key)
+        .w_full()
+        .gap(8.0)
+        .child(text(m.message.clone()).key("message").font(TextStyle::new(12.5, 450.0).lh(18.0)).color(p.t.text).wrap().selectable(true))
+        .children(has_actions.then_some(actions));
+    match tint {
+        Some(tint) => block
+            .px(space::S3)
+            .py(10.0)
+            .radius(radius::LG)
+            .fill(tint.alpha(if p.dark { 0.12 } else { 0.16 }))
+            .border(p.hair, tint.alpha(0.4)),
+        None => block.px(space::S3).py(10.0),
+    }
+}
+
 pub(super) fn toggle(p: Ink, on: bool) -> El {
     let (w, h, k) = (38.0, 22.0, 18.0);
     let inset = (h - k) / 2.0;

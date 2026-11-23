@@ -355,3 +355,74 @@ fn clean_up_shows_what_its_backend_needs() {
     assert!(rt.find("polish-key-row").is_none());
     assert!(rt.find("url-row").is_none());
 }
+
+/// A fresh install: no settings at all. Every page names a real engine (the
+/// one a take would use), and a take needs no visit to Speech first.
+#[test]
+fn no_engine_chosen_means_the_one_wrat_picks() {
+    let mut rt = window();
+    assert!(rt.state.cfg.engine.is_empty(), "the default config chooses none");
+    let id = rt.state.engine_id();
+    assert!(engine::ENGINES.contains(&id.as_str()), "{id:?}");
+    assert_ne!(engine::label(&id), "unknown");
+    assert_eq!(wrat_core::take::TakeJob::from_cfg(&rt.state.cfg, "x.wav".into(), None, false).engine, id, "a take makes the same pick");
+    click(&mut rt, "engine");
+    assert!(rt.find("engine-pick").is_some());
+    // One this version doesn't know is treated the same way.
+    rt.state.cfg.engine = "gone".into();
+    assert!(engine::ENGINES.contains(&rt.state.engine_id().as_str()));
+}
+
+/// What an engine lacks is a sentence, its fix a command on one line, and
+/// a key page a button; at the smallest window too.
+#[test]
+fn a_missing_engine_says_what_to_run() {
+    let mut rt = window_sized(SMALLEST);
+    rt.state.cfg.engine = "groq".into();
+    rt.state.cfg.api_keys.remove("groq");
+    if std::env::var("GROQ_API_KEY").is_err() {
+        click(&mut rt, "engine");
+        assert!(rt.find("why/fix/open-link").is_some(), "a cloud engine links to its key page");
+        assert!(rt.find("key-row").is_some());
+        click(&mut rt, "home");
+        assert!(rt.find("engine-missing/fix/open-link").is_some());
+    }
+    // A local engine that isn't installed: its command, whole, on one line.
+    for local in ["parakeet", "mlx", "whispercpp", "whistle"] {
+        let Err(m) = engine::check(local, None) else { continue };
+        let Some(command) = m.command else { continue };
+        rt.state.cfg.engine = local.into();
+        click(&mut rt, "home");
+        let (chip, _) = rt.presented("command-text").unwrap_or_else(|| panic!("{local}: no command for {command:?}"));
+        assert!(chip[3] < 20.0, "{local}: {command:?} wraps: {chip:?}");
+        assert!(chip[0] + chip[2] <= SMALLEST.0, "{local}: {chip:?}");
+    }
+}
+
+/// A settings file that no longer parses is said so on the first page.
+#[test]
+fn a_broken_settings_file_is_named() {
+    crate::test_home();
+    let path = Config::path().expect("a settings path");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{ \"engine\": ").unwrap();
+    let cfg = Config::load();
+    let _ = std::fs::remove_file(&path);
+    assert!(cfg.load_error().is_some());
+    let mut s = Studio::new(cfg, Pixels::new(), rune::LiveText::new("0:00"));
+    s.probe_access = || (State::Allowed, true);
+    s.access = (s.probe_access)();
+    let rt = Runtime::new(s, view, REAL, Env::new(true, 2.0));
+    let mut rt = rt;
+    rt.frame(0.0);
+    assert!(rt.find("config-error").is_some());
+}
+
+#[test]
+fn styles_go_by_their_names() {
+    let mut rt = window();
+    click(&mut rt, "cleanup");
+    for label in polish::STYLE_LABELS {
+        assert!(rt.find(&format!("style-{}", label.id)).is_some(), "{}", label.id);
+    }
+}

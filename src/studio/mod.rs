@@ -189,10 +189,17 @@ impl Studio {
     }
 
     /// Re-read what lives outside the config: devices, models, history.
+    /// The speech engine in use: the one chosen, or (none chosen, or one
+    /// this version doesn't know) the one wrat picks, the same pick a take
+    /// makes.
+    pub fn engine_id(&self) -> String {
+        engine::resolve(&self.cfg)
+    }
+
     pub fn reload(&mut self) {
         // Not the microphones: asking the system for them takes a third of a
         // second, and the picker asks when it is opened.
-        self.models = engine::models(&self.cfg.engine);
+        self.models = engine::models(&self.engine_id());
         self.history = history::load();
         self.usage = history::recordings_usage();
     }
@@ -303,7 +310,7 @@ impl Studio {
     /// A model was picked: use it, fetching it first if it isn't here.
     fn pick_model(&mut self, id: &str, tx: &mut Tx) {
         let Some(model) = self.models.iter().find(|m| m.id == id).cloned() else { return };
-        let engine = self.cfg.engine.clone();
+        let engine = self.engine_id();
         match model.status {
             engine::ModelStatus::NeedsDownload { url, dest } => {
                 if self.download.is_none() {
@@ -379,18 +386,6 @@ impl Studio {
         }
     }
 
-    /// The terminal app's daemon reads the hotkeys once, when it starts: a
-    /// changed shortcut or hold setting reaches it only through a restart.
-    fn restart_daemon(&mut self) {
-        // Never the real service from a test.
-        if cfg!(test) || !wrat_core::service::is_installed() {
-            return;
-        }
-        if let Err(e) = wrat_core::service::restart() {
-            self.note = format!("The wrat daemon did not restart: {e}");
-        }
-    }
-
     fn slot(&self, i: usize) -> &Option<String> {
         match i {
             1 => &self.cfg.hotkey_desktop,
@@ -428,7 +423,6 @@ impl Studio {
         self.capturing = None;
         self.changed();
         self.listen();
-        self.restart_daemon();
     }
 
     fn dark(&self, cx: &Cx<Studio>) -> bool {
@@ -521,7 +515,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
                         s.refresh_polish_models();
                     }
                     if tab == Tab::Engine {
-                        s.models = engine::models(&s.cfg.engine);
+                        s.models = engine::models(&s.engine_id());
                     }
                     tx.color_motion(motion::SNAPPY);
                 })
@@ -564,7 +558,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
 /// The speech model by the name the model list gives it, the same on every
 /// page.
 fn model_label(s: &Studio) -> String {
-    let id = s.cfg.model_for(&s.cfg.engine);
+    let id = s.cfg.model_for(&s.engine_id());
     match s.models.iter().find(|m| m.id == id) {
         Some(m) => m.label.clone(),
         None => id.rsplit('/').next().unwrap_or(&id).to_string(),

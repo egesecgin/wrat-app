@@ -7,7 +7,8 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
     let c = &s.cfg.polish;
     let on = !c.backend.is_empty();
     let style = if c.style.is_empty() { "clean".to_string() } else { c.style.clone() };
-    let style_says = polish::STYLES.iter().find(|(id, ..)| *id == style).map(|(.., says)| *says).unwrap_or("");
+    // Names and lines written for people; the prompt text is for the model.
+    let style_says = polish::style_label(&style).map_or("", |l| l.blurb);
     let model = polish::model_for(&s.cfg, &c.backend);
     let needs_key = on && polish::needs_key(&c.backend) && s.cfg.api_key_for(&c.backend).is_none();
 
@@ -96,7 +97,7 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
     // How it writes: editable with the rewrite off, so it is ready when it
     // goes on, but plainly not in use until then.
     let mut voice: Vec<El> = Vec::new();
-    let styles: Vec<(&'static str, &'static str)> = polish::STYLES.iter().map(|(id, name, _)| (*id, *name)).collect();
+    let styles: Vec<(&'static str, &'static str)> = polish::STYLE_LABELS.iter().map(|l| (l.id, l.name)).collect();
     voice.push(
         col()
             .key("style")

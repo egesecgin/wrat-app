@@ -69,8 +69,8 @@ pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
     let mut behaviour = vec![setting(p, "hold", "Hold to talk", "records while the shortcut is held", toggle(p, s.cfg.push_to_talk()), Some(|s: &mut Studio| {
         s.cfg.push_to_talk = Some(!s.cfg.push_to_talk());
         s.changed();
+        // The daemon, if it has the keys, follows the change by itself.
         s.listen();
-        s.restart_daemon();
     }))];
     if cfg!(target_os = "macos") {
         behaviour.push(setting(p, "sounds", "Start and stop sounds", "", toggle(p, s.cfg.desk.sounds), Some(|s: &mut Studio| {

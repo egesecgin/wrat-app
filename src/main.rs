@@ -161,6 +161,15 @@ fn run() {
         let main = main.clone();
         Arc::new(move || {
             main.update(|s: &mut Studio, _| {
+                // The terminal app may have changed the settings meanwhile:
+                // show them as they are now, here and on the capsule.
+                if s.cfg.refresh() {
+                    s.instructions = rune::TextEdit::new(s.cfg.polish.instructions.clone());
+                    s.base_url = rune::TextEdit::new(s.cfg.polish.base_url.clone());
+                    if let Some(apply) = &s.apply {
+                        apply(&s.cfg);
+                    }
+                }
                 s.reload();
                 s.refresh_access();
                 s.open = true;
@@ -523,7 +532,7 @@ fn preview_display() -> Capsule {
 
 /// `studio:<tab>:<appearance>:<view>:<theme>:<extra>`, with made-up content.
 /// `<extra>` is the rewrite backend on the post-processing page and the
-/// engine on the speech page.
+/// engine on the Dictate and Speech pages.
 fn preview_studio() -> Studio {
     let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
     let parts: Vec<&str> = spec.split(':').collect();
@@ -551,10 +560,11 @@ fn preview_studio() -> Studio {
         "access" => studio::Tab::Access,
         _ => studio::Tab::Home,
     };
-    if s.tab == studio::Tab::Engine {
+    if matches!(s.tab, studio::Tab::Engine | studio::Tab::Home) {
         if let Some(engine) = parts.get(5).filter(|e| !e.is_empty()) {
-            s.cfg.engine = engine.to_string();
-            s.models = wrat_core::engine::models(engine);
+            // "none": no engine chosen, as on a fresh install.
+            s.cfg.engine = if *engine == "none" { String::new() } else { engine.to_string() };
+            s.models = wrat_core::engine::models(&s.engine_id());
             // A made-up key, half typed: shows how the field hides it.
             s.api_key = rune::TextEdit::new("not-a-real-key");
         }

@@ -16,19 +16,28 @@ pub(super) fn model_line(m: &engine::ModelInfo) -> String {
 }
 
 pub(super) fn speech(s: &Studio, p: Ink) -> El {
-    let cloud = engine::is_cloud(&s.cfg.engine);
-    let ready = engine::available(&s.cfg.engine, s.cfg.api_key_for(&s.cfg.engine).as_deref());
+    let id = s.engine_id();
+    let cloud = engine::is_cloud(&id);
+    let ready = engine::check(&id, s.cfg.api_key_for(&id).as_deref());
     let model = model_label(s);
+    // None chosen (or one this version doesn't know): say it was picked.
+    let chosen = engine::ENGINES.contains(&s.cfg.engine.as_str());
+    let about = match (cloud, chosen) {
+        (true, true) => "cloud",
+        (false, true) => "on this device",
+        (true, false) => "cloud, picked for you",
+        (false, false) => "on this device, picked for you",
+    };
     let mut engine_rows = vec![
-        setting(p, "engine", "Engine", if cloud { "cloud" } else { "on this device" }, picker(p, "engine-pick", engine::label(&s.cfg.engine), |s: &mut Studio, tx: &mut Tx| {
+        setting(p, "engine", "Engine", about, picker(p, "engine-pick", engine::label(&id), |s: &mut Studio, tx: &mut Tx| {
             let options: Vec<(String, String)> = engine::ENGINES
                 .iter()
                 .map(|id| (id.to_string(), format!("{}  ·  {}", engine::label(id), if engine::is_cloud(id) { "cloud" } else { "on device" })))
                 .collect();
-            tx.popup_menu(PopupMenu::picker(options, &s.cfg.engine), "engine-pick", |s: &mut Studio, picked, _| {
+            tx.popup_menu(PopupMenu::picker(options, &s.engine_id()), "engine-pick", |s: &mut Studio, picked, _| {
                 if let Some(id) = picked {
                     s.cfg.engine = id.to_string();
-                    s.models = engine::models(&s.cfg.engine);
+                    s.models = engine::models(&s.engine_id());
                     s.api_key = TextEdit::new("");
                     s.note.clear();
                     s.changed();
@@ -36,9 +45,10 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
             });
         }), None),
         setting(p, "model", "Model", "", picker(p, "model-pick", &model, |s: &mut Studio, tx: &mut Tx| {
-            s.models = engine::models(&s.cfg.engine);
+            let id = s.engine_id();
+            s.models = engine::models(&id);
             let options: Vec<(String, String)> = s.models.iter().map(|m| (m.id.clone(), model_line(m))).collect();
-            let current = s.cfg.model_for(&s.cfg.engine);
+            let current = s.cfg.model_for(&id);
             tx.popup_menu(PopupMenu::picker(options, &current), "model-pick", |s: &mut Studio, picked, tx| {
                 if let Some(id) = picked {
                     s.pick_model(id, tx);
@@ -75,21 +85,22 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
     } else if s.warm.is_some() {
         engine_rows.push(hint_row(p, "warm", "Getting the model ready. The first time takes a few minutes."));
     }
-    if let Err(why) = &ready {
+    if let Err(m) = &ready {
         if cloud {
-            engine_rows.push(field_row(p, "key-row", "API key", &s.api_key, &format!("{} API key", engine::label(&s.cfg.engine)), true, |s: &mut Studio| &mut s.api_key, |s: &mut Studio| {
+            engine_rows.push(engine_missing(p, "why", m, "Get a key", None));
+            engine_rows.push(field_row(p, "key-row", "API key", &s.api_key, &format!("{} API key", engine::label(&id)), true, |s: &mut Studio| &mut s.api_key, |s: &mut Studio| {
                 let key = s.api_key.text.trim().to_string();
                 if key.is_empty() {
                     return;
                 }
-                let engine = s.cfg.engine.clone();
+                let engine = s.engine_id();
                 s.cfg.api_keys.insert(engine, key);
                 s.api_key = TextEdit::new("");
                 s.note = "Key saved".into();
                 s.changed();
             }));
         } else if s.download.is_none() && s.warm.is_none() {
-            engine_rows.push(hint_row(p, "why", why));
+            engine_rows.push(engine_missing(p, "why", m, "Open website", None));
         }
     }
     engine_rows.push(setting(p, "language", "Language", "", picker(p, "lang-pick", language_name(s.cfg.language_label()), |s: &mut Studio, tx: &mut Tx| {

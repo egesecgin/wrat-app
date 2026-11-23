@@ -98,14 +98,14 @@ pub fn poll(s: &mut Studio, _now: f64, tx: &mut Tx) -> bool {
                 }
                 Err(e) => s.note = e,
             }
-            s.models = engine::models(&s.cfg.engine);
+            s.models = engine::models(&s.engine_id());
         }
     }
     if let Some(done) = s.warm.as_ref().map(|job| job.finished()) {
         tx.wake_after(Duration::from_millis(300));
         if let Some(result) = done {
             s.warm = None;
-            s.models = engine::models(&s.cfg.engine);
+            s.models = engine::models(&s.engine_id());
             s.note = match result {
                 Ok(()) => "The model is ready".into(),
                 Err(e) => e,

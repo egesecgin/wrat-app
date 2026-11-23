@@ -447,16 +447,14 @@ impl Session {
         }
         #[cfg(target_os = "macos")]
         {
-            let played = std::process::Command::new("/usr/bin/afplay")
-                .args(["-v", "0.5", &format!("/System/Library/Sounds/{name}.aiff")])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
-            // Waited for off this thread, so it never lingers as a zombie.
-            if let Ok(mut child) = played {
-                std::thread::spawn(move || drop(child.wait()));
-            }
+            // Reaped in the background, so it never lingers as a zombie.
+            let _ = wrat_core::child::spawn_detached(
+                std::process::Command::new("/usr/bin/afplay")
+                    .args(["-v", "0.5", &format!("/System/Library/Sounds/{name}.aiff")])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null()),
+            );
         }
         #[cfg(not(target_os = "macos"))]
         let _ = name;
@@ -643,19 +641,18 @@ impl Session {
                 Err(e) => warning = warning.or(Some(e)),
             }
         }
+        // The engine the take used: an unset one means the one picked for you.
+        let engine = wrat_core::engine::resolve(&self.cfg);
         history::append(&history::Entry {
             text: done.text.clone(),
             timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
-            engine: self.cfg.engine.clone(),
-            model: self.cfg.model_for(&self.cfg.engine),
+            model: self.cfg.model_for(&engine),
+            engine,
             audio: TakeJob::kept(self.kept.as_ref()).map(|p| p.to_string_lossy().to_string()),
         });
-        if self.cfg.keep_days > 0 {
-            history::prune_recordings(self.cfg.keep_days);
-        }
         self.status.last = Some(done.text);
         self.status.raw = done.raw;
         self.status.warning = warning;

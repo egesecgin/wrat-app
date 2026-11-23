@@ -39,7 +39,7 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
 
     let engine_line = format!(
         "{}  ·  {}  ·  {}",
-        engine::label(&s.cfg.engine),
+        engine::label(&s.engine_id()),
         model_label(s),
         match s.cfg.source() {
             "desktop" => "system audio".to_string(),
@@ -51,6 +51,12 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
     let mut page = col().key("home").gap(16.0).child(heading(p, "Dictate", "")).child(panel).child(
         text(engine_line).key("engine-line").font(type_::LABEL).color(t.text_secondary),
     );
+    // A hand edit that broke the settings file: what is in use is not what
+    // the file says, and that is worth knowing before anything else.
+    if let Some(why) = s.cfg.load_error() {
+        let words = format!("The settings file has an error, so the last settings that could be read are in use. {why}");
+        page = page.child(banner(p, "config-error", &words, rune::oklch(0.8, 0.15, 80.0)));
+    }
     let missing = s.access_missing();
     if !missing.is_empty() {
         let tint = rune::oklch(0.8, 0.15, 80.0);
@@ -80,8 +86,10 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
     if let Some(warning) = &s.status.warning {
         page = page.child(banner(p, "warning", warning, rune::oklch(0.8, 0.15, 80.0)));
     }
-    if let Err(why) = engine::available(&s.cfg.engine, s.cfg.api_key_for(&s.cfg.engine).as_deref()) {
-        page = page.child(banner(p, "engine-missing", &format!("{}: {why}", engine::label(&s.cfg.engine)), rune::oklch(0.8, 0.15, 80.0)));
+    let id = s.engine_id();
+    if let Err(m) = engine::check(&id, s.cfg.api_key_for(&id).as_deref()) {
+        let link = if engine::is_cloud(&id) { "Get a key" } else { "Open website" };
+        page = page.child(engine_missing(p, "engine-missing", &m, link, Some(rune::oklch(0.8, 0.15, 80.0))));
     }
     if let Some(last) = &s.status.last {
         let showing = if s.show_raw { s.status.raw.as_deref().unwrap_or(last) } else { last };
