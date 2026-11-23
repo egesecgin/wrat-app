@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build wrat as a macOS app: app/target/bundle/Wrat.app
+# Build wrat as a macOS app: target/bundle/Wrat.app
 #
 # A bundle is what gives wrat its own identity to macOS: its own microphone
 # prompt, its own row under Accessibility, and no Dock icon (LSUIElement), so
@@ -7,8 +7,9 @@
 # terminal started it.
 #
 #   ./bundle.sh            build
-#   ./bundle.sh --install  build, then copy to ~/Applications (replaces the
-#                          terminal launcher `wrat app install` put there)
+#   ./bundle.sh --install  build, then copy to ~/Applications/Wrat.app (the
+#                          terminal app's launcher, "Wrat Terminal.app", is
+#                          separate and stays)
 #   ./bundle.sh --dmg      build, then make target/bundle/Wrat.dmg: a window
 #                          with the app and Applications to drag it onto
 set -eu

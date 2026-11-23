@@ -26,13 +26,12 @@ pub struct Capsule {
     pub tx: Option<Sender<Cmd>>,
     /// Bring the main window forward.
     pub open_main: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// Grow into the stage window.
-    /// "pill" or "stage": the capsule, or the display with the graph filling it.
+    /// "pill" or "stage" (as the config spells it): the capsule, or the
+    /// display with the graph filling it.
     pub mode: String,
-    /// The display's size as asked for, its graph, and the view's id.
+    /// The display's size as asked for, and its graph.
     pub display: (f32, f32),
-    pub big: Pixels,
-    pub view: String,
+    pub display_pixels: Pixels,
     pub set_mode: Option<Arc<dyn Fn(Option<&'static str>) + Send + Sync>>,
 }
 
@@ -82,77 +81,23 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
         return col().key("capsule").w_full().h_full().center().child(display(c, accent));
     }
     let big = c.size == "large";
-    let label = if big { type_::BODY } else { type_::LABEL };
-
-    let body = match &c.status.phase {
-        Phase::Recording => {
-            let (gw, gh) = capsule_graph(&c.size);
-            row()
-                .key("recording")
-                .w_full()
-                .h_full()
-                .center_y()
-                .gap(9.0)
-                .child(
-                    el().key("dot")
-                        .size(8.0, 8.0)
-                        .radius(4.0)
-                        .fill(rune::oklch(0.66, 0.22, 25.0))
-                        .looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0)),
-                )
-                .child(el().key("graph").size(gw, gh).pixels(&c.graph))
-                .child(
-                    row().key("clock-box").w(34.0).justify_end().child(
-                        text("0:00").key("clock").live_text(&c.clock).font(TABULAR).color(INK.alpha(0.92)),
-                    ),
-                )
-        }
-        Phase::Transcribing { polishing } => row()
-            .key("working")
-            .w_full()
-            .h_full()
-            .center()
-            .gap(10.0)
-            .child(dots(accent))
-            .child(
-                text(if *polishing { "Cleaning up" } else { "Transcribing" })
-                    .key("label")
-                    .font(label)
-                    .color(INK.alpha(0.92)),
-            ),
-        Phase::Done { pasted } => row()
-            .key("done")
-            .w_full()
-            .h_full()
-            .center()
-            .gap(8.0)
-            .child(badge("✓", rune::oklch(0.74, 0.17, 150.0)))
-            .child(
-                text(if *pasted { "Pasted" } else { "Copied" }).key("label").font(label).color(INK.alpha(0.95)),
-            )
-            .children(c.status.warning.as_ref().map(|_| {
-                // Something minor went wrong (could not paste): the main
-                // window has the sentence, this is just the flag.
-                el().key("flag").size(6.0, 6.0).radius(3.0).fill(rune::oklch(0.8, 0.15, 80.0))
-            })),
-        Phase::Failed(why) => row()
-            .key("failed")
-            .w_full()
-            .h_full()
+    let words = if big { type_::BODY } else { type_::LABEL };
+    let body = state(c, accent, words, || {
+        let (gw, gh) = capsule_graph(&c.size);
+        row()
+            .key("recording")
             .center_y()
-            .gap(8.0)
-            .child(badge("!", rune::oklch(0.8, 0.15, 80.0)))
-            .child(text(short(why)).key("label").font(type_::LABEL).color(INK.alpha(0.92)).truncate()),
-        Phase::Idle => row()
-            .key("idle")
-            .w_full()
-            .h_full()
-            .center()
-            .gap(8.0)
-            .child(mark(accent, 13.0))
-            .child(text("wrat").key("label").font(label).color(INK.alpha(0.9)))
-            .children((!c.hint.is_empty()).then(|| text(c.hint.clone()).key("hint").font(type_::LABEL).color(INK.alpha(0.5)))),
-    };
+            .gap(9.0)
+            .child(recording_dot())
+            .child(el().key("graph").size(gw, gh).pixels(&c.graph))
+            .child(
+                row().key("clock-box").w(34.0).justify_end().child(
+                    text("0:00").key("clock").live_text(&c.clock).font(TABULAR).color(INK.alpha(0.92)),
+                ),
+            )
+    })
+    .w_full()
+    .h_full();
 
     // Between takes the pill is smaller: present, not in the way.
     let idle = c.status.phase == Phase::Idle;
@@ -175,44 +120,69 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
     col().key("capsule").w_full().h_full().center().child(interactive(pill))
 }
 
+/// What a take is doing, as one centred row: the same on the capsule and the
+/// display, in `words`. Recording
+/// looks different on each, so the caller draws that.
+fn state(c: &Capsule, accent: Color, words: TextStyle, recording: impl FnOnce() -> El) -> El {
+    match &c.status.phase {
+        Phase::Recording => recording(),
+        Phase::Transcribing { polishing } => row()
+            .key("working")
+            .gap(10.0)
+            .child(dots(accent))
+            .child(text(if *polishing { "Cleaning up" } else { "Transcribing" }).key("label").font(words).color(INK.alpha(0.92))),
+        Phase::Done { pasted } => row()
+            .key("done")
+            .gap(8.0)
+            .child(badge("✓", rune::oklch(0.74, 0.17, 150.0)))
+            .child(text(if *pasted { "Pasted" } else { "Copied" }).key("label").font(words).color(INK.alpha(0.95)))
+            .children(c.status.warning.as_ref().map(|_| {
+                // Something minor went wrong (could not paste): the main
+                // window has the sentence, this is just the flag.
+                el().key("flag").size(6.0, 6.0).radius(3.0).fill(rune::oklch(0.8, 0.15, 80.0))
+            })),
+        Phase::Failed(why) => row()
+            .key("failed")
+            .gap(8.0)
+            .child(badge("!", rune::oklch(0.8, 0.15, 80.0)))
+            .child(text(short(why)).key("label").font(words).color(INK.alpha(0.92)).truncate()),
+        Phase::Idle => row()
+            .key("idle")
+            .gap(8.0)
+            .child(mark(accent, 13.0))
+            .child(text("wrat").key("label").font(words).color(INK.alpha(0.9)))
+            .children((!c.hint.is_empty()).then(|| text(c.hint.clone()).key("hint").font(words).color(INK.alpha(0.5)))),
+    }
+    .center()
+}
+
+fn recording_dot() -> El {
+    el().key("dot").size(8.0, 8.0).radius(4.0).fill(rune::oklch(0.66, 0.22, 25.0)).looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0))
+}
+
+/// Points. The display's words, larger as the display is.
+fn display_words(width: f32) -> f32 {
+    match width {
+        w if w < 330.0 => 12.5,
+        w if w < 460.0 => 13.5,
+        _ => 15.5,
+    }
+}
+
 /// The display: the graph with room to move, the state on a strip under it.
 fn display(c: &Capsule, accent: Color) -> El {
     let (w, h) = display_size(c.display);
     let (gw, gh) = display_graph(c.display);
-    let state = match &c.status.phase {
-        Phase::Recording => row()
-            .key("state")
+    let px = display_words(w);
+    let (words, figures) = (TextStyle::new(px, 500.0), TextStyle::new(px, 550.0).features("'tnum' 1"));
+    let state = state(c, accent, words, || {
+        row()
+            .key("recording")
             .gap(8.0)
-            .center_y()
-            .child(el().key("dot").size(8.0, 8.0).radius(4.0).fill(rune::oklch(0.66, 0.22, 25.0)).looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0)))
-            .child(text("0:00").key("clock").live_text(&c.clock).font(TABULAR).color(INK.alpha(0.92))),
-        Phase::Transcribing { polishing } => row()
-            .key("state")
-            .gap(10.0)
-            .center_y()
-            .child(dots(accent))
-            .child(text(if *polishing { "Cleaning up" } else { "Transcribing" }).key("label").font(type_::LABEL).color(INK.alpha(0.92))),
-        Phase::Done { pasted } => row()
-            .key("state")
-            .gap(8.0)
-            .center_y()
-            .child(badge("✓", rune::oklch(0.74, 0.17, 150.0)))
-            .child(text(if *pasted { "Pasted" } else { "Copied" }).key("label").font(type_::LABEL).color(INK.alpha(0.95))),
-        Phase::Failed(why) => row()
-            .key("state")
-            .gap(8.0)
-            .center_y()
-            .child(badge("!", rune::oklch(0.8, 0.15, 80.0)))
-            .child(text(short(why)).key("label").font(type_::LABEL).color(INK.alpha(0.92)).truncate()),
-        Phase::Idle => row()
-            .key("state")
-            .gap(8.0)
-            .center_y()
-            .child(mark(accent, 13.0))
-            .child(text("wrat").key("label").font(type_::LABEL).color(INK.alpha(0.9)))
-            .children((!c.hint.is_empty()).then(|| text(c.hint.clone()).key("hint").font(type_::LABEL).color(INK.alpha(0.5)))),
-    };
-    let view_name = crate::viz::VIEWS.iter().find(|(id, _)| *id == c.view).map(|(_, name)| *name).unwrap_or("");
+            .center()
+            .child(recording_dot())
+            .child(text("0:00").key("clock").live_text(&c.clock).font(figures).color(INK.alpha(0.92)))
+    });
     let card = col()
         .key("display")
         .role("button")
@@ -227,18 +197,8 @@ fn display(c: &Capsule, accent: Color) -> El {
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
         .items_center()
         .child(el().key("top").h(DISPLAY_PAD).w_full())
-        .child(el().key("graph").size(gw, gh).pixels(&c.big))
-        .child(
-            row()
-                .key("bar")
-                .h(DISPLAY_BAR)
-                .w_full()
-                .px(14.0)
-                .center_y()
-                .child(state)
-                .child(el().key("gap").grow(1.0))
-                .child(text(view_name).key("view").font(type_::LABEL).color(INK.alpha(0.42))),
-        );
+        .child(el().key("graph").size(gw, gh).pixels(&c.display_pixels))
+        .child(row().key("bar").h(DISPLAY_BAR).w_full().px(14.0).center().child(state));
     interactive(card)
 }
 
@@ -341,8 +301,7 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         open_main: None,
         mode: "pill".to_string(),
         display: (360.0, 280.0),
-        big: Pixels::new(),
-        view: view.to_string(),
+        display_pixels: Pixels::new(),
         set_mode: None,
     }
 }
@@ -353,7 +312,7 @@ pub fn demo_display(phase: Phase, view: &str, theme: &str, size: (f32, f32)) -> 
     let (gw, gh) = display_graph(size);
     let (pw, ph) = ((gw * 2.0) as usize, (gh * 2.0) as usize);
     let signal = crate::viz::demo_signal(2.6);
-    c.big.set(pw as u32, ph as u32, crate::viz::render(view, &signal, wrat_core::palette::by_name(theme), pw, ph, 2.0));
+    c.display_pixels.set(pw as u32, ph as u32, crate::viz::render(view, &signal, wrat_core::palette::by_name(theme), pw, ph, 2.0));
     c.mode = "stage".to_string();
     c.display = size;
     c

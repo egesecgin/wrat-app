@@ -23,7 +23,7 @@ This is the native app. The same engine also runs in a terminal: [wrat](https://
 ## What it does
 
 - **Global shortcuts.** Tap to start and stop, or hold to talk. Any key or combination, a pair of modifiers, or a single modifier key such as right ⌥.
-- **Two shapes.** A capsule on the edge of the screen, or a display: a bigger card with the graph filling it. Either one comes in when a take starts and leaves when it is done.
+- **Two shapes.** A capsule on the edge of the screen, or a display: a bigger card with the graph filling it. The display comes in when a take starts and leaves when it is done; the capsule does the same, or stays on screen between takes if you set it to.
 - **Twelve views, five palettes.** Wave, bars, aura, scope, waterfall, pixel, ridge, rings, lissa, swarm, plasma, warp.
 - **On-device or cloud speech.** Whistle, Parakeet, MLX Whisper and whisper.cpp run locally; Groq, OpenAI, Mistral, Fireworks, ElevenLabs and Deepgram use your own API key. Models download in the app.
 - **Permissions, set up properly.** A page shows what is allowed and what is not, and follows the answers live. "Allow" makes macOS ask and put wrat in the right list by itself; there is a tile to drag into a list by hand, and a reset. wrat opens on that page when something it needs is missing.
@@ -68,11 +68,17 @@ Rust, on [Rune](https://github.com/anomalyco/rune) for the windows and [wrat-cor
 
 | file | what it does |
 |---|---|
-| `main.rs` | wiring: the app, the capsule and display, the menu-bar item |
+| `main.rs` | wiring: the app, the capsule and display, who hears the hotkeys |
 | `session.rs` | the one thread that records: owns the microphone and the take |
 | `viz.rs` | the views, drawn on the CPU into an image streamed to the GPU |
 | `capsule.rs` | the two shapes |
-| `studio.rs` | the main window |
+| `tray.rs` | the menu-bar item |
+| `studio/mod.rs` | the main window: its state, the sidebar, the page in front |
+| `studio/controls.rs` | the controls every page is built from |
+| `studio/home.rs`, `history_page.rs`, `look.rs`, `speech.rs`, `shortcuts.rs`, `cleanup.rs`, `permissions.rs` | one file per page |
+| `studio/recorder.rs` | the shortcut recorder, and what runs between frames |
+| `studio/login.rs` | open at login |
+| `studio/tests.rs` | the window driven headlessly, at its real size |
 | `icon.rs` | the app icon, drawn from geometry |
 
 `wrat-app --check 6` runs one whole take with no window and prints every step.

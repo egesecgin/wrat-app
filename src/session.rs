@@ -30,12 +30,15 @@ pub enum Cmd {
     ConfigChanged,
     /// The main window is showing and wants a living preview.
     Preview(bool),
-    /// The stage window is open with a graph this many points across, or shut.
-    Stage(Option<(f32, f32)>),
+    /// The main window's preview graph is this many points wide.
+    PreviewWidth(f32),
+    /// What a take shows is the display, with a graph this many points
+    /// across; or it is the capsule.
+    Display(Option<(f32, f32)>),
     /// A shortcut is being recorded in the window: hotkeys mean nothing until
     /// it is done.
     Hold(bool),
-    /// Step to the next view, or the next colours (the stage's keys).
+    /// Step to the next view, or the next colours (the overlay's menu).
     NextView,
     NextColors,
     Quit,
@@ -86,12 +89,12 @@ impl Default for Status {
 pub struct Outputs {
     pub publish: Box<dyn Fn(Status) + Send>,
     pub history_changed: Box<dyn Fn() + Send>,
-    /// The session changed the look itself (surprise, the stage's keys).
+    /// The session changed the look itself (surprise, the overlay's menu).
     pub look_changed: Box<dyn Fn(&Config) + Send>,
-    /// The capsule's graph, the main window's preview, the stage window's.
+    /// The capsule's graph, the main window's preview, the display's graph.
     pub capsule: Pixels,
-    pub stage: Pixels,
-    pub big: Pixels,
+    pub preview: Pixels,
+    pub display: Pixels,
     pub clock: LiveText,
 }
 
@@ -124,8 +127,9 @@ pub fn display_graph(asked: (f32, f32)) -> (f32, f32) {
     (w - 2.0 * DISPLAY_PAD, h - DISPLAY_PAD - DISPLAY_BAR)
 }
 
-/// Points. The main window's graph.
-pub const STAGE: (f32, f32) = (520.0, 150.0);
+/// Points. The main window's preview graph at its widest; it narrows with
+/// the window.
+pub const PREVIEW: (f32, f32) = (520.0, 150.0);
 /// Images are drawn at twice their point size, crisp on any display.
 const SCALE: f32 = 2.0;
 
@@ -138,11 +142,21 @@ pub fn spawn(rx: Receiver<Cmd>, out: Outputs) {
         .expect("could not start the session thread");
 }
 
+/// Opens the recording: the real devices, or a stand-in under test.
+type Open = fn(&Config, &std::path::Path, &str) -> Result<Capture, String>;
+
+fn open_devices(cfg: &Config, path: &std::path::Path, source: &str) -> Result<Capture, String> {
+    Capture::start_with(cfg.device.as_deref(), path, audio::Source::from_name(source), cfg.desktop_device.as_deref())
+}
+
 struct Session {
     out: Outputs,
     cfg: Config,
     status: Status,
     capture: Option<Capture>,
+    open: Open,
+    /// Where the take in flight is being recorded.
+    wav: Option<std::path::PathBuf>,
     signals: [Signal; 2],
     /// Mic and system audio added up, for the one graph of both.
     mix: std::collections::VecDeque<f32>,
@@ -151,7 +165,8 @@ struct Session {
     front: Option<String>,
     command: bool,
     job: Option<Receiver<Result<TakeDone, String>>>,
-    stage: Arc<AtomicU8>,
+    /// How far the job has got (transcribing or polishing), set by the job.
+    progress: Arc<AtomicU8>,
     kept: Option<std::path::PathBuf>,
     /// When the capsule should stop showing "copied" or an error.
     settle_at: Option<Instant>,
@@ -160,15 +175,17 @@ struct Session {
     last_clock: u32,
     /// The preview's stand-in voice, and how long it has been talking.
     preview: bool,
+    /// Points. How wide the main window's preview is drawn.
+    preview_w: f32,
     demo: VecDeque<f32>,
     demo_t: f32,
-    /// The stage window's graph, in image pixels, while it is open.
-    stage_px: Option<(usize, usize)>,
-    /// The effect playing over the stage since a take landed.
+    /// The display's graph, in image pixels, while the display is the shape.
+    display_px: Option<(usize, usize)>,
+    /// The effect playing over the display since a take landed.
     done_fx: Option<(String, u32, Instant)>,
-    /// Keep drawing the stage until then: lets a view settle after a take
+    /// Keep drawing the display until then: lets a view settle after a take
     /// instead of freezing mid-motion, then costs nothing.
-    settle_stage: Option<Instant>,
+    settle_display: Option<Instant>,
     silence: VecDeque<f32>,
     /// Hotkeys are being ignored (see `Cmd::Hold`).
     held: bool,
@@ -204,24 +221,27 @@ impl Session {
             cfg: Config::load(),
             status: Status::default(),
             capture: None,
+            open: open_devices,
+            wav: None,
             signals: [Signal::new(16_000), Signal::new(16_000)],
             mix: std::collections::VecDeque::new(),
             live: 0,
             front: None,
             command: false,
             job: None,
-            stage: Arc::new(AtomicU8::new(0)),
+            progress: Arc::new(AtomicU8::new(0)),
             kept: None,
             settle_at: None,
             take_started: Instant::now(),
             last_checkpoint: Instant::now(),
             last_clock: u32::MAX,
             preview: false,
+            preview_w: PREVIEW.0,
             demo: VecDeque::new(),
             demo_t: 0.0,
-            stage_px: None,
+            display_px: None,
             done_fx: None,
-            settle_stage: None,
+            settle_display: None,
             silence: std::iter::repeat_n(0.0, 4096).collect(),
             held: false,
         }
@@ -231,8 +251,8 @@ impl Session {
         let mut last = Instant::now();
         loop {
             // Asleep unless something moves: an idle wrat costs nothing.
-            let stage_moving = self.stage_px.is_some() && (self.done_fx.is_some() || self.settle_stage.is_some());
-            let wait = if self.capture.is_some() || stage_moving {
+            let display_moving = self.display_px.is_some() && (self.done_fx.is_some() || self.settle_display.is_some());
+            let wait = if self.capture.is_some() || display_moving {
                 Some(Duration::from_millis(16))
             } else if self.preview {
                 // A sample on made-up sound: half the frames are plenty.
@@ -285,7 +305,13 @@ impl Session {
                 }
             }
             Cmd::Cancel => {
-                if self.capture.take().is_some() {
+                if self.status.phase == Phase::Recording {
+                    // An unfinished capture deletes its own recording when
+                    // dropped; the path goes too, in case there was none.
+                    self.capture = None;
+                    if let Some(wav) = self.wav.take() {
+                        let _ = std::fs::remove_file(wav);
+                    }
                     self.set_phase(Phase::Idle);
                 }
             }
@@ -296,8 +322,9 @@ impl Session {
                     self.signals[0].reset(16_000);
                 }
             }
-            Cmd::Stage(size) => {
-                self.stage_px = size.map(|(w, h)| {
+            Cmd::PreviewWidth(w) => self.preview_w = w.clamp(80.0, PREVIEW.0),
+            Cmd::Display(size) => {
+                self.display_px = size.map(|(w, h)| {
                     // Twice the point size for a crisp image, but never more
                     // pixels than a frame can afford: past that the GPU scales.
                     let (mut w, mut h) = (w.max(40.0) * SCALE, h.max(40.0) * SCALE);
@@ -308,7 +335,7 @@ impl Session {
                     }
                     (w as usize, h as usize)
                 });
-                self.settle_stage = Some(Instant::now() + Duration::from_millis(600));
+                self.settle_display = Some(Instant::now() + Duration::from_millis(600));
             }
             Cmd::NextView | Cmd::NextColors => {
                 self.cfg.refresh();
@@ -325,7 +352,7 @@ impl Session {
                 self.cfg.randomize = false;
                 self.cfg.save();
                 (self.out.look_changed)(&self.cfg);
-                self.settle_stage = Some(Instant::now() + Duration::from_millis(900));
+                self.settle_display = Some(Instant::now() + Duration::from_millis(900));
             }
             Cmd::Quit => {
                 self.capture = None;
@@ -376,13 +403,9 @@ impl Session {
         self.front = front_app().filter(|id| id != BUNDLE_ID);
 
         let path = take::new_recording_path();
-        match Capture::start_with(
-            self.cfg.device.as_deref(),
-            &path,
-            audio::Source::from_name(source),
-            self.cfg.desktop_device.as_deref(),
-        ) {
+        match (self.open)(&self.cfg, &path, source) {
             Ok(cap) => {
+                self.wav = Some(path);
                 // The cue would end up in a recording of the system's sound.
                 if cap.labels.len() == 1 && source == "mic" {
                     self.cue("Tink");
@@ -424,23 +447,47 @@ impl Session {
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = std::process::Command::new("/usr/bin/afplay")
+            let played = std::process::Command::new("/usr/bin/afplay")
                 .args(["-v", "0.5", &format!("/System/Library/Sounds/{name}.aiff")])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn();
+            // Waited for off this thread, so it never lingers as a zombie.
+            if let Ok(mut child) = played {
+                std::thread::spawn(move || drop(child.wait()));
+            }
         }
         #[cfg(not(target_os = "macos"))]
         let _ = name;
     }
 
     fn stop(&mut self) {
-        let Some(capture) = self.capture.take() else { return };
+        let Some(capture) = self.capture.take() else {
+            // Nothing is recording after all: don't stay saying it is.
+            if self.status.phase == Phase::Recording {
+                self.wav = None;
+                self.set_phase(Phase::Idle);
+            }
+            return;
+        };
         self.cue("Pop");
-        let (wav, seconds) = match capture.finish() {
+        let finished = capture.finish();
+        self.stopped(finished);
+    }
+
+    /// The recording is closed: hand it to the transcriber, or let it go.
+    fn stopped(&mut self, finished: Result<(std::path::PathBuf, f32), String>) {
+        let path = self.wav.take();
+        let (wav, seconds) = match finished {
             Ok(pair) => pair,
-            Err(e) => return self.set_phase(Phase::Failed(e)),
+            Err(e) => {
+                // Half a file is no use to anyone.
+                if let Some(path) = path {
+                    let _ = std::fs::remove_file(path);
+                }
+                return self.set_phase(Phase::Failed(e));
+            }
         };
         if seconds < take::MIN_RECORDING_SECS {
             let _ = std::fs::remove_file(&wav);
@@ -448,14 +495,14 @@ impl Session {
             return self.set_phase(Phase::Idle);
         }
         self.status.seconds = seconds;
-        self.settle_stage = Some(Instant::now() + Duration::from_millis(2500));
+        self.settle_display = Some(Instant::now() + Duration::from_millis(2500));
         let job = TakeJob::from_cfg(&self.cfg, wav, self.front.clone(), self.command);
         self.kept = job.archive.clone();
-        let stage = self.stage.clone();
-        stage.store(take::STAGE_TRANSCRIBING, Ordering::Relaxed);
+        let progress = self.progress.clone();
+        progress.store(take::STAGE_TRANSCRIBING, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(job.run(&stage));
+            let _ = tx.send(job.run(&progress));
         });
         self.job = Some(rx);
         self.set_phase(Phase::Transcribing { polishing: false });
@@ -525,26 +572,30 @@ impl Session {
                 self.stop();
             }
         } else if self.preview {
+            // The stand-in voice is one track.
+            self.live = 1;
             self.demo_t += dt;
             let peak = viz::demo_voice(&mut self.demo, self.demo_t, dt, 16_000);
             self.signals[0].feed(&self.demo, peak, dt);
-            self.draw_stage(1);
-            self.draw_big();
-        } else if self.stage_px.is_some() && (self.done_fx.is_some() || self.settle_stage.is_some()) {
+            self.draw_preview();
+            self.draw_display();
+        } else if self.display_px.is_some() && (self.done_fx.is_some() || self.settle_display.is_some()) {
             // Nobody is talking: let the view come to rest, then stop drawing.
-            self.signals[0].feed(&self.silence, 0.0, dt);
-            self.draw_big();
+            for signal in self.signals.iter_mut().take(self.live) {
+                signal.feed(&self.silence, 0.0, dt);
+            }
+            self.draw_display();
         }
         if self.done_fx.as_ref().is_some_and(|(_, _, at)| at.elapsed().as_secs_f32() >= DONE_SECS) {
             self.done_fx = None;
-            self.settle_stage = Some(Instant::now() + Duration::from_millis(400));
+            self.settle_display = Some(Instant::now() + Duration::from_millis(400));
         }
-        if self.settle_stage.is_some_and(|at| Instant::now() >= at) {
-            self.settle_stage = None;
+        if self.settle_display.is_some_and(|at| Instant::now() >= at) {
+            self.settle_display = None;
         }
 
         if let Some(rx) = &self.job {
-            let polishing = self.stage.load(Ordering::Relaxed) == take::STAGE_POLISHING;
+            let polishing = self.progress.load(Ordering::Relaxed) == take::STAGE_POLISHING;
             if self.status.phase == (Phase::Transcribing { polishing: !polishing }) {
                 self.status.phase = Phase::Transcribing { polishing };
                 self.publish();
@@ -619,54 +670,60 @@ impl Session {
         self.set_phase(Phase::Done { pasted });
     }
 
-    fn draw(&mut self) {
-        let pal = wrat_core::palette::by_name(&self.cfg.theme);
-        let (w, h) = capsule_graph(&self.cfg.desk.size);
-        let (w, h) = ((w * SCALE) as usize, (h * SCALE) as usize);
-        let view = self.cfg.desk.viz.as_str();
-        let rgba = if self.live == 2 && self.cfg.desk.split {
-            // Mic and system side by side, each in its own half.
-            let gap = (6.0 * SCALE) as usize;
-            let half = (w - gap) / 2;
-            let left = viz::render(view, &self.signals[0], pal, half, h, SCALE);
-            let right = viz::render(view, &self.signals[1], pal, half, h, SCALE);
-            let mut out = vec![0u8; w * h * 4];
-            for y in 0..h {
-                let row = y * w * 4;
-                out[row..row + half * 4].copy_from_slice(&left[y * half * 4..(y + 1) * half * 4]);
-                let at = row + (w - half) * 4;
-                out[at..at + half * 4].copy_from_slice(&right[y * half * 4..(y + 1) * half * 4]);
-            }
-            out
-        } else {
-            viz::render(view, &self.signals[0], pal, w, h, SCALE)
-        };
-        self.out.capsule.set(w as u32, h as u32, rgba);
-        if self.preview {
-            self.draw_stage(self.live);
-        }
-        self.draw_big();
+    /// Mic and system audio are recorded and asked to be shown apart.
+    fn split(&self) -> bool {
+        self.live == 2 && self.cfg.desk.split
     }
 
-    /// The stage window's graph, at whatever size the window is.
-    fn draw_big(&mut self) {
-        let Some((w, h)) = self.stage_px else { return };
+    /// The graph as `w`×`h` image pixels, the same for the capsule, the
+    /// preview and the display: one graph, or mic and system side by side.
+    fn compose(&self, w: usize, h: usize, scale: f32) -> Vec<u8> {
+        let pal = wrat_core::palette::by_name(&self.cfg.theme);
+        let view = self.cfg.desk.viz.as_str();
+        if !self.split() {
+            return viz::render(view, &self.signals[0], pal, w, h, scale);
+        }
+        let gap = (6.0 * scale) as usize;
+        let half = w.saturating_sub(gap) / 2;
+        let left = viz::render(view, &self.signals[0], pal, half, h, scale);
+        let right = viz::render(view, &self.signals[1], pal, half, h, scale);
+        let mut out = vec![0u8; w * h * 4];
+        for y in 0..h {
+            let row = y * w * 4;
+            out[row..row + half * 4].copy_from_slice(&left[y * half * 4..(y + 1) * half * 4]);
+            let at = row + (w - half) * 4;
+            out[at..at + half * 4].copy_from_slice(&right[y * half * 4..(y + 1) * half * 4]);
+        }
+        out
+    }
+
+    fn draw(&mut self) {
+        let (w, h) = capsule_graph(&self.cfg.desk.size);
+        let (w, h) = ((w * SCALE) as usize, (h * SCALE) as usize);
+        self.out.capsule.set(w as u32, h as u32, self.compose(w, h, SCALE));
+        if self.preview {
+            self.draw_preview();
+        }
+        self.draw_display();
+    }
+
+    /// The display's graph, at whatever size the display is.
+    fn draw_display(&mut self) {
+        let Some((w, h)) = self.display_px else { return };
         let pal = wrat_core::palette::by_name(&self.cfg.theme);
         let scale = SCALE.min(w as f32 / 180.0).max(1.0);
-        let mut rgba = viz::render(&self.cfg.desk.viz, &self.signals[0], pal, w, h, scale);
+        let mut rgba = self.compose(w, h, scale);
         if let Some((fx, roll, at)) = &self.done_fx {
             let over = viz::render_done(fx, (at.elapsed().as_secs_f32() / DONE_SECS).min(1.0), *roll, pal, w, h, scale);
             composite(&mut rgba, &over);
         }
-        self.out.big.set(w as u32, h as u32, rgba);
+        self.out.display.set(w as u32, h as u32, rgba);
     }
 
-    fn draw_stage(&mut self, live: usize) {
-        let pal = wrat_core::palette::by_name(&self.cfg.theme);
-        let (w, h) = ((STAGE.0 * SCALE) as usize, (STAGE.1 * SCALE) as usize);
-        let _ = live;
-        let signal = &self.signals[0];
-        self.out.stage.set(w as u32, h as u32, viz::render(&self.cfg.desk.viz, signal, pal, w, h, SCALE));
+    /// The main window's preview, as wide as the window lets it be.
+    fn draw_preview(&mut self) {
+        let (w, h) = ((self.preview_w * SCALE) as usize, (PREVIEW.1 * SCALE) as usize);
+        self.out.preview.set(w as u32, h as u32, self.compose(w, h, SCALE));
     }
 }
 
@@ -715,5 +772,116 @@ fn paste_back(app: &str) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
         paste::paste_into(app)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// A session that draws nowhere, opens no device (starting fails, which
+    /// is how a test sees that it tried), and notes every phase it shows.
+    fn session() -> (Session, Arc<Mutex<Vec<Phase>>>) {
+        crate::test_home();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let shown = seen.clone();
+        let out = Outputs {
+            publish: Box::new(move |status: Status| shown.lock().unwrap().push(status.phase)),
+            history_changed: Box::new(|| {}),
+            look_changed: Box::new(|_| {}),
+            capsule: Pixels::new(),
+            preview: Pixels::new(),
+            display: Pixels::new(),
+            clock: LiveText::new("0:00"),
+        };
+        let mut s = Session::new(out);
+        s.open = |_, _, _| Err("no devices under test".into());
+        (s, seen)
+    }
+
+    /// A file standing in for a take's recording.
+    fn wav(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("wrat-test-{}-{name}.wav", std::process::id()));
+        std::fs::write(&path, b"RIFF").unwrap();
+        path
+    }
+
+    #[test]
+    fn a_press_starts_a_take_when_idle() {
+        let (mut s, seen) = session();
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        assert_eq!(s.status.phase, Phase::Failed("no devices under test".into()), "it tried to open the devices");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_press_while_transcribing_waits() {
+        let (mut s, seen) = session();
+        s.status.phase = Phase::Transcribing { polishing: false };
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        s.handle(Cmd::Toggle(None));
+        assert_eq!(s.status.phase, Phase::Transcribing { polishing: false });
+        assert!(seen.lock().unwrap().is_empty(), "nothing was started");
+    }
+
+    #[test]
+    fn a_release_only_ever_stops() {
+        let (mut s, seen) = session();
+        s.handle(Cmd::Fired(Fired::Release));
+        assert_eq!(s.status.phase, Phase::Idle);
+        assert!(seen.lock().unwrap().is_empty(), "a release never starts a take");
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Fired(Fired::Release));
+        assert_ne!(s.status.phase, Phase::Recording);
+    }
+
+    #[test]
+    fn keys_mean_nothing_while_a_shortcut_is_recorded() {
+        let (mut s, seen) = session();
+        s.handle(Cmd::Hold(true));
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        assert_eq!(s.status.phase, Phase::Idle);
+        assert!(seen.lock().unwrap().is_empty());
+        s.handle(Cmd::Hold(false));
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        assert_ne!(s.status.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn cancel_throws_the_recording_away() {
+        let (mut s, _) = session();
+        let path = wav("cancel");
+        s.wav = Some(path.clone());
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Cancel);
+        assert_eq!(s.status.phase, Phase::Idle);
+        assert!(!path.exists(), "the cancelled take's wav is gone");
+    }
+
+    #[test]
+    fn a_recording_that_cannot_be_closed_is_deleted() {
+        let (mut s, _) = session();
+        let path = wav("unfinished");
+        s.wav = Some(path.clone());
+        s.status.phase = Phase::Recording;
+        s.stopped(Err("could not finalize the recording".into()));
+        assert!(matches!(s.status.phase, Phase::Failed(_)));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn done_and_failed_settle_back_to_idle() {
+        for phase in [Phase::Done { pasted: true }, Phase::Failed("No speech detected.".into())] {
+            let (mut s, seen) = session();
+            s.set_phase(phase.clone());
+            assert!(s.settle_at.is_some(), "{phase:?} settles by itself");
+            s.tick(0.0);
+            assert_eq!(s.status.phase, phase, "not straight away");
+            s.settle_at = Some(Instant::now());
+            s.tick(0.0);
+            assert_eq!(s.status.phase, Phase::Idle);
+            assert_eq!(seen.lock().unwrap().last(), Some(&Phase::Idle));
+        }
     }
 }

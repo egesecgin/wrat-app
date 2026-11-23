@@ -63,7 +63,10 @@ fn run() {
     let cfg = Config::load();
     let first_run = Config::path().map(|p| !p.exists()).unwrap_or(false) || cfg.hotkeys().is_empty();
     let (tx, rx) = mpsc::channel::<Cmd>();
-    let (stage, graph, big, clock) = (Pixels::new(), Pixels::new(), Pixels::new(), LiveText::new("0:00"));
+    let (preview, graph, display_pixels, clock) = (Pixels::new(), Pixels::new(), Pixels::new(), LiveText::new("0:00"));
+    // Open at login points at the app where it was when it was switched on:
+    // follow it if it has moved since.
+    studio::login::follow();
 
     let spec = AppSpec::<Studio> {
         min_size: Some((720.0, 520.0)),
@@ -71,15 +74,26 @@ fn run() {
         poll: Some(studio::poll),
         ..AppSpec::new("wrat", (800.0, 620.0), || unreachable!("the app supplies its own first state"), studio::view)
     };
-    let (init_cfg, init_stage, init_clock) = (cfg.clone(), stage.clone(), clock.clone());
+    let (init_cfg, init_preview, init_clock) = (cfg.clone(), preview.clone(), clock.clone());
     let mut app = App::new(spec)
-        .init(move || Studio::new(init_cfg, init_stage, init_clock))
+        .init(move || Studio::new(init_cfg, init_preview, init_clock))
         .keep_running()
         .accessory()
         .standard_menus()
         .on_close(|s: &mut Studio, _| {
+            // Closed while recording a shortcut: the shortcuts work again.
+            s.end_capture();
             s.open = false;
-            s.send(Cmd::Preview(false));
+            s.sync_preview();
+        })
+        // Nobody is looking at the preview: it stops drawing.
+        .on_visibility(|s: &mut Studio, shown, _| {
+            s.shown = shown;
+            s.sync_preview();
+        })
+        .on_focus(|s: &mut Studio, focused, _| {
+            s.focused = focused;
+            s.sync_preview();
         })
         .on_reopen(|s: &mut Studio, _, _| {
             if let Some(open) = &s.open_main {
@@ -116,8 +130,7 @@ fn run() {
             open_main: None,
             mode: cfg.desk.mode.clone(),
             display: cfg.desk.stage,
-            big: big.clone(),
-            view: cfg.desk.viz.clone(),
+            display_pixels: display_pixels.clone(),
             set_mode: None,
         },
     );
@@ -151,7 +164,7 @@ fn run() {
                 s.reload();
                 s.refresh_access();
                 s.open = true;
-                s.send(Cmd::Preview(s.shows_graph()));
+                s.sync_preview();
             });
             main.open();
         })
@@ -160,7 +173,7 @@ fn run() {
     // The look changed (in the window, from the menu, by surprise): restyle,
     // resize and re-place what a take shows.
     let apply: Arc<dyn Fn(&Config) + Send + Sync> = {
-        let (shown, overlay, sync, tx) = (shown.clone(), overlay.clone(), sync.clone(), tx.clone());
+        let (shown, overlay, sync, tx, main) = (shown.clone(), overlay.clone(), sync.clone(), tx.clone(), main.clone());
         Arc::new(move |cfg: &Config| {
             let display = cfg.desk.mode == "stage";
             let moved = match shown.lock() {
@@ -178,8 +191,15 @@ fn run() {
             overlay.resize(overlay_size(&cfg.desk));
             overlay.set_placement(Some(placement(&cfg.desk)));
             overlay.set_exclude_from_capture(cfg.desk.private);
-            let _ = tx.send(Cmd::Stage(display.then(|| session::display_graph(cfg.desk.stage))));
+            let _ = tx.send(Cmd::Display(display.then(|| session::display_graph(cfg.desk.stage))));
             let (desk, theme, hint_text) = (cfg.desk.clone(), cfg.theme.clone(), hint(cfg));
+            // The menu-bar item names the main shortcut too.
+            let menu_hint = hint_text.clone();
+            main.update(move |s: &mut Studio, _| {
+                if let Some(tray) = &s.tray {
+                    tray.set_hint(&menu_hint);
+                }
+            });
             overlay.update(move |c: &mut Capsule, _| {
                 c.size = desk.size;
                 c.theme = theme;
@@ -187,7 +207,6 @@ fn run() {
                 c.hint = hint_text;
                 c.mode = desk.mode;
                 c.display = desk.stage;
-                c.view = desk.viz;
             });
             sync();
             if moved {
@@ -245,8 +264,8 @@ fn run() {
                 })
             },
             capsule: graph,
-            stage,
-            big,
+            preview,
+            display: display_pixels,
             clock,
         },
     );
@@ -283,32 +302,55 @@ fn run() {
                 tray::Pick::System => drop(menu_tx.send(Cmd::Toggle(Some("desktop")))),
                 tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
                 tray::Pick::Open => open_main(),
-                tray::Pick::Stage => set_mode(None),
+                tray::Pick::Display => set_mode(None),
                 tray::Pick::Quit => {
                     wrat_core::daemon::clear_app();
                     let _ = menu_tx.send(Cmd::Quit);
                     main_quit.quit();
                 }
             }) {
-                Ok(item) => s.keep.push(item),
+                Ok(tray) => s.tray = Some(tray),
                 Err(e) => eprintln!("wrat: no menu-bar item ({e})"),
             }
+            // The first run opens with the window showing.
             if first_run {
-                let _ = tx.send(Cmd::Preview(true));
+                s.open = true;
+                s.sync_preview();
             }
         });
     }
     sync();
 
-    // Presses the terminal app's daemon heard on our behalf.
+    // Who hears the hotkeys: the terminal app's daemon while it runs (it
+    // passes the presses on through a file), else this app itself. Never
+    // both, or every press arrives twice and the take ends as it starts.
+    // Checked every few seconds; the file is read only while the daemon has
+    // the keys.
     wrat_core::daemon::mark_app();
     {
-        let tx = tx.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(30));
-            for fired in wrat_core::daemon::take_app_signals() {
-                if tx.send(Cmd::Fired(fired)).is_err() {
-                    return;
+        let (tx, main) = (tx.clone(), main.clone());
+        std::thread::spawn(move || {
+            const CHECK_EVERY: Duration = Duration::from_secs(3);
+            const READ_EVERY: Duration = Duration::from_millis(50);
+            let mut owned = wrat_core::daemon::daemon_alive();
+            let mut checked = std::time::Instant::now();
+            loop {
+                std::thread::sleep(if owned { READ_EVERY } else { CHECK_EVERY });
+                if checked.elapsed() >= CHECK_EVERY {
+                    checked = std::time::Instant::now();
+                    let now = wrat_core::daemon::daemon_alive();
+                    if now != owned {
+                        owned = now;
+                        main.update(|s: &mut Studio, _| s.relisten());
+                    }
+                }
+                if !owned {
+                    continue;
+                }
+                for fired in wrat_core::daemon::take_app_signals() {
+                    if tx.send(Cmd::Fired(fired)).is_err() {
+                        return;
+                    }
                 }
             }
         });
@@ -334,10 +376,10 @@ fn run() {
             }
             let (said_tx, said) = mpsc::channel();
             main.update(move |s: &mut Studio, _| {
-                let _ = said_tx.send((s.status.last.clone(), s.status.warning.clone(), s.note.clone(), s.keep.len()));
+                let _ = said_tx.send((s.status.last.clone(), s.status.warning.clone(), s.note.clone(), s.tray.is_some()));
             });
             if let Ok((last, warning, note, kept)) = said.recv_timeout(Duration::from_secs(5)) {
-                eprintln!("demo: transcript {last:?}, warning {warning:?}, note {note:?}, menu-bar item {}", if kept > 0 { "installed" } else { "missing" });
+                eprintln!("demo: transcript {last:?}, warning {warning:?}, note {note:?}, menu-bar item {}", if kept { "installed" } else { "missing" });
             }
             let _ = tx.send(Cmd::Quit);
             main.quit();
@@ -361,8 +403,8 @@ fn check(seconds: u64) -> i32 {
             history_changed: Box::new(|| {}),
             look_changed: Box::new(|_| {}),
             capsule: Pixels::new(),
-            stage: Pixels::new(),
-            big: Pixels::new(),
+            preview: Pixels::new(),
+            display: Pixels::new(),
             clock: LiveText::new("0:00"),
         },
     );
@@ -479,7 +521,9 @@ fn preview_display() -> Capsule {
     capsule::demo_display(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), preview_display_size(&parts))
 }
 
-/// `studio:<tab>:<appearance>:<view>:<theme>:<rewrite backend>`, with made-up content.
+/// `studio:<tab>:<appearance>:<view>:<theme>:<extra>`, with made-up content.
+/// `<extra>` is the rewrite backend on the post-processing page and the
+/// engine on the speech page.
 fn preview_studio() -> Studio {
     let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
     let parts: Vec<&str> = spec.split(':').collect();
@@ -493,11 +537,11 @@ fn preview_studio() -> Studio {
     cfg.desk.appearance = get(2, "dark");
     cfg.keep_recordings = true;
     cfg.auto_paste = true;
-    let stage = Pixels::new();
-    let (w, h) = ((session::STAGE.0 * 2.0) as usize, (session::STAGE.1 * 2.0) as usize);
+    let preview = Pixels::new();
+    let (w, h) = ((session::PREVIEW.0 * 2.0) as usize, (session::PREVIEW.1 * 2.0) as usize);
     let signal = viz::demo_signal(2.6);
-    stage.set(w as u32, h as u32, viz::render(&cfg.desk.viz, &signal, wrat_core::palette::by_name(&cfg.theme), w, h, 2.0));
-    let mut s = Studio::new(cfg, stage, LiveText::new("0:07"));
+    preview.set(w as u32, h as u32, viz::render(&cfg.desk.viz, &signal, wrat_core::palette::by_name(&cfg.theme), w, h, 2.0));
+    let mut s = Studio::new(cfg, preview, LiveText::new("0:07"));
     s.tab = match get(1, "home").as_str() {
         "history" => studio::Tab::History,
         "look" => studio::Tab::Look,
@@ -507,6 +551,14 @@ fn preview_studio() -> Studio {
         "access" => studio::Tab::Access,
         _ => studio::Tab::Home,
     };
+    if s.tab == studio::Tab::Engine {
+        if let Some(engine) = parts.get(5).filter(|e| !e.is_empty()) {
+            s.cfg.engine = engine.to_string();
+            s.models = wrat_core::engine::models(engine);
+            // A made-up key, half typed: shows how the field hides it.
+            s.api_key = rune::TextEdit::new("not-a-real-key");
+        }
+    }
     if s.tab == studio::Tab::Cleanup {
         s.cfg.polish.backend = "ollama".into();
         s.cfg.polish.models.insert("ollama".into(), "gemma3:4b".into());
@@ -515,7 +567,8 @@ fn preview_studio() -> Studio {
         s.instructions = rune::TextEdit::new("British spelling. Sign off as Ege.");
         s.cfg.polish.instructions = s.instructions.text.clone();
         if let Some(backend) = parts.get(5).filter(|b| !b.is_empty()) {
-            s.cfg.polish.backend = backend.to_string();
+            // "off": the rewrite switched off.
+            s.cfg.polish.backend = if *backend == "off" { String::new() } else { backend.to_string() };
             s.polish_models = wrat_core::polish::fallback_models(backend).iter().map(|m| m.to_string()).collect();
         }
         s.trial = Some(Ok("The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.".into()));
@@ -538,6 +591,20 @@ fn preview_studio() -> Studio {
     s.status.last = Some(s.history[0].text.clone());
     s.status.raw = Some("um so the the meeting is on tuesday at two actually no at three and we need to uh bring the slides the budget and the contract".into());
     s
+}
+
+/// Tests write settings: only ever into a scratch home, never a real one.
+#[cfg(test)]
+pub fn test_home() {
+    assert!(
+        std::env::var_os("WRAT_TEST_HOME").is_some(),
+        "run the tests with WRAT_TEST_HOME=1 and HOME set to a scratch folder"
+    );
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
+    let home = home.canonicalize().unwrap_or(home);
+    let mut temps = vec![std::env::temp_dir(), "/tmp".into(), "/private/tmp".into(), "/var/folders".into(), "/private/var/folders".into()];
+    temps.extend(temps.clone().into_iter().filter_map(|t| t.canonicalize().ok()));
+    assert!(temps.iter().any(|t| home.starts_with(t)), "HOME {home:?} is not under a temporary folder");
 }
 
 fn main() {

@@ -11,7 +11,7 @@ pub enum Pick {
     System,
     Both,
     Open,
-    Stage,
+    Display,
     Quit,
 }
 
@@ -20,7 +20,7 @@ const ITEMS: [(&str, &str, Pick); 6] = [
     ("system", "Record system audio", Pick::System),
     ("both", "Record mic + system audio", Pick::Both),
     ("open", "Open wrat", Pick::Open),
-    ("stage", "Switch capsule / display", Pick::Stage),
+    ("display", "Switch capsule / display", Pick::Display),
     ("quit", "Quit wrat", Pick::Quit),
 ];
 
@@ -42,19 +42,47 @@ fn icon(px: usize, ink: [f32; 3]) -> Vec<u8> {
     c.into_rgba()
 }
 
+/// The menu-bar item, alive for as long as this is.
+pub struct Tray {
+    _item: Box<dyn std::any::Any>,
+    #[cfg(target_os = "macos")]
+    toggle: tray_icon::menu::MenuItem,
+}
+
+/// The first item's title, with the main shortcut beside it.
+fn toggle_title(hint: &str) -> String {
+    let title = ITEMS[0].1;
+    if hint.is_empty() { title.to_string() } else { format!("{title}   {hint}") }
+}
+
+impl Tray {
+    /// The main shortcut changed: say the new one. Main thread only.
+    pub fn set_hint(&self, hint: &str) {
+        #[cfg(target_os = "macos")]
+        self.toggle.set_text(toggle_title(hint));
+        #[cfg(not(target_os = "macos"))]
+        let _ = hint;
+    }
+}
+
 /// Put the item in the menu bar. Call on the main thread, once the event loop
 /// runs; keep what it returns alive for as long as the item should stay.
 #[cfg(target_os = "macos")]
-pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<Box<dyn std::any::Any>, String> {
+pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<Tray, String> {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIconBuilder};
     let menu = Menu::new();
+    let mut toggle = None;
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
         if i == 3 || i == 5 {
             menu.append(&PredefinedMenuItem::separator()).map_err(|e| e.to_string())?;
         }
-        let title = if i == 0 && !hint.is_empty() { format!("{title}   {hint}") } else { title.to_string() };
-        menu.append(&MenuItem::with_id(*id, title, true, None)).map_err(|e| e.to_string())?;
+        let title = if i == 0 { toggle_title(hint) } else { title.to_string() };
+        let item = MenuItem::with_id(*id, title, true, None);
+        menu.append(&item).map_err(|e| e.to_string())?;
+        if i == 0 {
+            toggle = Some(item);
+        }
     }
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if let Some(p) = pick(event.id.0.as_str()) {
@@ -69,15 +97,15 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
         .with_icon_as_template(true)
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Box::new(tray))
+    Ok(Tray { _item: Box::new(tray), toggle: toggle.ok_or("the menu has no first item")? })
 }
 
 /// Windows and Linux: Rune's own tray. A click opens wrat, the menu does the
 /// rest. (Written against Rune's API and type-checked only; macOS is where
-/// this app has actually been run.)
+/// this app has actually been run. Its menu is fixed, so no shortcut hint.)
 #[cfg(not(target_os = "macos"))]
-pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<Box<dyn std::any::Any>, String> {
-    use rune::tray::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<Tray, String> {
+    use rune::tray::{Tray as RuneTray, TrayEvent, TrayIcon, TrayItem, TraySpec};
     let mut menu = Vec::new();
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
         if i == 3 || i == 5 {
@@ -86,7 +114,7 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
         menu.push(TrayItem::action(*id, *title));
     }
     let spec = TraySpec::new("dev.wrat.desk", "wrat", TrayIcon::rgba(32, 32, icon(32, [1.0, 1.0, 1.0]))).tooltip("wrat").menu(menu);
-    let tray = Tray::new(spec, move |event| match event {
+    let tray = RuneTray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => on(Pick::Open),
         TrayEvent::Menu(id) => {
             if let Some(p) = pick(&id) {
@@ -96,5 +124,5 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
         _ => {}
     })
     .map_err(|e| e.to_string())?;
-    Ok(Box::new(tray))
+    Ok(Tray { _item: Box::new(tray) })
 }

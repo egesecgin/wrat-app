@@ -1517,14 +1517,14 @@ mod tests {
     }
 
     #[test]
-    fn a_stage_frame_fits_the_budget() {
-        // The stage window is far bigger than a capsule and still has to
+    fn a_display_frame_fits_the_budget() {
+        // The display is far bigger than a capsule and still has to
         // leave most of a 60 Hz frame to everything else.
         let s = demo_signal(2.0);
         for (id, _) in VIEWS {
             let ms = frame_ms(9, || render(id, &s, palette(), 960, 720, 2.0));
             // Measured at about 2 ms.
-            assert!(ms < 10.0, "a stage frame of {id} took {ms:.2} ms");
+            assert!(ms < 10.0, "a display frame of {id} took {ms:.2} ms");
         }
     }
 
@@ -1676,10 +1676,10 @@ mod tests {
 
     /// Every view on one sheet, to look at. Run with
     /// `WRAT_SHEET=/tmp/viz-sheet.png cargo test contact_sheet -- --ignored`.
-    /// The stage tiles come first, four to a row in `VIEWS` order, then the
+    /// The display tiles come first, four to a row in `VIEWS` order, then the
     /// two capsule sizes, three to a row; `viz-done.png` beside it has one row
     /// per celebration at progress 0.15, 0.4, 0.65 and 0.85, each drawn over
-    /// a stage view and then, on the right, over a capsule.
+    /// a display view and then, on the right, over a capsule.
     #[test]
     #[ignore]
     fn contact_sheet() {
@@ -1693,13 +1693,13 @@ mod tests {
         };
         let gap = 12;
         let (tw, th) = (480, 360);
-        let stage_rows = VIEWS.len().div_ceil(4);
+        let display_rows = VIEWS.len().div_ceil(4);
         let capsule_rows = VIEWS.len().div_ceil(3);
-        let mut sheet = Sheet::new(gap + 4 * (tw + gap), gap + stage_rows * (th + gap) + capsule_rows * (80 + gap + 56 + gap));
+        let mut sheet = Sheet::new(gap + 4 * (tw + gap), gap + display_rows * (th + gap) + capsule_rows * (80 + gap + 56 + gap));
         for (i, (id, _)) in VIEWS.iter().enumerate() {
             sheet.paste(gap + (i % 4) * (tw + gap), gap + (i / 4) * (th + gap), tw, &render(id, &s, pal, tw, th, 2.0));
         }
-        let top = gap + stage_rows * (th + gap);
+        let top = gap + display_rows * (th + gap);
         for (i, (id, _)) in VIEWS.iter().enumerate() {
             sheet.paste(gap + (i % 3) * (520 + gap), top + (i / 3) * (80 + gap), 520, &render(id, &s, pal, 520, 80, 2.0));
         }
@@ -1733,14 +1733,14 @@ mod tests {
     fn frame_times() {
         let s = demo_signal(2.0);
         for (id, _) in VIEWS {
-            let stage = frame_ms(31, || render(id, &s, palette(), 960, 720, 2.0));
+            let display = frame_ms(31, || render(id, &s, palette(), 960, 720, 2.0));
             let capsule = frame_ms(31, || render(id, &s, palette(), 520, 80, 2.0));
-            println!("{id:>10}  960x720 {stage:5.2} ms   520x80 {capsule:5.3} ms");
+            println!("{id:>10}  960x720 {display:5.2} ms   520x80 {capsule:5.3} ms");
         }
         for (fx, _) in DONE_FX {
-            let stage = frame_ms(31, || render_done(fx, 0.6, 5, palette(), 960, 720, 2.0));
+            let display = frame_ms(31, || render_done(fx, 0.6, 5, palette(), 960, 720, 2.0));
             let capsule = frame_ms(31, || render_done(fx, 0.6, 5, palette(), 520, 80, 2.0));
-            println!("done {fx:>6}  960x720 {stage:5.2} ms   520x80 {capsule:5.3} ms");
+            println!("done {fx:>6}  960x720 {display:5.2} ms   520x80 {capsule:5.3} ms");
         }
         let mut live = demo_signal(2.0);
         let mut buf = VecDeque::new();
