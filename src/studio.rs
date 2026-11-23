@@ -88,6 +88,10 @@ pub struct Studio {
     /// What the clean-up backend offers, and whether that is being asked.
     pub polish_models: Vec<String>,
     pub polish_loading: bool,
+    /// OpenRouter's list shows only its no-cost models.
+    pub free_only: bool,
+    /// The saved key's field is open for a new one.
+    pub key_editing: bool,
     /// A speech model on its way down, or being loaded for the first time.
     pub download: Option<Arc<engine::Download>>,
     pub warm: Option<wrat_core::onboard::InstallJob>,
@@ -129,6 +133,8 @@ impl Studio {
             me: None,
             polish_models: Vec::new(),
             polish_loading: false,
+            free_only: true,
+            key_editing: false,
             download: None,
             warm: None,
             trial: None,
@@ -203,7 +209,7 @@ impl Studio {
                 s.polish_loading = false;
                 // Nothing chosen yet for this backend: start with a quick one
                 // it really has, rather than a default it may not.
-                if !s.cfg.polish.models.contains_key(&backend) {
+                if !s.cfg.polish.models.contains_key(&backend) && !models.iter().any(|m| m == polish::default_model(&backend)) {
                     if let Some(quick) = polish::pick_quick(&models) {
                         s.cfg.polish.models.insert(backend, quick);
                         s.changed();
@@ -1269,20 +1275,42 @@ fn cleanup(s: &Studio, p: Ink) -> El {
     let model = polish::model_for(&s.cfg, &c.backend);
     let needs_key = on && polish::needs_key(&c.backend) && s.cfg.api_key_for(&c.backend).is_none();
 
-    // Every place it can run, in sight: one click turns the rewrite on.
-    let mut rewrite = vec![col().key("backend").px(space::S3).py(10.0).gap(8.0).child(text("Runs on").font(type_::BODY).color(p.t.text)).child(chips(
-        p,
-        "run-on",
-        &PROVIDERS,
-        &c.backend,
-        |s: &mut Studio, id| {
-            s.cfg.polish.backend = id.to_string();
-            s.trial = None;
-            s.note.clear();
-            s.changed();
-            s.refresh_polish_models();
-        },
-    ))];
+    // Every place it can run, in sight and grouped by what it costs: one
+    // click turns the rewrite on.
+    let pick = |s: &mut Studio, id: &'static str| {
+        s.cfg.polish.backend = id.to_string();
+        s.trial = None;
+        s.note.clear();
+        s.key_editing = false;
+        s.api_key = TextEdit::new("");
+        s.changed();
+        s.refresh_polish_models();
+    };
+    let group = |key: &str, title: &str, ids: &[&'static str]| {
+        let options: Vec<(&'static str, &'static str)> = ids.iter().map(|id| (*id, polish::backend(id).map_or("Off", |b| b.name))).collect();
+        row()
+            .key(key)
+            .gap(space::S3)
+            .child(text(title.to_string()).key("group-title").font(TextStyle::new(12.0, 500.0).lh(26.0)).color(p.t.text_secondary).w(78.0))
+            .child(el().key("group-chips").grow(1.0).min_w(0.0).child(chips(p, "run-on", &options, &c.backend, pick)))
+    };
+    let mut rewrite = vec![
+        col()
+            .key("backend")
+            .px(space::S3)
+            .py(10.0)
+            .gap(8.0)
+            .child(
+                row()
+                    .key("runs-on")
+                    .center_y()
+                    .child(text("Runs on").font(type_::BODY).color(p.t.text).grow(1.0))
+                    .child(chips(p, "run-on", &[("", "Off")], &c.backend, pick)),
+            )
+            .child(group("on-mac", "On this Mac", &["ollama", "mlx", "custom"]))
+            .child(group("free-tier", "Free tier", &["groq", "gemini", "openrouter", "nvidia", "mistral"]))
+            .child(group("paid", "Paid", &["openai", "xai", "fireworks"])),
+    ];
     let mut voice: Vec<El> = Vec::new();
     if on {
         if c.backend == "custom" {
@@ -1292,23 +1320,15 @@ fn cleanup(s: &Studio, p: Ink) -> El {
                 s.refresh_polish_models();
             }));
         }
-        if needs_key {
-            rewrite.push(key_row(p, "polish-key-row", &s.api_key, "API key", |s: &mut Studio| &mut s.api_key, |s: &mut Studio| {
-                let key = s.api_key.text.trim().to_string();
-                if key.is_empty() {
-                    return;
-                }
-                let backend = s.cfg.polish.backend.clone();
-                s.cfg.api_keys.insert(backend, key);
-                s.api_key = TextEdit::new("");
-                s.changed();
-                s.refresh_polish_models();
-            }));
+        if let Some(b) = polish::backend(&c.backend).filter(|b| !b.key_url.is_empty()) {
+            rewrite.push(api_key_row(s, p, b));
         }
         let shown = if s.polish_loading && s.polish_models.is_empty() { "Looking…".to_string() } else { model.clone() };
         rewrite.push(setting(p, "polish-model", "Model", "", picker(p, "polish-model-pick", &shown, |s: &mut Studio, tx: &mut Tx| {
             let current = polish::model_for(&s.cfg, &s.cfg.polish.backend);
-            let mut options: Vec<(String, String)> = s.polish_models.iter().map(|m| (m.clone(), m.clone())).collect();
+            let free_only = s.free_only && s.cfg.polish.backend == "openrouter";
+            let mut options: Vec<(String, String)> =
+                s.polish_models.iter().filter(|m| !free_only || polish::is_free_model(m)).map(|m| (m.clone(), m.clone())).collect();
             // Whatever is set stays choosable even when the list can't be read.
             if !options.iter().any(|(id, _)| *id == current) {
                 options.insert(0, (current.clone(), current.clone()));
@@ -1322,6 +1342,9 @@ fn cleanup(s: &Studio, p: Ink) -> El {
                 }
             });
         }), None));
+        if c.backend == "openrouter" {
+            rewrite.push(setting(p, "free-only", "Free models only", "", toggle(p, s.free_only), Some(|s: &mut Studio| s.free_only = !s.free_only)));
+        }
         if !s.polish_loading && s.polish_models.is_empty() && !needs_key {
             rewrite.push(hint_row(p, "no-models", match c.backend.as_str() {
                 "ollama" => "No models found. Start Ollama and pull one: ollama pull gemma3:4b",
@@ -1361,6 +1384,20 @@ fn cleanup(s: &Studio, p: Ink) -> El {
             });
         }), None));
         let dirty = s.instructions.text.trim() != c.instructions.trim();
+        // A text input is a text element: in a row it is only as wide as what
+        // it holds (a few points when empty), so it must be told to fill.
+        let field = text_input(&s.instructions, type_::BODY)
+            .key("instructions")
+            .label("Instructions")
+            .w_full()
+            .placeholder("British spelling. Keep it short.", p.t.text_secondary.alpha(0.6))
+            .color(p.t.text)
+            .on_edit(|s: &mut Studio| &mut s.instructions);
+        let save = |s: &mut Studio| {
+            s.cfg.polish.instructions = s.instructions.text.trim().to_string();
+            s.trial = None;
+            s.changed();
+        };
         voice.push(
             col()
                 .key("instructions-block")
@@ -1369,24 +1406,26 @@ fn cleanup(s: &Studio, p: Ink) -> El {
                 .gap(8.0)
                 .child(text("Instructions").font(type_::BODY).color(p.t.text))
                 .child(
-                    el().key("instructions-field")
+                    col()
+                        .key("instructions-field")
+                        .role("group")
                         .w_full()
-                        .min_h(64.0)
-                        .padding(space::S2)
+                        .px(10.0)
+                        .py(8.0)
                         .radius(radius::MD)
                         .fill(p.t.bg)
-                        .border(p.hair, p.t.card_border)
-                        .child(text_input(&s.instructions, type_::BODY).key("instructions").label("Instructions").placeholder("British spelling. Keep it short.", p.t.text_secondary.alpha(0.6)).wrap().color(p.t.text).on_edit(|s: &mut Studio| &mut s.instructions)),
+                        .border(p.hair, if s.instructions.focused { p.accent } else { p.t.card_border })
+                        // The padding and the empty lines under the text are the field too.
+                        .on_press_tx(|_: &mut Studio, tx: &mut Tx| tx.focus("instructions", false))
+                        // Three lines to start, growing to eight, then scrolling.
+                        .child(rune::auto_grow(field, 3, 8)),
                 )
                 .child(
                     row()
                         .key("instructions-actions")
                         .gap(space::S2)
-                        .child(button(p, "save-instructions", if dirty { "Save" } else { "Saved" }, |s: &mut Studio| {
-                            s.cfg.polish.instructions = s.instructions.text.trim().to_string();
-                            s.trial = None;
-                            s.changed();
-                        }))
+                        .center_y()
+                        .child(if dirty { primary_button(p, "save-instructions", "Save", save) } else { quiet_button(p, "save-instructions", "Saved") })
                         .children(on.then(|| button(p, "try", if s.trial_running { "Trying…" } else { "Try it" }, |s: &mut Studio| s.try_polish()))),
                 ),
         );
@@ -1432,18 +1471,85 @@ fn cleanup(s: &Studio, p: Ink) -> El {
         ))
 }
 
-/// Where the rewrite can run, hosted ones first.
-const PROVIDERS: [(&str, &str); 9] = [
-    ("", "Off"),
-    ("groq", "Groq"),
-    ("openai", "OpenAI"),
-    ("xai", "xAI Grok"),
-    ("mistral", "Mistral"),
-    ("fireworks", "Fireworks"),
-    ("ollama", "Ollama"),
-    ("mlx", "MLX"),
-    ("custom", "Custom server"),
-];
+/// A hosted backend's key: a field while there is none (or a new one is
+/// going in), otherwise where it comes from; and the provider's key page.
+fn api_key_row(s: &Studio, p: Ink, b: &'static polish::Backend) -> El {
+    let get = button_tx(p, "get-key", "Get a key", |s: &mut Studio, tx: &mut Tx| {
+        if let Some(b) = polish::backend(&s.cfg.polish.backend) {
+            let _ = tx.open_url(b.key_url);
+        }
+    });
+    let from_env = std::env::var(b.env_key).is_ok_and(|k| !k.is_empty());
+    let has_key = s.cfg.api_key_for(b.id).is_some();
+    if has_key && !s.key_editing {
+        let about = if from_env { b.env_key } else { "saved" };
+        let change = button(p, "change-key", "Replace", |s: &mut Studio| {
+            s.key_editing = true;
+            s.api_key = TextEdit::new("");
+        });
+        return row()
+            .key("polish-key-set")
+            .min_h(52.0)
+            .px(space::S3)
+            .gap(space::S2)
+            .center_y()
+            .child(
+                col()
+                    .key("words")
+                    .gap(1.0)
+                    .grow(1.0)
+                    .child(text("API key").font(type_::BODY).color(p.t.text))
+                    .child(text(about.to_string()).key("about").font(TextStyle::new(11.5, 400.0)).color(p.t.text_secondary)),
+            )
+            .children((!from_env).then_some(change))
+            .child(get);
+    }
+    let save = |s: &mut Studio| {
+        let key = s.api_key.text.trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+        let backend = s.cfg.polish.backend.clone();
+        s.cfg.api_keys.insert(backend, key);
+        s.api_key = TextEdit::new("");
+        s.key_editing = false;
+        s.changed();
+        s.refresh_polish_models();
+    };
+    let typed = !s.api_key.text.trim().is_empty();
+    row()
+        .key("polish-key-row")
+        .h(48.0)
+        .px(space::S3)
+        .gap(space::S2)
+        .center_y()
+        .child(
+            el().key("field")
+                .grow(1.0)
+                .min_w(0.0)
+                .h(30.0)
+                .px(space::S2)
+                .radius(radius::MD)
+                .fill(p.t.bg)
+                .border(p.hair, if s.api_key.focused { p.accent } else { p.t.card_border })
+                .center_y()
+                .on_press_tx(|_: &mut Studio, tx: &mut Tx| tx.focus("input", false))
+                .child(
+                    text_input(&s.api_key, type_::BODY)
+                        .key("input")
+                        .label("API key")
+                        .w_full()
+                        .secure()
+                        .placeholder(format!("{} API key", b.name), p.t.text_secondary.alpha(0.6))
+                        .single_line()
+                        .color(p.t.text)
+                        .on_edit(|s: &mut Studio| &mut s.api_key)
+                        .on_submit(move |s: &mut Studio, _: &mut Tx| save(s)),
+                ),
+        )
+        .child(if typed { primary_button(p, "save-key", "Save", save) } else { quiet_button(p, "save-key", "Save") })
+        .child(get)
+}
 
 /// A block of choices, all in sight, one of them on.
 fn chips(p: Ink, key: &str, options: &[(&'static str, &'static str)], current: &str, set: fn(&mut Studio, &'static str)) -> El {
@@ -1761,6 +1867,10 @@ fn picker(p: Ink, key: &'static str, shown: &str, open: fn(&mut Studio, &mut Tx)
 }
 
 fn button(p: Ink, key: &str, label: &str, f: fn(&mut Studio)) -> El {
+    button_tx(p, key, label, move |s: &mut Studio, _: &mut Tx| f(s))
+}
+
+fn button_tx(p: Ink, key: &str, label: &str, f: impl Fn(&mut Studio, &mut Tx) + 'static) -> El {
     row()
         .key(key)
         .role("button")
@@ -1774,8 +1884,41 @@ fn button(p: Ink, key: &str, label: &str, f: fn(&mut Studio)) -> El {
         .border(p.hair, p.t.card_border)
         .hover(p.t.hover)
         .press(p.t.press)
-        .on_press(f)
+        .on_press_tx(f)
         .child(text(label).font(type_::LABEL).color(p.t.text))
+}
+
+/// The one button in a group that does something now.
+fn primary_button(p: Ink, key: &str, label: &str, f: fn(&mut Studio)) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(28.0)
+        .px(space::S3)
+        .center()
+        .radius(radius::MD)
+        .fill(p.accent)
+        .hover(Color::WHITE.alpha(0.12))
+        .press(Color::BLACK.alpha(0.12))
+        .on_press(f)
+        .child(text(label).font(type_::LABEL).color(Color::WHITE))
+}
+
+/// A button-shaped state with nothing to do: "Saved".
+fn quiet_button(p: Ink, key: &str, label: &str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .disabled(true)
+        .h(28.0)
+        .px(space::S3)
+        .center()
+        .radius(radius::MD)
+        .border(p.hair, p.t.card_border)
+        .child(text(label).font(type_::LABEL).color(p.t.text_secondary))
 }
 
 // ── small things ────────────────────────────────────────────────────────────
@@ -1814,6 +1957,11 @@ mod tests {
     /// run sets HOME there, and this refuses to run otherwise rather than
     /// write test values into a real config.
     fn window() -> Option<Runtime<Studio>> {
+        // Tall enough that every row of the longest page is on screen to click.
+        window_sized((800.0, 1500.0))
+    }
+
+    fn window_sized(size: (f32, f32)) -> Option<Runtime<Studio>> {
         if std::env::var("WRAT_TEST_HOME").is_err() {
             eprintln!("skipped: run with WRAT_TEST_HOME=1 and HOME pointing at a scratch folder");
             return None;
@@ -1821,8 +1969,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.hotkey = Some("ctrl+shift".into());
         let s = Studio::new(cfg, Pixels::new(), rune::LiveText::new("0:00"));
-        // Tall enough that every row of the longest page is on screen to click.
-        let mut rt = Runtime::new(s, view, (800.0, 1500.0), Env::new(true, 2.0));
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 2.0));
         rt.on_key = Some(on_key);
         rt.frame(0.0);
         Some(rt)
@@ -1921,6 +2068,94 @@ mod tests {
         assert_eq!(rt.state.instructions.text, "hi");
         click(&mut rt, "save-instructions");
         assert_eq!(rt.state.cfg.polish.instructions, "hi");
+    }
+
+    /// The app's own window size, scrolled the way a person gets there: the
+    /// field spans its card, takes a click anywhere on it, and keeps what is
+    /// typed and pasted.
+    #[test]
+    fn instructions_work_at_the_real_window_size() {
+        for size in [(800.0, 620.0), (720.0, 520.0)] {
+            let Some(mut rt) = window_sized(size) else { return };
+            rt.state.cfg.polish.backend = "groq".into();
+            rt.state.cfg.api_keys.insert("groq".into(), "k".into());
+            click(&mut rt, "cleanup");
+            // Scroll until the whole field and its buttons are in the window.
+            for _ in 0..40 {
+                let (r, _) = rt.presented("save-instructions").expect("save button");
+                if r[1] + r[3] < size.1 - 8.0 {
+                    break;
+                }
+                let (x, y) = (size.0 * 0.6, size.1 * 0.5);
+                rt.wheel(x, y, -60.0);
+                rt.frame(1.0 / 60.0);
+            }
+            let (field, _) = rt.presented("instructions-field").unwrap();
+            let (input, _) = rt.presented("instructions").unwrap();
+            let (save, _) = rt.presented("save-instructions").unwrap();
+            let (block, _) = rt.presented("instructions-block").unwrap();
+            // As wide as its card, with room for a few lines.
+            assert!(field[2] > block[2] - 40.0, "field {field:?} in {block:?}");
+            assert!(input[2] > field[2] - 30.0, "text {input:?} in field {field:?}");
+            assert!(field[3] >= 60.0, "field {field:?}");
+            // The buttons sit below it, not on it.
+            assert!(save[1] >= field[1] + field[3] + 4.0, "save {save:?} under field {field:?}");
+            // A click near the field's corner, away from any text, still focuses it.
+            let (x, y) = (field[0] + field[2] - 6.0, field[1] + field[3] - 6.0);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            for ch in ["h", "i", " "] {
+                press(&mut rt, Key::Text(ch.into()), Mods::default());
+            }
+            rt.paste("there");
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.instructions.text, "hi there");
+            // A click inside the text puts the caret there, not at the end.
+            let (input, _) = rt.presented("instructions").unwrap();
+            rt.pointer_down(input[0] + 1.0, input[1] + 6.0);
+            rt.pointer_up(input[0] + 1.0, input[1] + 6.0);
+            rt.frame(1.0 / 60.0);
+            press(&mut rt, Key::Text("o".into()), Mods::default());
+            assert_eq!(rt.state.instructions.text, "ohi there");
+            press(&mut rt, Key::Backspace, Mods::default());
+            assert_eq!(rt.state.instructions.text, "hi there");
+            click(&mut rt, "save-instructions");
+            assert_eq!(rt.state.cfg.polish.instructions, "hi there");
+            assert_eq!(Config::load().polish.instructions, "hi there");
+            rt.state.cfg.polish.instructions.clear();
+            rt.state.changed();
+        }
+    }
+
+    #[test]
+    fn free_providers_take_a_key_and_list_free_models() {
+        let Some(mut rt) = window() else { return };
+        if std::env::var("OPENROUTER_API_KEY").is_ok() {
+            return;
+        }
+        click(&mut rt, "cleanup");
+        let (row, _) = rt.presented("free-tier").unwrap();
+        for id in ["groq", "gemini", "openrouter", "nvidia", "mistral"] {
+            let (chip, _) = rt.presented(&format!("run-on-{id}")).unwrap();
+            assert!(chip[1] >= row[1] && chip[1] + chip[3] <= row[1] + row[3], "{id} is under the free tier");
+        }
+        click(&mut rt, "run-on-openrouter");
+        assert_eq!(rt.state.cfg.polish.backend, "openrouter");
+        assert!(rt.find("get-key").is_some());
+        assert!(rt.find("free-only").is_some());
+        click(&mut rt, "polish-key-row/field/input");
+        rt.paste("sk-or-test");
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "save-key");
+        assert_eq!(rt.state.cfg.api_keys.get("openrouter").map(String::as_str), Some("sk-or-test"));
+        assert!(rt.find("polish-key-row").is_none());
+        assert!(rt.find("polish-key-set").is_some());
+        click(&mut rt, "change-key");
+        assert!(rt.find("polish-key-row").is_some(), "a saved key can be replaced");
+        // Only OpenRouter has the filter.
+        click(&mut rt, "run-on-groq");
+        assert!(rt.find("free-only").is_none());
     }
 
     #[test]

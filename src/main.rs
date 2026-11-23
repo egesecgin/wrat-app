@@ -479,7 +479,7 @@ fn preview_display() -> Capsule {
     capsule::demo_display(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), preview_display_size(&parts))
 }
 
-/// `studio:<tab>:<appearance>:<view>:<theme>`, with made-up content.
+/// `studio:<tab>:<appearance>:<view>:<theme>:<rewrite backend>`, with made-up content.
 fn preview_studio() -> Studio {
     let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
     let parts: Vec<&str> = spec.split(':').collect();
@@ -514,6 +514,10 @@ fn preview_studio() -> Studio {
         s.polish_models = vec!["gemma3:4b".into(), "qwen3:8b".into()];
         s.instructions = rune::TextEdit::new("British spelling. Sign off as Ege.");
         s.cfg.polish.instructions = s.instructions.text.clone();
+        if let Some(backend) = parts.get(5).filter(|b| !b.is_empty()) {
+            s.cfg.polish.backend = backend.to_string();
+            s.polish_models = wrat_core::polish::fallback_models(backend).iter().map(|m| m.to_string()).collect();
+        }
         s.trial = Some(Ok("The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.".into()));
     }
     // Never the real history in a picture: a few lines that show the shape.
