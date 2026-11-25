@@ -58,6 +58,8 @@ pub(super) fn about(s: &Studio, p: Ink) -> El {
         let notes: Vec<&str> = r
             .notes
             .lines()
+            // A changelog heading ("### New") reads as its words.
+            .map(|l| l.trim_start_matches('#').trim_start())
             .filter(|l| !l.trim().is_empty())
             .take(6)
             .collect();
