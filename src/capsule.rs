@@ -86,12 +86,16 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
     let words = if big { type_::BODY } else { type_::LABEL };
     let body = state(c, accent, words, || {
         let (gw, gh) = capsule_graph(&c.size);
+        // The style the words will be written in takes its room from the graph.
+        let tag = c.status.style.as_deref().map(|name| style_tag(name, accent));
+        let gw = gw - c.status.style.as_deref().map_or(0.0, |n| tag_width(n) + 9.0);
         row()
             .key("recording")
             .center_y()
             .gap(9.0)
             .child(recording_dot())
             .child(el().key("graph").size(gw, gh).pixels(&c.graph))
+            .children(tag)
             .child(
                 row().key("clock-box").w(34.0).justify_end().child(
                     text("0:00").key("clock").live_text(&c.clock).font(TABULAR).color(INK.alpha(0.92)),
@@ -158,6 +162,24 @@ fn state(c: &Capsule, accent: Color, words: TextStyle, recording: impl FnOnce() 
     .center()
 }
 
+/// Points. How wide a style's tag is drawn.
+fn tag_width(name: &str) -> f32 {
+    name.chars().count() as f32 * 6.4 + 14.0
+}
+
+/// The style a take is written in, as a small tag: "Email".
+fn style_tag(name: &str, accent: Color) -> El {
+    row()
+        .key("style")
+        .label(format!("Written as {name}"))
+        .w(tag_width(name))
+        .h(18.0)
+        .center()
+        .radius(9.0)
+        .fill(accent.alpha(0.22))
+        .child(text(name.to_string()).font(TextStyle::new(10.5, 650.0)).color(INK.alpha(0.92)))
+}
+
 fn recording_dot() -> El {
     el().key("dot").size(8.0, 8.0).radius(4.0).fill(rune::oklch(0.66, 0.22, 25.0)).looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0))
 }
@@ -184,6 +206,7 @@ fn display(c: &Capsule, accent: Color) -> El {
             .center()
             .child(recording_dot())
             .child(text("0:00").key("clock").live_text(&c.clock).font(figures).color(INK.alpha(0.92)))
+            .children(c.status.style.as_deref().map(|name| style_tag(name, accent)))
     });
     let card = col()
         .key("display")
@@ -335,6 +358,30 @@ pub fn demo_display(phase: Phase, view: &str, theme: &str, size: (f32, f32)) -> 
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// The style a take will be written in shows while it records, beside
+    /// the graph on the capsule and beside the clock on the display.
+    #[test]
+    fn the_style_in_use_shows_while_recording() {
+        for mode in ["pill", "stage"] {
+            let mut c = demo(Phase::Recording, "medium", "magma", "wave");
+            c.mode = mode.into();
+            let mut rt = rune::Runtime::new(c, view, (420.0, 340.0), rune::Env::new(true, 2.0));
+            rt.frame(0.0);
+            assert!(rt.find("style").is_none(), "{mode}: no rewrite, no style");
+            let wide = rt.presented("graph").map(|(r, _)| r[2]);
+            rt.state.status.style = Some("Email".into());
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            assert!(rt.find("style").is_some(), "{mode}");
+            if mode == "pill" {
+                let (pill, _) = rt.presented("pill").unwrap();
+                let (tag, _) = rt.presented("style").unwrap();
+                assert!(rt.presented("graph").map(|(r, _)| r[2]) < wide, "the graph makes room");
+                assert!(tag[0] + tag[2] <= pill[0] + pill[2], "inside the capsule: {tag:?} {pill:?}");
+            }
+        }
+    }
 
     /// Files dropped on the capsule, or on the display, go to be transcribed.
     #[test]

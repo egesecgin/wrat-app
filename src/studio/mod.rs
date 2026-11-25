@@ -18,6 +18,7 @@ use wrat_core::access::{self, Pane, State};
 use wrat_core::search::{self, Hits, Index, Origin, Query};
 use wrat_core::{audio, engine, history, polish};
 
+mod apps;
 mod cleanup;
 mod controls;
 mod history_page;
@@ -32,6 +33,7 @@ mod speech;
 mod tests;
 mod words;
 
+use apps::*;
 use cleanup::*;
 use history_page::*;
 use home::*;
@@ -157,6 +159,12 @@ pub struct Studio {
     /// A replacement being written: what is said, and what it becomes.
     pub say: TextEdit,
     pub says: TextEdit,
+    /// Each app rule's instructions field, in the rules' order.
+    pub app_notes: Vec<TextEdit>,
+    /// The apps that were open when "Add current app…" was pressed, and
+    /// where that list comes from (the system's, except under test).
+    pub running: Vec<(String, String)>,
+    pub list_apps: fn() -> Vec<(String, String)>,
 }
 
 fn system_access() -> (State, bool) {
@@ -220,6 +228,9 @@ impl Studio {
             word: TextEdit::new(""),
             say: TextEdit::new(""),
             says: TextEdit::new(""),
+            app_notes: Vec::new(),
+            running: Vec::new(),
+            list_apps: system_apps,
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.reload();
@@ -280,6 +291,7 @@ impl Studio {
         if tab == Tab::Cleanup {
             self.instructions = TextEdit::new(self.cfg.polish.instructions.clone());
             self.base_url = TextEdit::new(self.cfg.polish.base_url.clone());
+            self.reload_app_notes();
             self.refresh_polish_models();
         }
         if tab == Tab::Engine {

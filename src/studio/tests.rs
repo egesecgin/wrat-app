@@ -788,3 +788,46 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
     rt.state.cfg.polish.replacements.clear();
     rt.state.changed();
 }
+
+/// Style per app: added from the apps open now, each with a style, a
+/// language and instructions of its own, and taken out again.
+#[test]
+fn apps_get_a_style_language_and_instructions_of_their_own() {
+    let mut rt = window();
+    rt.state.cfg.polish.apps.clear();
+    rt.state.list_apps = || vec![("Mail".into(), "com.apple.mail".into()), ("wrat".into(), crate::session::BUNDLE_ID.into())];
+    click(&mut rt, "cleanup");
+    click(&mut rt, "add-app");
+    let menu = opened(&rt, "add-app");
+    assert!(menu.find("com.apple.mail").is_some());
+    assert!(menu.find(crate::session::BUNDLE_ID).is_none(), "not wrat itself");
+    pick(&mut rt, "com.apple.mail");
+    let rule = |rt: &Runtime<Studio>| rt.state.cfg.polish.apps[0].clone();
+    assert_eq!((rule(&rt).app.as_str(), rule(&rt).name.as_str(), rule(&rt).style.as_str()), ("com.apple.mail", "Mail", ""));
+    click(&mut rt, "app0/top/style-pick");
+    opened(&rt, "style-pick");
+    pick(&mut rt, "email");
+    click(&mut rt, "app0/top/lang-pick");
+    opened(&rt, "lang-pick");
+    pick(&mut rt, super::apps::NONE);
+    assert_eq!((rule(&rt).style.as_str(), rule(&rt).translate.as_str()), ("email", "off"));
+    click(&mut rt, "app0/bottom/notes-box");
+    type_text(&mut rt, "Sign as Ege.");
+    click(&mut rt, "app0/bottom/save-notes");
+    assert_eq!(rule(&rt).instructions, "Sign as Ege.");
+    assert_eq!(Config::load().polish.apps, rt.state.cfg.polish.apps, "written to the settings file");
+    // What a take into Mail gets.
+    let setup = polish::Setup::from_cfg(&rt.state.cfg, Some("com.apple.mail"));
+    assert_eq!((setup.style.as_str(), setup.translate.as_str()), ("email", ""));
+    assert!(setup.instructions.ends_with("Sign as Ege."));
+    // Back to the default style from the menu; every open app has a rule now.
+    click(&mut rt, "app0/top/style-pick");
+    pick(&mut rt, super::apps::DEFAULT);
+    assert!(rule(&rt).style.is_empty());
+    click(&mut rt, "add-app");
+    assert!(rt.popup_menu().is_none());
+    assert_eq!(rt.state.note, "No other apps are open");
+    click(&mut rt, "app0/top/remove");
+    assert!(rt.state.cfg.polish.apps.is_empty());
+    rt.state.changed();
+}

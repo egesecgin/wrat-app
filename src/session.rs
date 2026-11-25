@@ -99,6 +99,9 @@ pub struct Status {
     pub file_problem: Option<String>,
     /// The last take is this file's transcript.
     pub last_file: Option<String>,
+    /// What the take in flight will be written as (a style's name), while
+    /// a rewrite is on.
+    pub style: Option<String>,
 }
 
 impl Default for Status {
@@ -115,6 +118,7 @@ impl Default for Status {
             file: None,
             file_problem: None,
             last_file: None,
+            style: None,
         }
     }
 }
@@ -660,6 +664,7 @@ impl Session {
                     file: self.status.file.take(),
                     file_problem: self.status.file_problem.take(),
                     last_file: self.status.last_file.take(),
+                    style: wrat_core::polish::style_shown(&self.cfg, self.front.as_deref()).map(str::to_string),
                 };
                 self.capture = Some(cap);
                 self.take_started = Instant::now();

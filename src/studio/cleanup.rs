@@ -186,13 +186,14 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
         });
     }
 
+    voice.push(apps_block(s, p));
+
     let words = vec![
         setting(p, "fillers", "Remove um and uh", "instantly, with or without the rewrite", toggle(p, c.fillers), Some(|s: &mut Studio| {
             s.cfg.polish.fillers = !s.cfg.polish.fillers;
             s.changed();
         })),
         dictionary_block(s, p),
-        setting(p, "app-styles", "Style per app", "", button(p, "open-styles", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::app_styles_path())), None),
     ];
 
     col()
