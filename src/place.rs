@@ -39,10 +39,8 @@ const SIDE: f32 = 24.0;
 /// the pointer). The centre needs the display's size, so it is a rect on
 /// `display` when that is known, and the top edge when it is not.
 pub fn preset(desk: &Desk, size: (f32, f32), display: Option<Rect>) -> OverlayPlacement {
-    if desk.edge == "middle" {
-        if let Some(d) = display {
-            return OverlayPlacement::Rect { x: ((d[2] - size.0) / 2.0).round(), y: ((d[3] - size.1) / 2.0).round(), width: size.0, height: size.1 };
-        }
+    if let (true, Some(d)) = (desk.edge == "middle", display) {
+        return OverlayPlacement::Rect { x: ((d[2] - size.0) / 2.0).round(), y: ((d[3] - size.1) / 2.0).round(), width: size.0, height: size.1 };
     }
     let (edge, margin) = match desk.edge.as_str() {
         "bottom" => (ScreenEdge::Bottom, BOTTOM),
