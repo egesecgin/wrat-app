@@ -45,6 +45,7 @@ impl Capsule {
             let _ = tx.send(cmd);
         }
     }
+
 }
 
 /// A shortcut the way the platform writes it: ⌃⇧ and ⌘K on a Mac,
@@ -89,7 +90,7 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
     let body = state(c, accent, words, || {
         let (gw, gh) = capsule_graph(&c.size);
         // The style the words will be written in takes its room from the graph.
-        let tag = c.status.style.as_deref().map(|name| style_tag(name, accent));
+        let tag = c.status.style.as_deref().map(|name| style_tag(name, accent, c.status.marked));
         let gw = gw - c.status.style.as_deref().map_or(0.0, |n| tag_width(n) + 9.0);
         // Locked on hands-free: the dot gets a ring, and says so in words
         // where the graph can spare the room.
@@ -175,11 +176,12 @@ fn tag_width(name: &str) -> f32 {
     name.chars().count() as f32 * 6.4 + 14.0
 }
 
-/// The style a take is written in, as a small tag: "Email".
-fn style_tag(name: &str, accent: Color) -> El {
+/// The style a take is written in, as a small tag: "Email". `marked`: the
+/// clean key was pressed for it.
+fn style_tag(name: &str, accent: Color, marked: bool) -> El {
     row()
         .key("style")
-        .label(format!("Written as {name}"))
+        .label(if marked { format!("Will be cleaned, written as {name}") } else { format!("Written as {name}") })
         .w(tag_width(name))
         .h(18.0)
         .center()
@@ -242,7 +244,7 @@ fn display(c: &Capsule, accent: Color) -> El {
             .child(if c.status.locked { locked_dot(accent) } else { recording_dot() })
             .child(text("0:00").key("clock").live_text(&c.clock).font(figures).color(INK.alpha(0.92)))
             .children(c.status.locked.then(|| lock_tag(accent)))
-            .children(c.status.style.as_deref().map(|name| style_tag(name, accent)))
+            .children(c.status.style.as_deref().map(|name| style_tag(name, accent, c.status.marked)))
     });
     let card = col()
         .key("display")

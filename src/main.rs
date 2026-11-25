@@ -272,7 +272,8 @@ fn run() {
                     }
                     let for_capsule = status.clone();
                     overlay.update(move |c: &mut Capsule, _| c.status = for_capsule);
-                    main.update(move |s: &mut Studio, _| s.status = status);
+                    // A take started or ended: its shortcuts come or go.
+                    main.update(move |s: &mut Studio, _| s.set_status(status));
                     sync();
                 })
             },
@@ -559,10 +560,13 @@ fn preview_capsule() -> Capsule {
     let view = parts.next().unwrap_or("wave").to_string();
     let theme = parts.next().unwrap_or("magma").to_string();
     let mut c = capsule::demo(phase, &size, &theme, &view);
-    // `capsule:<phase>:<size>:<view>:<theme>:<style>:locked`: the style a
-    // take is written in, and a take locked on hands-free.
+    // `capsule:<phase>:<size>:<view>:<theme>:<style>:locked:marked`: the
+    // style a take is written in, a take locked on hands-free, one the clean
+    // key marked.
     c.status.style = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
-    c.status.locked = parts.next() == Some("locked");
+    let rest: Vec<&str> = parts.collect();
+    c.status.locked = rest.contains(&"locked");
+    c.status.marked = rest.contains(&"marked");
     c
 }
 
@@ -662,6 +666,16 @@ fn preview_studio() -> Studio {
             app("com.microsoft.VSCode", "Visual Studio Code", "code", "", ""),
         ];
         s.list_apps = || vec![("Notes".into(), "com.apple.Notes".into()), ("Safari".into(), "com.apple.Safari".into())];
+        // `studio:cleanup:…:<backend>:<clean mode>`
+        if let Some(mode) = parts.get(6) {
+            s.cfg.polish.clean = wrat_core::config::CleanMode::from_id(mode);
+        }
+    }
+    // `studio:shortcuts:…:key`: clean on a key, with a rewrite, and a stop key.
+    if s.tab == studio::Tab::Shortcuts && parts.get(5) == Some(&"key") {
+        s.cfg.polish.backend = "ollama".into();
+        s.cfg.polish.clean = wrat_core::config::CleanMode::Key;
+        s.cfg.take_keys.stop = Some("ctrl+enter".into());
     }
     // Never the real history in a picture: a few lines that show the shape.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

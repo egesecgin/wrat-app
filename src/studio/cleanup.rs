@@ -2,6 +2,7 @@
 
 use super::*;
 use super::controls::*;
+use wrat_core::config::CleanMode;
 
 pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
     let c = &s.cfg.polish;
@@ -31,7 +32,25 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
             .child(text(title.to_string()).key("group-title").font(TextStyle::new(12.0, 500.0).lh(26.0)).color(p.t.text_secondary).w(78.0))
             .child(el().key("group-chips").grow(1.0).min_w(0.0).child(chips(p, "run-on", &options, &c.backend, false, pick)))
     };
+    // Which takes it cleans: every one, those you press the clean key
+    // during, or none. With no backend there is nothing to clean with.
+    let clean_key = s.cfg.take_keys.clean.as_deref().and_then(Combo::parse).map(|c| crate::capsule::pretty(&c));
+    let clean_about = match (on, c.clean) {
+        (false, _) => "no backend chosen below".to_string(),
+        (_, CleanMode::Always) => "every take is rewritten".to_string(),
+        (_, CleanMode::Key) => match &clean_key {
+            Some(k) => format!("only takes you press {k} during"),
+            None => "set the clean key under Shortcuts".to_string(),
+        },
+        (_, CleanMode::Off) => "takes are pasted as said".to_string(),
+    };
     let mut rewrite = vec![
+        setting(p, "clean-mode", "Clean takes", &clean_about, segmented(p, "clean", &[("always", "Always"), ("key", "On a key"), ("off", "Off")], c.clean.id(), |s, v| {
+            s.cfg.polish.clean = CleanMode::from_id(v);
+            s.changed();
+            // The clean key is listened for only on a key.
+            s.arm_take_keys();
+        }), None),
         col()
             .key("backend")
             .px(space::S3)

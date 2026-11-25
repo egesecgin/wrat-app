@@ -1246,3 +1246,104 @@ fn the_sidebar_and_the_busiest_pages_fit_together() {
         }
     }
 }
+
+/// The keys a take listens for: a card of their own on Shortcuts, each set
+/// with the recorder and removable; clean starts as ⌃C, the rest empty; a
+/// bare modifier is refused; one combo is never two jobs, global or not.
+#[test]
+fn during_a_take_shortcuts_are_set_like_the_others() {
+    let mut rt = window();
+    click(&mut rt, "shortcuts");
+    let clean = TAKE + hotkeys::TAKE_KEYS.iter().position(|(k, ..)| *k == hotkeys::TakeKey::Clean).unwrap();
+    let stop = TAKE + hotkeys::TAKE_KEYS.iter().position(|(k, ..)| *k == hotkeys::TakeKey::Stop).unwrap();
+    assert!(rt.find("during").is_some() && rt.find("during-hint").is_some());
+    assert_eq!(rt.state.cfg.take_keys.clean.as_deref(), Some("ctrl+c"), "clean starts on ⌃C");
+    for (j, (key, ..)) in hotkeys::TAKE_KEYS.iter().enumerate() {
+        assert!(rt.find(&format!("recorder{}", TAKE + j)).is_some());
+        if *key != hotkeys::TakeKey::Clean {
+            assert!(rt.state.cfg.take_keys.get(*key).is_none(), "{key:?} starts empty");
+        }
+    }
+    // Set one, as any other.
+    click(&mut rt, &format!("recorder{stop}"));
+    press(&mut rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
+    assert_eq!(rt.state.cfg.take_keys.stop.as_deref(), Some("ctrl+enter"));
+    // A bare modifier can't be registered: refused, nothing changes.
+    rt.state.capturing = Some(clean);
+    rt.state.set_slot(clean, Some(Combo { ctrl: true, shift: true, ..Combo::default() }));
+    assert_eq!(rt.state.cfg.take_keys.clean.as_deref(), Some("ctrl+c"));
+    assert!(rt.state.note.contains("needs a key"), "{}", rt.state.note);
+    assert_eq!(rt.state.capturing, None);
+    // Taken by a global shortcut: it leaves the take's.
+    click(&mut rt, "recorder1");
+    press(&mut rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
+    assert_eq!(rt.state.cfg.hotkey_desktop.as_deref(), Some("ctrl+enter"));
+    assert_eq!(rt.state.cfg.take_keys.stop, None, "one combo, one job");
+    // Clean can be removed, and it says when it means nothing.
+    click(&mut rt, &format!("clear{clean}"));
+    assert_eq!(rt.state.cfg.take_keys.clean, None);
+    assert!(super::shortcuts::take_about(&rt.state, hotkeys::TakeKey::Clean).contains("needs an AI rewrite"));
+    rt.state.cfg.polish.backend = "ollama".into();
+    assert!(super::shortcuts::take_about(&rt.state, hotkeys::TakeKey::Clean).contains("On a key"));
+    // Saved: a fresh read has them.
+    let disk = Config::load();
+    assert_eq!((disk.take_keys.clean, disk.take_keys.stop), (None, None));
+}
+
+/// Where a during-a-take key goes: the take's own to the session; Open,
+/// History and the sheet to the window, never to the session.
+#[test]
+fn take_keys_and_the_sheet_are_routed_where_they_belong() {
+    use hotkeys::{Fired, TakeKey};
+    let (tx, rx) = std::sync::mpsc::channel();
+    for key in [TakeKey::Clean, TakeKey::Stop, TakeKey::Cancel, TakeKey::View, TakeKey::Colors] {
+        assert!(route(Fired::Take(key), &tx, None));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Fired(Fired::Take(k))) if k == key));
+    }
+    for fired in [Fired::Take(TakeKey::Open), Fired::Take(TakeKey::History)] {
+        assert!(route(fired, &tx, None));
+        assert!(rx.try_recv().is_err(), "{fired:?}");
+    }
+}
+
+/// Clean takes: a three-way switch at the top of the rewrite card, saved,
+/// saying what each way does.
+#[test]
+fn clean_mode_is_set_at_the_top_of_the_rewrite_card() {
+    use wrat_core::config::CleanMode;
+    let mut rt = window();
+    rt.state.cfg.polish.backend = "ollama".into();
+    click(&mut rt, "cleanup");
+    let paths: Vec<String> = rt.elements().into_iter().map(|e| e.path).filter(|p| p.ends_with("clean-mode") || p.ends_with("/backend")).collect();
+    let (mode, _) = rt.presented("clean-mode").unwrap_or_else(|| panic!("clean mode row in {paths:?}"));
+    let (backend, _) = rt.presented("backend").expect("backend row");
+    assert!(mode[1] < backend[1], "at the top");
+    assert_eq!(rt.state.cfg.polish.clean, CleanMode::Always);
+    click(&mut rt, "clean-control/segments/key");
+    assert_eq!(rt.state.cfg.polish.clean, CleanMode::Key);
+    let about = |rt: &Runtime<Studio>| rt.elements().into_iter().find(|e| e.path.contains("clean-mode/words/about")).and_then(|e| e.text).unwrap_or_default();
+    assert!(about(&rt).contains("only takes you press"), "{}", about(&rt));
+    click(&mut rt, "clean-control/segments/off");
+    assert_eq!(Config::load().polish.clean, CleanMode::Off);
+    assert_eq!(about(&rt), "takes are pasted as said");
+    rt.state.cfg.polish.backend.clear();
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(about(&rt), "no backend chosen below");
+}
+
+/// The new cards fit beside the others, at both window sizes.
+#[test]
+fn the_shortcuts_and_look_cards_fit_the_page() {
+    for size in [REAL, SMALLEST] {
+        let mut rt = window_sized(size);
+        for (tab, cards) in [("shortcuts", &["hotkeys", "during", "behaviour"][..]), ("cleanup", &["clean-mode"][..])] {
+            click(&mut rt, tab);
+            let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
+            for key in cards {
+                let (r, _) = reveal_rect(&mut rt, key);
+                assert!(r[0] >= page[0] - 0.5 && r[0] + r[2] <= page[0] + page[2] + 0.5, "{key} at {size:?}: {r:?} in {page:?}");
+            }
+        }
+    }
+}
