@@ -377,6 +377,10 @@ pub(super) fn small_button(p: Ink, key: &str, label: &str, f: impl Fn(&mut Studi
 
 /// The one button in a group that does something now.
 pub(super) fn primary_button(p: Ink, key: &str, label: &str, f: fn(&mut Studio)) -> El {
+    primary_button_tx(p, key, label, move |s: &mut Studio, _: &mut Tx| f(s))
+}
+
+pub(super) fn primary_button_tx(p: Ink, key: &str, label: &str, f: impl Fn(&mut Studio, &mut Tx) + 'static) -> El {
     row()
         .key(key)
         .role("button")
@@ -389,7 +393,7 @@ pub(super) fn primary_button(p: Ink, key: &str, label: &str, f: fn(&mut Studio))
         .fill(p.accent)
         .hover(Color::WHITE.alpha(0.12))
         .press(Color::BLACK.alpha(0.12))
-        .on_press(f)
+        .on_press_tx(f)
         .child(text(label).font(type_::LABEL).color(Color::WHITE))
 }
 

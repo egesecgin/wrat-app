@@ -24,8 +24,10 @@ mod history_page;
 mod home;
 pub mod login;
 mod look;
+mod models;
 mod permissions;
 mod recorder;
+mod setup;
 mod shortcuts;
 mod speech;
 #[cfg(test)]
@@ -150,6 +152,10 @@ pub struct Studio {
     pub drop_over: bool,
     /// Puts text on the clipboard: the system's, except under test.
     pub copy: fn(&str) -> Result<(), String>,
+    /// The model library's downloads, failures and installs.
+    pub lib: models::Library,
+    /// The first-run setup, while it shows: which step.
+    pub setup: Option<usize>,
 }
 
 fn system_access() -> (State, bool) {
@@ -210,6 +216,8 @@ impl Studio {
             probe_access: system_access,
             drop_over: false,
             copy: wrat_core::clipboard::copy,
+            lib: models::Library::default(),
+            setup: None,
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.reload();
@@ -650,6 +658,9 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         hair: 1.0 / cx.env().scale,
         dark,
     };
+    if let Some(step) = s.setup {
+        return setup::setup_view(s, p, step);
+    }
     let page = match s.tab {
         Tab::Home => home(s, p),
         Tab::History => history_page(s, p),

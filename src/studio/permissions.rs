@@ -3,7 +3,8 @@
 use super::*;
 use super::controls::*;
 
-pub(super) fn access_page(s: &Studio, p: Ink) -> El {
+/// The microphone and Accessibility rows: here, and in the first-run setup.
+pub(super) fn needs_rows(s: &Studio, p: Ink) -> Vec<El> {
     let (mic, ax) = s.access;
     let (good, warn, quiet) = (rune::oklch(0.72, 0.17, 150.0), rune::oklch(0.78, 0.15, 75.0), p.t.text_secondary);
     let stand = |key: &str, state: State| match state {
@@ -31,7 +32,7 @@ pub(super) fn access_page(s: &Studio, p: Ink) -> El {
             s.refresh_access();
         })
     });
-    let rows = vec![
+    vec![
         setting(p, "mic", "Microphone", "hears what you say", side("mic-side", stand("mic-state", mic), mic_act), None),
         setting(
             p,
@@ -41,6 +42,13 @@ pub(super) fn access_page(s: &Studio, p: Ink) -> El {
             side("ax-side", stand("ax-state", if ax { State::Allowed } else { State::Denied }), ax_act),
             None,
         ),
+    ]
+}
+
+pub(super) fn access_page(s: &Studio, p: Ink) -> El {
+    let quiet = p.t.text_secondary;
+    let mut rows = needs_rows(s, p);
+    rows.push(
         setting(
             p,
             "sys",
@@ -56,7 +64,7 @@ pub(super) fn access_page(s: &Studio, p: Ink) -> El {
                 .child(button(p, "open-sys", "Open Settings", |_: &mut Studio| access::open_pane(Pane::SystemAudio))),
             None,
         ),
-    ];
+    );
 
     let mut by_hand = Vec::new();
     if s.bundle.is_some() {

@@ -388,7 +388,7 @@ fn a_missing_engine_says_what_to_run() {
     rt.state.cfg.api_keys.remove("groq");
     if std::env::var("GROQ_API_KEY").is_err() {
         click(&mut rt, "engine");
-        assert!(rt.find("why/fix/open-link").is_some(), "a cloud engine links to its key page");
+        assert!(rt.find("get-key").is_some(), "a cloud engine links to its key page");
         assert!(rt.find("key-row").is_some());
         click(&mut rt, "home");
         assert!(rt.find("engine-missing/fix/open-link").is_some());
@@ -480,6 +480,8 @@ fn every_menu_opens() {
     let mut rt = window();
     rt.state.cfg.polish.backend = "ollama".into();
     for (tab, key) in [("engine", "engine-pick"), ("engine", "model-pick"), ("engine", "lang-pick"), ("engine", "mic-pick"), ("look", "done-pick"), ("cleanup", "translate-pick")] {
+        // On-device engines list their models in the library instead.
+        rt.state.cfg.engine = if key == "model-pick" { "groq".into() } else { String::new() };
         click(&mut rt, tab);
         click(&mut rt, key);
         opened(&rt, key);
@@ -689,4 +691,212 @@ fn search_history_is_a_shortcut_the_menu_and_never_a_take() {
     assert!(route(hotkeys::Fired::Press(None), &tx, None));
     assert!(matches!(rx.try_recv(), Ok(Cmd::Fired(hotkeys::Fired::Press(None)))));
     assert!(rx.try_recv().is_err());
+}
+
+// ── the model library and the first-run setup ──────────────────────────────
+
+use wrat_core::engine::library::{self, File};
+
+/// A stand-in model server: answers every request with `body`, slowly when
+/// `slow`, so a download can be watched and stopped.
+fn stand_in(body: Vec<u8>, slow: bool) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let body = body.clone();
+            std::thread::spawn(move || {
+                let mut req = [0u8; 2048];
+                let _ = s.read(&mut req);
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                for chunk in body.chunks(8192) {
+                    if s.write_all(chunk).is_err() {
+                        return;
+                    }
+                    if slow {
+                        std::thread::sleep(Duration::from_millis(4));
+                    }
+                }
+            });
+        }
+    });
+    format!("http://{addr}/ggml.bin")
+}
+
+/// A made-up model file and its checksum.
+fn fake_model(n: usize) -> (Vec<u8>, &'static str) {
+    let body: Vec<u8> = (0..n).map(|i| (i * 7 % 253) as u8).collect();
+    let path = std::env::temp_dir().join(format!("wrat-fake-model-{}-{n}", std::process::id()));
+    std::fs::write(&path, &body).unwrap();
+    let sha = library::sha256_of(&path).unwrap();
+    let _ = std::fs::remove_file(path);
+    (body, Box::leak(sha.into_boxed_str()))
+}
+
+/// Run frames (and so the poll) until no download is going.
+fn until_downloaded(rt: &mut Runtime<Studio>) {
+    for _ in 0..3000 {
+        rt.frame(1.0 / 60.0);
+        if rt.state.download.is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the download never finished");
+}
+
+fn speech_page(engine: &str) -> Runtime<Studio> {
+    let mut rt = window();
+    rt.poll = Some(poll);
+    rt.state.cfg.engine = engine.into();
+    click(&mut rt, "engine");
+    rt
+}
+
+const MODEL: &str = "tiny-q5_1";
+
+#[test]
+fn a_model_downloads_with_progress_and_is_then_in_use() {
+    let mut rt = speech_page("whispercpp");
+    let dest = library::whisper_cpp_path(MODEL);
+    let _ = std::fs::remove_file(&dest);
+    assert!(rt.find("library").is_some(), "on-device engines list their models");
+    let (body, sha) = fake_model(600_000);
+    let file = File { url: stand_in(body.clone(), true), sha256: sha, bytes: body.len() as u64, dest: dest.clone(), executable: false };
+    rt.update(|s, _| s.download = Some(engine::Download::spawn("whispercpp", MODEL, vec![file])));
+    rt.frame(1.0 / 60.0);
+    // While it runs, its row has a progress bar and a cancel.
+    assert!(rt.find("track").is_some() && rt.find("cancel-download").is_some());
+    until_downloaded(&mut rt);
+    assert_eq!(std::fs::read(&dest).unwrap(), body);
+    assert_eq!(rt.state.cfg.model_for("whispercpp"), MODEL);
+    assert!(rt.state.note.contains("ready"), "{}", rt.state.note);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("in-use").is_some());
+    assert_eq!(Config::load().models.get("whispercpp").map(String::as_str), Some(MODEL), "the choice is saved");
+    // Deleted, it is a download again.
+    rt.state.delete_model("whispercpp", MODEL);
+    assert!(!dest.exists());
+    assert!(library::list("whispercpp").iter().any(|m| m.id == MODEL && !m.ready()));
+}
+
+#[test]
+fn a_bad_download_is_one_line_with_a_retry_and_nothing_to_select() {
+    let mut rt = speech_page("whispercpp");
+    let dest = library::whisper_cpp_path(MODEL);
+    let _ = std::fs::remove_file(&dest);
+    let (body, _) = fake_model(100_000);
+    let (_, wrong) = fake_model(10);
+    let file = File { url: stand_in(body.clone(), false), sha256: wrong, bytes: body.len() as u64, dest: dest.clone(), executable: false };
+    rt.update(|s, _| s.download = Some(engine::Download::spawn("whispercpp", MODEL, vec![file])));
+    until_downloaded(&mut rt);
+    rt.frame(1.0 / 60.0);
+    let (_, _, why) = rt.state.lib.failed.clone().expect("the failure is kept");
+    assert!(why.contains("checksum") && !why.contains('\n'), "{why}");
+    assert!(rt.find("why").is_some() && rt.find("retry").is_some());
+    assert!(!dest.exists(), "nothing that could be loaded is left");
+    assert_ne!(rt.state.cfg.model_for("whispercpp"), MODEL);
+}
+
+#[test]
+fn cancel_midway_leaves_nothing_selectable() {
+    let mut rt = speech_page("whispercpp");
+    let dest = library::whisper_cpp_path(MODEL);
+    let _ = std::fs::remove_file(&dest);
+    let (body, sha) = fake_model(3_000_000);
+    let file = File { url: stand_in(body.clone(), true), sha256: sha, bytes: body.len() as u64, dest: dest.clone(), executable: false };
+    rt.update(|s, _| s.download = Some(engine::Download::spawn("whispercpp", MODEL, vec![file])));
+    while rt.state.download.as_ref().and_then(|d| d.progress()).unwrap_or(0.0) < 0.05 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    click(&mut rt, "cancel-download");
+    until_downloaded(&mut rt);
+    assert!(rt.state.lib.failed.is_none(), "a cancel is not a failure");
+    assert!(!dest.exists());
+    let left: Vec<_> = std::fs::read_dir(library::root()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains(MODEL)).collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+    assert_ne!(rt.state.cfg.model_for("whispercpp"), MODEL);
+    assert!(library::list("whispercpp").iter().any(|m| m.id == MODEL && !m.ready()));
+}
+
+#[test]
+fn a_cloud_engine_takes_a_key_with_a_way_to_get_one() {
+    let mut rt = speech_page("groq");
+    assert!(rt.find("library").is_none(), "cloud engines have no downloads");
+    assert!(rt.find("key-row").is_some() && rt.find("get-key").is_some());
+    rt.update(|s, _| drop(s.cfg.api_keys.insert("groq".into(), "test-key".into())));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("key-set").is_some() && rt.find("change-key").is_some());
+}
+
+#[test]
+fn the_first_run_setup_walks_four_steps_and_can_be_skipped() {
+    let mut rt = window();
+    rt.poll = Some(poll);
+    rt.state.cfg.engine = String::new();
+    rt.update(|s, _| s.open_setup());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("setup-step0").is_some() && rt.find("mic").is_some() && rt.find("sidebar").is_none());
+    click(&mut rt, "next");
+    assert_eq!(rt.state.setup, Some(1));
+    // The recommended model is first, and nothing to continue with yet.
+    let engine = rt.state.setup_engine();
+    let recommended = library::recommended(&engine);
+    assert!(rt.find("model0").is_some() && rt.find("recommended").is_some());
+    let dest = library::whisper_cpp_path(recommended);
+    let _ = std::fs::remove_file(&dest);
+    click(&mut rt, "next");
+    assert_eq!(rt.state.setup, Some(1), "Continue waits for a model");
+    // A model arrives (made up here; the download itself is tested above).
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    std::fs::write(&dest, b"stand-in").unwrap();
+    rt.update(|s, _| s.use_model(&engine, recommended));
+    rt.frame(1.0 / 60.0);
+    click(&mut rt, "next");
+    assert_eq!(rt.state.setup, Some(2));
+    assert!(rt.find("recorder0").is_some());
+    click(&mut rt, "back");
+    assert_eq!(rt.state.setup, Some(1));
+    click(&mut rt, "next");
+    click(&mut rt, "next");
+    assert_eq!(rt.state.setup, Some(3));
+    assert!(rt.find("try-record").is_some() && rt.find("transcript").is_some());
+    rt.update(|s, _| s.status.last = Some("Hello from the try-out.".into()));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("transcript").is_some());
+    click(&mut rt, "finish");
+    assert_eq!(rt.state.setup, None);
+    assert_eq!(rt.state.cfg.engine, engine, "the engine of the model is the one in use");
+    assert!(Config::load().setup_done);
+    let _ = std::fs::remove_file(&dest);
+
+    // Back from the Speech page, and skipped.
+    click(&mut rt, "engine");
+    click(&mut rt, "setup-guide");
+    assert_eq!(rt.state.setup, Some(0));
+    click(&mut rt, "skip-setup");
+    assert_eq!(rt.state.setup, None);
+}
+
+#[test]
+fn every_setup_step_fits_the_window() {
+    for size in [REAL, SMALLEST] {
+        let mut rt = window_sized(size);
+        for step in 0..super::setup::STEPS.len() {
+            rt.update(|s, _| s.setup = Some(step));
+            rt.frame(1.0 / 60.0);
+            let (page, _) = rt.presented(&format!("setup-step{step}")).expect("step");
+            assert!(page[0] >= 0.0 && page[0] + page[2] <= size.0 + 0.5, "step {step} at {size:?}: {page:?}");
+            let (footer, _) = reveal_rect(&mut rt, "setup-footer");
+            assert!(footer[0] + footer[2] <= size.0 + 0.5);
+        }
+    }
+}
+
+fn reveal_rect(rt: &mut Runtime<Studio>, key: &str) -> ([f32; 4], f32) {
+    reveal(rt, key);
+    rt.presented(key).expect("presented")
 }
