@@ -72,6 +72,12 @@ pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
         // The daemon, if it has the keys, follows the change by itself.
         s.listen();
     }))];
+    if s.cfg.push_to_talk() {
+        behaviour.push(setting(p, "lock", "Double-tap to lock", "while holding, let go and tap again to keep recording", toggle(p, s.cfg.double_tap_lock), Some(|s: &mut Studio| {
+            s.cfg.double_tap_lock = !s.cfg.double_tap_lock;
+            s.changed();
+        })));
+    }
     if cfg!(target_os = "macos") {
         behaviour.push(setting(p, "sounds", "Start and stop sounds", "", toggle(p, s.cfg.desk.sounds), Some(|s: &mut Studio| {
             s.cfg.desk.sounds = !s.cfg.desk.sounds;

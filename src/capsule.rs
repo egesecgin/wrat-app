@@ -89,12 +89,18 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
         // The style the words will be written in takes its room from the graph.
         let tag = c.status.style.as_deref().map(|name| style_tag(name, accent));
         let gw = gw - c.status.style.as_deref().map_or(0.0, |n| tag_width(n) + 9.0);
+        // Locked on hands-free: the dot gets a ring, and says so in words
+        // where the graph can spare the room.
+        let spare = c.status.locked && gw - (tag_width(LOCKED) + 9.0) >= 60.0;
+        let lock = spare.then(|| lock_tag(accent));
+        let gw = if spare { gw - (tag_width(LOCKED) + 9.0) } else { gw };
         row()
             .key("recording")
             .center_y()
             .gap(9.0)
-            .child(recording_dot())
+            .child(if c.status.locked { locked_dot(accent) } else { recording_dot() })
             .child(el().key("graph").size(gw, gh).pixels(&c.graph))
+            .children(lock)
             .children(tag)
             .child(
                 row().key("clock-box").w(34.0).justify_end().child(
@@ -180,6 +186,33 @@ fn style_tag(name: &str, accent: Color) -> El {
         .child(text(name.to_string()).font(TextStyle::new(10.5, 650.0)).color(INK.alpha(0.92)))
 }
 
+/// What a take locked on hands-free says.
+const LOCKED: &str = "Hands-free";
+
+/// The take goes on by itself until the next press.
+fn lock_tag(accent: Color) -> El {
+    row()
+        .key("locked")
+        .label("Recording hands-free")
+        .w(tag_width(LOCKED))
+        .h(18.0)
+        .center()
+        .radius(9.0)
+        .border(1.0, accent.alpha(0.6))
+        .child(text(LOCKED).font(TextStyle::new(10.5, 650.0)).color(INK.alpha(0.92)))
+}
+
+/// The recording dot of a take locked on hands-free: steady, in a ring.
+fn locked_dot(accent: Color) -> El {
+    el().key("dot-locked")
+        .label("Recording hands-free")
+        .size(14.0, 14.0)
+        .radius(7.0)
+        .border(1.5, accent)
+        .center()
+        .child(el().key("dot").size(7.0, 7.0).radius(3.5).fill(rune::oklch(0.66, 0.22, 25.0)))
+}
+
 fn recording_dot() -> El {
     el().key("dot").size(8.0, 8.0).radius(4.0).fill(rune::oklch(0.66, 0.22, 25.0)).looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0))
 }
@@ -204,8 +237,9 @@ fn display(c: &Capsule, accent: Color) -> El {
             .key("recording")
             .gap(8.0)
             .center()
-            .child(recording_dot())
+            .child(if c.status.locked { locked_dot(accent) } else { recording_dot() })
             .child(text("0:00").key("clock").live_text(&c.clock).font(figures).color(INK.alpha(0.92)))
+            .children(c.status.locked.then(|| lock_tag(accent)))
             .children(c.status.style.as_deref().map(|name| style_tag(name, accent)))
     });
     let card = col()
@@ -362,7 +396,7 @@ mod tests {
     /// The style a take will be written in shows while it records, beside
     /// the graph on the capsule and beside the clock on the display.
     #[test]
-    fn the_style_in_use_shows_while_recording() {
+    fn the_style_in_use_and_a_hands_free_lock_show_while_recording() {
         for mode in ["pill", "stage"] {
             let mut c = demo(Phase::Recording, "medium", "magma", "wave");
             c.mode = mode.into();
@@ -379,6 +413,25 @@ mod tests {
                 let (tag, _) = rt.presented("style").unwrap();
                 assert!(rt.presented("graph").map(|(r, _)| r[2]) < wide, "the graph makes room");
                 assert!(tag[0] + tag[2] <= pill[0] + pill[2], "inside the capsule: {tag:?} {pill:?}");
+            }
+            // Locked on hands-free: it says so too, in words where there is room.
+            assert!(rt.find("dot-locked").is_none());
+            rt.state.status.locked = true;
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            assert!(rt.find("dot-locked").is_some(), "{mode}");
+            for size in ["small", "medium", "large"] {
+                rt.state.size = size.into();
+                rt.invalidate();
+                rt.frame(1.0 / 60.0);
+                if mode == "pill" {
+                    let (pill, _) = rt.presented("pill").unwrap();
+                    let (graph, _) = rt.presented("graph").unwrap();
+                    let (tag, _) = rt.presented("style").unwrap();
+                    assert!(graph[2] >= 40.0, "{size}: the graph keeps some room: {graph:?}");
+                    assert!(tag[0] + tag[2] <= pill[0] + pill[2], "{size}: the tags fit: {tag:?} {pill:?}");
+                    assert_eq!(rt.find("locked").is_some(), size == "large", "{size}");
+                }
             }
         }
     }

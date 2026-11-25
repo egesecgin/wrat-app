@@ -102,6 +102,8 @@ pub struct Status {
     /// What the take in flight will be written as (a style's name), while
     /// a rewrite is on.
     pub style: Option<String>,
+    /// The take was locked on hands-free: it goes on until the next press.
+    pub locked: bool,
 }
 
 impl Default for Status {
@@ -119,6 +121,7 @@ impl Default for Status {
             file_problem: None,
             last_file: None,
             style: None,
+            locked: false,
         }
     }
 }
@@ -267,6 +270,9 @@ struct Session {
     silence: VecDeque<f32>,
     /// Hotkeys are being ignored (see `Cmd::Hold`).
     held: bool,
+    /// Hold to talk, let go and tap again: the take stays on (see
+    /// `hotkeys::Latch`).
+    latch: wrat_core::hotkeys::Latch,
     /// Files waiting their turn, the one being transcribed, and how many of
     /// this batch are done. Apart from the take: a file dropped while you
     /// talk waits for nothing and gets in the way of nothing.
@@ -338,6 +344,7 @@ impl Session {
             settle_display: None,
             silence: std::iter::repeat_n(0.0, 4096).collect(),
             held: false,
+            latch: wrat_core::hotkeys::Latch::default(),
             files: VecDeque::new(),
             file: None,
             files_done: 0,
@@ -392,15 +399,13 @@ impl Session {
             Cmd::Fired(_) if self.held => {}
             // Brings up the history (the window sees to it), never a take.
             Cmd::Fired(Fired::Press(Some(wrat_core::hotkeys::SEARCH))) => {}
-            Cmd::Fired(Fired::Press(source)) | Cmd::Toggle(source) => match self.status.phase {
-                Phase::Recording => self.stop(),
-                // Let it finish; a second take can wait two seconds.
-                Phase::Transcribing { .. } => {}
-                _ => self.start(source),
-            },
-            // Push-to-talk let go: only ever ends a take, never starts one.
+            Cmd::Fired(Fired::Press(source)) => self.pressed(source, true),
+            // A click or the menu: never the second tap of a hands-free lock.
+            Cmd::Toggle(source) => self.pressed(source, false),
+            // Push-to-talk let go: only ever ends a take, never starts one;
+            // with the lock on, a tap may yet follow and keep it going.
             Cmd::Fired(Fired::Release) => {
-                if self.status.phase == Phase::Recording {
+                if self.status.phase == Phase::Recording && self.latch.release(self.cfg.double_tap_lock, Instant::now()) {
                     self.stop();
                 }
             }
@@ -485,6 +490,23 @@ impl Session {
             }
         }
         true
+    }
+
+    /// A shortcut was pressed (`key`), or the capsule or menu clicked.
+    fn pressed(&mut self, source: Option<&'static str>, key: bool) {
+        match self.status.phase {
+            Phase::Recording => {
+                if key && self.latch.press(Instant::now()) {
+                    self.status.locked = true;
+                    self.publish();
+                } else {
+                    self.stop();
+                }
+            }
+            // Let it finish; a second take can wait two seconds.
+            Phase::Transcribing { .. } => {}
+            _ => self.start(source),
+        }
     }
 
     /// Queue the files wrat can read; say in one line why the others are not.
@@ -625,6 +647,7 @@ impl Session {
             (self.out.look_changed)(&self.cfg);
         }
         self.done_fx = None;
+        self.latch.reset();
         self.command = pinned == Some("command");
         let source = match pinned {
             Some("desktop") => "desktop",
@@ -665,6 +688,7 @@ impl Session {
                     file_problem: self.status.file_problem.take(),
                     last_file: self.status.last_file.take(),
                     style: wrat_core::polish::style_shown(&self.cfg, self.front.as_deref()).map(str::to_string),
+                    locked: false,
                 };
                 self.capture = Some(cap);
                 self.take_started = Instant::now();
@@ -699,6 +723,7 @@ impl Session {
     }
 
     fn stop(&mut self) {
+        self.latch.reset();
         let Some(capture) = self.capture.take() else {
             // Nothing is recording after all: don't stay saying it is.
             if self.status.phase == Phase::Recording {
@@ -745,6 +770,10 @@ impl Session {
     }
 
     fn tick(&mut self, dt: f32) {
+        // Let go of a held take, and no tap came to lock it: it ends now.
+        if self.status.phase == Phase::Recording && self.latch.due(Instant::now()) {
+            self.stop();
+        }
         // A take just ended: the preview's stand-in voice picks up again.
         let recording = self.capture.is_some();
         if self.was_recording && !recording {
@@ -1268,6 +1297,47 @@ mod tests {
         s.status.phase = Phase::Recording;
         s.handle(Cmd::Fired(Fired::Release));
         assert_ne!(s.status.phase, Phase::Recording);
+    }
+
+    /// Hold, let go, tap again at once: the take stays on until the next
+    /// press. Off, or with no tap, letting go ends it as it always did.
+    #[test]
+    fn a_tap_right_after_letting_go_keeps_the_take_going() {
+        let (mut s, _) = session();
+        s.status.phase = Phase::Recording;
+        s.cfg.double_tap_lock = false;
+        s.handle(Cmd::Fired(Fired::Release));
+        assert_eq!(s.status.phase, Phase::Idle, "off: letting go stops");
+        // On: let go, then tap.
+        s.cfg.double_tap_lock = true;
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Fired(Fired::Release));
+        s.tick(0.0);
+        assert_eq!(s.status.phase, Phase::Recording, "waiting for a tap");
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        assert_eq!(s.status.phase, Phase::Recording);
+        assert!(s.status.locked, "locked on");
+        // Locked: letting go again means nothing, however long it waits.
+        s.handle(Cmd::Fired(Fired::Release));
+        std::thread::sleep(wrat_core::hotkeys::LOCK_WINDOW + Duration::from_millis(30));
+        s.tick(0.0);
+        assert_eq!(s.status.phase, Phase::Recording);
+        // The next press ends it.
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        assert_eq!(s.status.phase, Phase::Idle);
+        // Let go with no tap: it ends once the moment has passed.
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Fired(Fired::Release));
+        std::thread::sleep(wrat_core::hotkeys::LOCK_WINDOW + Duration::from_millis(30));
+        s.tick(0.0);
+        assert_eq!(s.status.phase, Phase::Idle);
+        // A click on the capsule is never the second tap: it stops.
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Fired(Fired::Release));
+        s.handle(Cmd::Toggle(None));
+        assert_eq!(s.status.phase, Phase::Idle);
+        // Through the daemon the same: its lines are these presses and releases.
+        assert_eq!(wrat_core::daemon::parse_app_signals("release\npress\n"), vec![Fired::Release, Fired::Press(None)]);
     }
 
     #[test]

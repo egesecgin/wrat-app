@@ -296,8 +296,11 @@ fn the_newer_settings_flip() {
         click(&mut rt, "sounds");
         assert!(rt.state.cfg.desk.sounds);
     }
+    click(&mut rt, "lock");
+    assert!(rt.state.cfg.double_tap_lock);
     click(&mut rt, "hold");
     assert!(!rt.state.cfg.push_to_talk());
+    assert!(rt.find("lock").is_none(), "nothing to lock without hold to talk");
 }
 
 #[test]

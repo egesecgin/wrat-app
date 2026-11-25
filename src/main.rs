@@ -537,8 +537,10 @@ fn preview_capsule() -> Capsule {
     let view = parts.next().unwrap_or("wave").to_string();
     let theme = parts.next().unwrap_or("magma").to_string();
     let mut c = capsule::demo(phase, &size, &theme, &view);
-    // `capsule:<phase>:<size>:<view>:<theme>:<style>`: the style a take is written in.
+    // `capsule:<phase>:<size>:<view>:<theme>:<style>:locked`: the style a
+    // take is written in, and a take locked on hands-free.
     c.status.style = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
+    c.status.locked = parts.next() == Some("locked");
     c
 }
 
