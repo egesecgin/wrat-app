@@ -2,11 +2,11 @@
 //! shortcut, and a try. Four screens, each one skippable; the Setup guide
 //! button on the Speech page brings it back.
 
-use super::*;
 use super::controls::*;
 use super::models::*;
 use super::permissions::needs_rows;
 use super::shortcuts::recorder;
+use super::*;
 use wrat_core::engine::library;
 
 /// The steps, in order.
@@ -75,7 +75,13 @@ impl Studio {
 /// The machine, as the recommendation is made for it: "Apple Silicon, 24 GB".
 fn machine() -> String {
     let a = engine::assess_machine();
-    a.summary.split(':').next().unwrap_or("").trim_start_matches("this machine (").trim_end_matches(')').to_string()
+    a.summary
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("this machine (")
+        .trim_end_matches(')')
+        .to_string()
 }
 
 pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
@@ -133,30 +139,45 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
         _ => ("Say something", "Press Record and talk, or drop an audio file here.".into(), vec![try_card(s, p)], true),
     };
     let last = step + 1 == STEPS.len();
-    let dots = STEPS.iter().enumerate().fold(row().key("dots").gap(6.0).center_y(), |r, (i, name)| {
-        r.child(
-            el().key(format!("dot{i}"))
-                .label(*name)
-                .size(if i == step { 18.0 } else { 6.0 }, 6.0)
-                .radius(3.0)
-                .fill(if i <= step { p.accent } else { t.control_track })
-                .motion(motion::SNAPPY),
-        )
-    });
+    let dots =
+        STEPS
+            .iter()
+            .enumerate()
+            .fold(row().key("dots").gap(6.0).center_y(), |r, (i, name)| {
+                r.child(
+                    el().key(format!("dot{i}"))
+                        .label(*name)
+                        .size(if i == step { 18.0 } else { 6.0 }, 6.0)
+                        .radius(3.0)
+                        .fill(if i <= step { p.accent } else { t.control_track })
+                        .motion(motion::SNAPPY),
+                )
+            });
     let next = if !can_go {
         quiet_button(p, "next", "Continue")
     } else if last {
         primary_button(p, "finish", "Finish", |s: &mut Studio| s.close_setup())
     } else {
-        primary_button_tx(p, "next", "Continue", move |s: &mut Studio, _: &mut Tx| s.setup_step(step + 1))
+        primary_button_tx(p, "next", "Continue", move |s: &mut Studio, _: &mut Tx| {
+            s.setup_step(step + 1)
+        })
     };
     let footer = row()
         .key("setup-footer")
         .gap(space::S2)
         .center_y()
-        .child(button(p, "skip-setup", if last { "Close" } else { "Skip setup" }, |s: &mut Studio| s.close_setup()))
+        .child(button(
+            p,
+            "skip-setup",
+            if last { "Close" } else { "Skip setup" },
+            |s: &mut Studio| s.close_setup(),
+        ))
         .child(el().key("gap").grow(1.0))
-        .children((step > 0).then(|| button_tx(p, "back", "Back", move |s: &mut Studio, _: &mut Tx| s.setup_step(step - 1))))
+        .children((step > 0).then(|| {
+            button_tx(p, "back", "Back", move |s: &mut Studio, _: &mut Tx| {
+                s.setup_step(step - 1)
+            })
+        }))
         .child(next);
     let page = col()
         .key(format!("setup-step{step}"))
@@ -169,7 +190,18 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
                 .center_y()
                 .gap(space::S2)
                 .child(crate::capsule::mark(p.marks, 16.0))
-                .child(text(format!("Step {} of {} · {}", step + 1, STEPS.len(), STEPS[step])).key("step").font(type_::LABEL).color(t.text_secondary).grow(1.0))
+                .child(
+                    text(format!(
+                        "Step {} of {} · {}",
+                        step + 1,
+                        STEPS.len(),
+                        STEPS[step]
+                    ))
+                    .key("step")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+                )
                 .child(dots),
         )
         .child(heading(p, title, &aside))
@@ -190,8 +222,19 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
                 .key("scroll")
                 .grow(1.0)
                 .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(col().key("setup").w_full().px(space::S6).pt(40.0).pb(space::S6).items_center().child(page)),
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(
+                    col()
+                        .key("setup")
+                        .w_full()
+                        .px(space::S6)
+                        .pt(40.0)
+                        .pb(space::S6)
+                        .items_center()
+                        .child(page),
+                ),
         )
 }
 
@@ -219,10 +262,19 @@ fn try_card(s: &Studio, p: Ink) -> El {
         .gap(8.0)
         .center()
         .radius(17.0)
-        .fill(if recording { rune::oklch(0.6, 0.21, 25.0) } else { p.accent })
+        .fill(if recording {
+            rune::oklch(0.6, 0.21, 25.0)
+        } else {
+            p.accent
+        })
         .press(Color::BLACK.alpha(0.12))
         .on_press(|s: &mut Studio| s.send(Cmd::Toggle(None)))
-        .child(el().key("dot").size(8.0, 8.0).radius(if recording { 2.0 } else { 4.0 }).fill(ink))
+        .child(
+            el().key("dot")
+                .size(8.0, 8.0)
+                .radius(if recording { 2.0 } else { 4.0 })
+                .fill(ink),
+        )
         .child(text(label).font(TextStyle::new(13.0, 600.0)).color(ink));
     let transcript = col()
         .key("try-text")
@@ -234,22 +286,53 @@ fn try_card(s: &Studio, p: Ink) -> El {
         .fill(t.bg)
         .border(p.hair, t.card_border)
         .child(if said.is_empty() {
-            text("The transcript shows here.").key("transcript").font(type_::BODY).color(t.text_secondary.alpha(0.7))
+            text("The transcript shows here.")
+                .key("transcript")
+                .font(type_::BODY)
+                .color(t.text_secondary.alpha(0.7))
         } else {
-            text(said).key("transcript").font(TextStyle::new(14.0, 450.0).lh(21.0)).color(t.text).wrap().selectable(true)
+            text(said)
+                .key("transcript")
+                .font(TextStyle::new(14.0, 450.0).lh(21.0))
+                .color(t.text)
+                .wrap()
+                .selectable(true)
         });
     // The engine and model the model step offered, which leaving it made
     // the ones in use.
     let e = s.setup_engine();
     let id = s.cfg.model_for(&e);
-    let model = format!("{} · {}", engine::label(&e), id.rsplit('/').next().unwrap_or(&id));
+    let model = format!(
+        "{} · {}",
+        engine::label(&e),
+        id.rsplit('/').next().unwrap_or(&id)
+    );
     section(
         p,
         "try",
         "Try it",
         vec![
-            row().key("try-row").min_h(52.0).px(space::S3).gap(space::S3).center_y().child(record).child(text(model).key("try-model").font(type_::LABEL).color(t.text_secondary).grow(1.0).min_w(0.0).truncate()),
-            col().key("try-out").px(space::S3).pb(space::S3).child(transcript),
+            row()
+                .key("try-row")
+                .min_h(52.0)
+                .px(space::S3)
+                .gap(space::S3)
+                .center_y()
+                .child(record)
+                .child(
+                    text(model)
+                        .key("try-model")
+                        .font(type_::LABEL)
+                        .color(t.text_secondary)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+            col()
+                .key("try-out")
+                .px(space::S3)
+                .pb(space::S3)
+                .child(transcript),
         ],
     )
 }

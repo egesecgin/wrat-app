@@ -9,13 +9,26 @@ pub const BARS: [f32; 4] = [320.0 / 576.0, 1.0, 448.0 / 576.0, 256.0 / 576.0];
 
 /// The icon's own colours: pink, amber, green, blue (the "spectrum" palette's
 /// marks).
-pub const COLORS: [[u8; 3]; 4] = [[0xff, 0x4f, 0x8b], [0xff, 0xb0, 0x2e], [0x3d, 0xdc, 0x84], [0x4d, 0x9d, 0xff]];
+pub const COLORS: [[u8; 3]; 4] = [
+    [0xff, 0x4f, 0x8b],
+    [0xff, 0xb0, 0x2e],
+    [0x3d, 0xdc, 0x84],
+    [0x4d, 0x9d, 0xff],
+];
 
 /// The tile behind the bars.
-const FIELD: [f32; 3] = [0x14 as f32 / 255.0, 0x12 as f32 / 255.0, 0x1a as f32 / 255.0];
+const FIELD: [f32; 3] = [
+    0x14 as f32 / 255.0,
+    0x12 as f32 / 255.0,
+    0x1a as f32 / 255.0,
+];
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
 }
 
 /// Distance to a superellipse (the "squircle" every Mac icon sits on),
@@ -60,7 +73,8 @@ pub fn render_with(size: usize, colors: [[u8; 3]; 4]) -> Vec<[u8; 4]> {
                 let mut tile = FIELD;
                 for (i, share) in BARS.iter().enumerate() {
                     let bx = left + i as f32 * pitch;
-                    let cover = (0.5 - pill(x + c - bx, y, bar_w / 2.0, tallest * share / 2.0)).clamp(0.0, 1.0);
+                    let cover = (0.5 - pill(x + c - bx, y, bar_w / 2.0, tallest * share / 2.0))
+                        .clamp(0.0, 1.0);
                     tile = mix(tile, tones[i], cover);
                 }
                 rgb = tile;
@@ -79,7 +93,7 @@ pub fn render_with(size: usize, colors: [[u8; 3]; 4]) -> Vec<[u8; 4]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{render, render_with, COLORS};
+    use super::{COLORS, render, render_with};
 
     #[test]
     fn the_icon_is_a_tile_with_bars_at_every_size() {
@@ -89,13 +103,20 @@ mod tests {
             // Corners are clear; the tall second bar is amber, the gap
             // beside it is the dark tile.
             assert_eq!(px[0][3], 0, "{size}: the corner should be transparent");
-            let at = |x: f32, y: f32| px[(y * size as f32) as usize * size + (x * size as f32) as usize];
+            let at =
+                |x: f32, y: f32| px[(y * size as f32) as usize * size + (x * size as f32) as usize];
             let amber = at(416.0 / 1024.0, 0.5);
             assert_eq!(amber[3], 255);
-            assert!(amber[0] > 230 && amber[1] > 140 && amber[2] < 90, "{size}: the tall bar should be amber, got {amber:?}");
+            assert!(
+                amber[0] > 230 && amber[1] > 140 && amber[2] < 90,
+                "{size}: the tall bar should be amber, got {amber:?}"
+            );
             if size >= 128 {
                 let gap = at(512.0 / 1024.0, 0.5);
-                assert!(gap[0] < 40 && gap[1] < 40, "{size}: the gap should be the tile, got {gap:?}");
+                assert!(
+                    gap[0] < 40 && gap[1] < 40,
+                    "{size}: the gap should be the tile, got {gap:?}"
+                );
             }
         }
     }

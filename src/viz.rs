@@ -30,7 +30,12 @@ pub const VIEWS: [(&str, &str); 12] = [
 ];
 
 /// The celebrations `render_done` can draw when a take lands.
-pub const DONE_FX: [(&str, &str); 4] = [("rings", "Rings"), ("bloom", "Bloom"), ("ripple", "Ripple"), ("spiral", "Spiral")];
+pub const DONE_FX: [(&str, &str); 4] = [
+    ("rings", "Rings"),
+    ("bloom", "Bloom"),
+    ("ripple", "Ripple"),
+    ("spiral", "Spiral"),
+];
 
 const BANDS: usize = 48;
 /// One envelope bar per this many seconds of sound.
@@ -70,14 +75,24 @@ impl Mote {
     fn born(id: u16) -> Mote {
         let (sin, cos) = (cell_noise(id, 91, 1) * TAU).sin_cos();
         let r = Mote::home(id);
-        Mote { x: cos * r, y: sin * r, vx: 0.0, vy: 0.0, heat: 0.0 }
+        Mote {
+            x: cos * r,
+            y: sin * r,
+            vx: 0.0,
+            vy: 0.0,
+            heat: 0.0,
+        }
     }
 }
 
 /// A star for warp: where it sits across the view (-1..1 each way) and how far
 /// off it still is (1 = far away, 0 = at your nose).
 fn star(id: u16, birth: u32, z: f32) -> [f32; 3] {
-    [cell_noise(id, 131, birth) * 2.0 - 1.0, cell_noise(id, 137, birth) * 2.0 - 1.0, z]
+    [
+        cell_noise(id, 131, birth) * 2.0 - 1.0,
+        cell_noise(id, 137, birth) * 2.0 - 1.0,
+        z,
+    ]
 }
 
 /// Some stars are nearer the flight path than others and pass faster.
@@ -157,7 +172,9 @@ impl Signal {
             ghost_phase: 0.0,
             lissa: vec![[0.0; 2]; LISSA],
             swarm: (0..MOTES).map(|i| Mote::born(i as u16)).collect(),
-            stars: (0..STARS).map(|i| star(i as u16, 0, 0.03 + 0.97 * cell_noise(i as u16, 133, 0))).collect(),
+            stars: (0..STARS)
+                .map(|i| star(i as u16, 0, 0.03 + 0.97 * cell_noise(i as u16, 133, 0)))
+                .collect(),
             births: 0,
             spin: 0.0,
             twirl: 0.0,
@@ -205,7 +222,11 @@ impl Signal {
                 let fresh = dsp::bands(col, BANDS, self.spectro.sample_rate);
                 for (i, v) in fresh.iter().enumerate() {
                     let cur = self.bands[i];
-                    self.bands[i] = if *v > cur { cur + (v - cur) * 0.6 } else { cur * 0.84 };
+                    self.bands[i] = if *v > cur {
+                        cur + (v - cur) * 0.6
+                    } else {
+                        cur * 0.84
+                    };
                     self.peaks[i] = (self.peaks[i] - 0.02).max(self.bands[i]);
                 }
                 self.water.push_back(fresh);
@@ -231,14 +252,22 @@ impl Signal {
         self.ridge_phase += dt / RIDGE_STEP;
         while self.ridge_phase >= 1.0 {
             self.ridge_phase -= 1.0;
-            let mut line = if self.ridge.len() >= RIDGE_KEEP { self.ridge.pop_front().unwrap_or_default() } else { Vec::new() };
+            let mut line = if self.ridge.len() >= RIDGE_KEEP {
+                self.ridge.pop_front().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             line.clone_from(&self.bands);
             self.ridge.push_back(line);
         }
         self.ghost_phase += dt / GHOST_STEP;
         while self.ghost_phase >= 1.0 {
             self.ghost_phase -= 1.0;
-            let mut ghost = if self.ring_ghosts.len() >= GHOSTS { self.ring_ghosts.pop_front().unwrap_or_default() } else { Vec::new() };
+            let mut ghost = if self.ring_ghosts.len() >= GHOSTS {
+                self.ring_ghosts.pop_front().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             ghost.clone_from(&self.ring);
             self.ring_ghosts.push_back(ghost);
         }
@@ -292,7 +321,8 @@ impl Signal {
         let rate = self.spectro.sample_rate as usize;
         let delay = (rate / 600).clamp(1, 96);
         let blur = (rate / 1600).max(1);
-        let stride = ((n - start).saturating_sub(delay + blur) / LISSA).clamp(1, (rate / 16_000).max(1));
+        let stride =
+            ((n - start).saturating_sub(delay + blur) / LISSA).clamp(1, (rate / 16_000).max(1));
         let calm = |k: usize| (k..k + blur).map(|i| wave[i.min(n - 1)]).sum::<f32>() / blur as f32;
         let mut fresh = [[0.0f32; 2]; LISSA];
         let mut mean = [0.0f32; 2];
@@ -303,7 +333,11 @@ impl Signal {
         }
         // Centred and sized to fill the view, down to a floor: room noise
         // should stay a speck rather than be blown up into a figure.
-        let peak = fresh.iter().map(|p| (p[0] - mean[0]).powi(2) + (p[1] - mean[1]).powi(2)).fold(0.0f32, f32::max).sqrt();
+        let peak = fresh
+            .iter()
+            .map(|p| (p[0] - mean[0]).powi(2) + (p[1] - mean[1]).powi(2))
+            .fold(0.0f32, f32::max)
+            .sqrt();
         let fit = 1.0 / peak.max(0.012);
         for (p, f) in self.lissa.iter_mut().zip(&fresh) {
             p[0] += ((f[0] - mean[0]) * fit - p[0]) * 0.5;
@@ -325,12 +359,19 @@ impl Signal {
         for (i, m) in self.swarm.iter_mut().enumerate() {
             let id = i as u16;
             let pace = 0.5 + 1.1 * cell_noise(id, 117, 1);
-            let way = if cell_noise(id, 113, 1) < 0.72 { 1.0 } else { -1.0 };
+            let way = if cell_noise(id, 113, 1) < 0.72 {
+                1.0
+            } else {
+                -1.0
+            };
             // A few are thrown far by a shout, most only a little, so the
             // middle of the cloud never empties.
             let keen = 0.25 + 1.5 * cell_noise(id, 119, 1).powi(2);
             let drift = |salt: u16| {
-                let (a, b) = (cell_noise(id, salt, key), cell_noise(id, salt, key.wrapping_add(1)));
+                let (a, b) = (
+                    cell_noise(id, salt, key),
+                    cell_noise(id, salt, key.wrapping_add(1)),
+                );
                 a + (b - a) * blend - 0.5
             };
 
@@ -369,7 +410,12 @@ impl Signal {
         if back == 0 {
             return self.env_peak;
         }
-        self.envelope.len().checked_sub(back).and_then(|i| self.envelope.get(i)).copied().unwrap_or(0.0)
+        self.envelope
+            .len()
+            .checked_sub(back)
+            .and_then(|i| self.envelope.get(i))
+            .copied()
+            .unwrap_or(0.0)
     }
 }
 
@@ -383,7 +429,11 @@ pub struct Canvas {
 }
 
 fn rgb(c: [u8; 3]) -> [f32; 3] {
-    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]
+    [
+        c[0] as f32 / 255.0,
+        c[1] as f32 / 255.0,
+        c[2] as f32 / 255.0,
+    ]
 }
 
 fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -393,7 +443,11 @@ fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
 
 impl Canvas {
     pub fn new(w: usize, h: usize) -> Canvas {
-        Canvas { w, h, px: vec![[0.0; 4]; w * h] }
+        Canvas {
+            w,
+            h,
+            px: vec![[0.0; 4]; w * h],
+        }
     }
 
     /// Empty again, `w`×`h`, keeping the memory: a canvas drawn on every
@@ -413,7 +467,12 @@ impl Canvas {
         let a = a.min(1.0);
         let p = &mut self.px[y * self.w + x];
         let k = 1.0 - a;
-        *p = [c[0] * a + p[0] * k, c[1] * a + p[1] * k, c[2] * a + p[2] * k, a + p[3] * k];
+        *p = [
+            c[0] * a + p[0] * k,
+            c[1] * a + p[1] * k,
+            c[2] * a + p[2] * k,
+            a + p[3] * k,
+        ];
     }
 
     /// Light on top of what is there: colour adds, coverage grows.
@@ -423,14 +482,28 @@ impl Canvas {
             return;
         }
         let p = &mut self.px[y * self.w + x];
-        *p = [p[0] + c[0] * a, p[1] + c[1] * a, p[2] + c[2] * a, (p[3] + a).min(1.0)];
+        *p = [
+            p[0] + c[0] * a,
+            p[1] + c[1] * a,
+            p[2] + c[2] * a,
+            (p[3] + a).min(1.0),
+        ];
     }
 
     /// One piece of a glowing line from `a` to `b`: a solid core `half` wide
     /// each side and a halo fading out to `reach`, with their two strengths in
     /// `alpha`. The colour runs from `ca` at `a` to `cb` at `b`.
     #[allow(clippy::too_many_arguments)]
-    fn stroke(&mut self, a: [f32; 2], b: [f32; 2], half: f32, reach: f32, alpha: [f32; 2], ca: [f32; 3], cb: [f32; 3]) {
+    fn stroke(
+        &mut self,
+        a: [f32; 2],
+        b: [f32; 2],
+        half: f32,
+        reach: f32,
+        alpha: [f32; 2],
+        ca: [f32; 3],
+        cb: [f32; 3],
+    ) {
         let d = [b[0] - a[0], b[1] - a[1]];
         let len2 = d[0] * d[0] + d[1] * d[1];
         let inv = if len2 > 1e-6 { 1.0 / len2 } else { 0.0 };
@@ -459,7 +532,12 @@ impl Canvas {
                 // Keep whichever is stronger, what is there or this: a line is
                 // drawn as overlapping pieces, and they must not double up.
                 if strength > p[3] {
-                    *p = [(ca[0] + dc[0] * t) * strength, (ca[1] + dc[1] * t) * strength, (ca[2] + dc[2] * t) * strength, strength];
+                    *p = [
+                        (ca[0] + dc[0] * t) * strength,
+                        (ca[1] + dc[1] * t) * strength,
+                        (ca[2] + dc[2] * t) * strength,
+                        strength,
+                    ];
                 }
             }
         }
@@ -481,7 +559,8 @@ impl Canvas {
                 let px = x as f32 + 0.5;
                 let t = (((px - tail[0]) * d[0] + (py - tail[1]) * d[1]) * inv).clamp(0.0, 1.0);
                 let (ex, ey) = (px - tail[0] - d[0] * t, py - tail[1] - d[1] * t);
-                let cover = (r * (0.3 + 0.7 * t) + 0.5 - (ex * ex + ey * ey).sqrt()).clamp(0.0, 1.0);
+                let cover =
+                    (r * (0.3 + 0.7 * t) + 0.5 - (ex * ex + ey * ey).sqrt()).clamp(0.0, 1.0);
                 self.glow(x, y, c, cover * alpha * (0.08 + 0.92 * t * t));
             }
         }
@@ -516,7 +595,16 @@ impl Canvas {
     /// A rounded bar, antialiased from its distance field. The colour may vary
     /// down the bar: `color` gets 0.0 at the top and 1.0 at the bottom.
     #[allow(clippy::too_many_arguments)]
-    pub fn bar(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, alpha: f32, color: impl Fn(f32) -> [f32; 3]) {
+    pub fn bar(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius: f32,
+        alpha: f32,
+        color: impl Fn(f32) -> [f32; 3],
+    ) {
         if x1 <= x0 || y1 <= y0 || alpha <= 0.0 {
             return;
         }
@@ -554,7 +642,12 @@ impl Canvas {
             if a > 0.001 {
                 // Float to byte casts clamp, so glow past white needs no care.
                 let k = 255.0 / a;
-                out.extend_from_slice(&[(p[0] * k + 0.5) as u8, (p[1] * k + 0.5) as u8, (p[2] * k + 0.5) as u8, (a * 255.0 + 0.5) as u8]);
+                out.extend_from_slice(&[
+                    (p[0] * k + 0.5) as u8,
+                    (p[1] * k + 0.5) as u8,
+                    (p[2] * k + 0.5) as u8,
+                    (a * 255.0 + 0.5) as u8,
+                ]);
             } else {
                 out.extend_from_slice(&[0; 4]);
             }
@@ -617,7 +710,12 @@ fn curve(v: &[f32], at: f32) -> f32 {
 /// pixels wide and that are blended in between, with `shade` turning them
 /// into a premultiplied colour. For soft effects that cover the whole area,
 /// where the trigonometry is too slow to do for every pixel.
-fn wash(c: &mut Canvas, cell: usize, node: impl Fn(f32, f32) -> [f32; 2], shade: impl Fn([f32; 2]) -> [f32; 4]) {
+fn wash(
+    c: &mut Canvas,
+    cell: usize,
+    node: impl Fn(f32, f32) -> [f32; 2],
+    shade: impl Fn([f32; 2]) -> [f32; 4],
+) {
     let (w, h) = (c.w, c.h);
     let (gw, gh) = (w.div_ceil(cell) + 1, h.div_ceil(cell) + 1);
     let mut grid = Vec::with_capacity(gw * gh);
@@ -630,7 +728,10 @@ fn wash(c: &mut Canvas, cell: usize, node: impl Fn(f32, f32) -> [f32; 2], shade:
     let mut row = vec![[0.0f32; 2]; gw];
     for y in 0..h {
         let (gy, fy) = (y / cell, ((y % cell) as f32 + 0.5) * step);
-        let (above, below) = (&grid[gy * gw..(gy + 1) * gw], &grid[(gy + 1) * gw..(gy + 2) * gw]);
+        let (above, below) = (
+            &grid[gy * gw..(gy + 1) * gw],
+            &grid[(gy + 1) * gw..(gy + 2) * gw],
+        );
         for ((r, a), b) in row.iter_mut().zip(above).zip(below) {
             *r = [a[0] + (b[0] - a[0]) * fy, a[1] + (b[1] - a[1]) * fy];
         }
@@ -656,11 +757,27 @@ fn crowd(c: &Canvas, scale: f32, per: f32, most: usize) -> usize {
 /// Draw `view` into a `w` x `h` image. `scale` is device pixels per point, so
 /// a bar is the same size on a Retina display as on a plain one.
 pub fn render(view: &str, s: &Signal, pal: &Palette, w: usize, h: usize, scale: f32) -> Vec<u8> {
-    render_on(&mut Canvas::new(w.max(1), h.max(1)), view, s, pal, w, h, scale)
+    render_on(
+        &mut Canvas::new(w.max(1), h.max(1)),
+        view,
+        s,
+        pal,
+        w,
+        h,
+        scale,
+    )
 }
 
 /// `render` on a canvas kept from the frame before.
-pub fn render_on(c: &mut Canvas, view: &str, s: &Signal, pal: &Palette, w: usize, h: usize, scale: f32) -> Vec<u8> {
+pub fn render_on(
+    c: &mut Canvas,
+    view: &str,
+    s: &Signal,
+    pal: &Palette,
+    w: usize,
+    h: usize,
+    scale: f32,
+) -> Vec<u8> {
     c.reset(w.max(1), h.max(1));
     match view {
         "bars" => bars(c, s, pal, scale),
@@ -683,7 +800,15 @@ pub fn render_on(c: &mut Canvas, view: &str, s: &Signal, pal: &Palette, w: usize
 /// `progress` runs 0..1 over about 0.9 seconds: it opens from the middle,
 /// fills out, and is gone again by 1.0. `seed` varies the details, so two
 /// takes in a row don't get the same one. Meant to be laid over a view.
-pub fn render_done(fx: &str, progress: f32, seed: u32, pal: &Palette, w: usize, h: usize, scale: f32) -> Vec<u8> {
+pub fn render_done(
+    fx: &str,
+    progress: f32,
+    seed: u32,
+    pal: &Palette,
+    w: usize,
+    h: usize,
+    scale: f32,
+) -> Vec<u8> {
     let mut c = Canvas::new(w.max(1), h.max(1));
     let p = progress.clamp(0.0, 1.0);
     let fade = 1.0 - smooth(0.5, 1.0, p);
@@ -816,7 +941,10 @@ fn done_bloom(c: &mut Canvas, d: &Done) {
         |x, y| {
             let (dx, dy) = (x - d.mid[0], y - d.mid[1]);
             let (r, angle) = ((dx * dx + dy * dy).sqrt(), dy.atan2(dx));
-            [petal(r, angle, d.lead, turn), petal(r, angle, d.lead * 0.55, std::f32::consts::PI - turn * 1.7)]
+            [
+                petal(r, angle, d.lead, turn),
+                petal(r, angle, d.lead * 0.55, std::f32::consts::PI - turn * 1.7),
+            ]
         },
         |v| {
             if v[0] > outer {
@@ -830,7 +958,10 @@ fn done_bloom(c: &mut Canvas, d: &Done) {
             let (inside, inner) = ((0.5 - v[0]).clamp(0.0, 1.0), (0.5 - v[1]).clamp(0.0, 1.0));
             let edge = rim(v[0]).max(rim(v[1]) * 0.85);
             let body = 0.1 * inside + 0.1 * inner;
-            d.paint(0.74 + 0.06 * inner + 0.22 * edge - tint, body + (0.95 - body) * edge)
+            d.paint(
+                0.74 + 0.06 * inner + 0.22 * edge - tint,
+                body + (0.95 - body) * edge,
+            )
         },
     );
 }
@@ -845,8 +976,16 @@ fn done_ripple(c: &mut Canvas, d: &Done) {
     let mut at = [[0.0f32; 3]; 4];
     for (i, a) in at.iter_mut().enumerate() {
         let (sin, cos) = (cell_noise(i as u16, 223, d.seed) * TAU).sin_cos();
-        let off = if i == 0 { 0.0 } else { 0.12 + 0.3 * cell_noise(i as u16, 227, d.seed) };
-        *a = [d.mid[0] * (1.0 + cos * off), d.mid[1] * (1.0 + sin * off), cell_noise(i as u16, 229, d.seed) * TAU];
+        let off = if i == 0 {
+            0.0
+        } else {
+            0.12 + 0.3 * cell_noise(i as u16, 227, d.seed)
+        };
+        *a = [
+            d.mid[0] * (1.0 + cos * off),
+            d.mid[1] * (1.0 + sin * off),
+            cell_noise(i as u16, 229, d.seed) * TAU,
+        ];
     }
     let half = d.scale * (0.6 + 1.0 * (1.0 - d.p));
     let reach = half + 5.0 * d.scale;
@@ -861,7 +1000,10 @@ fn done_ripple(c: &mut Canvas, d: &Done) {
                 let r = ((x - a[0]).powi(2) + (y - a[1]).powi(2)).sqrt();
                 crest = crest.max((r * wave - d.p * 11.0 + a[2]).cos());
             }
-            [crest, ((x - d.mid[0]).powi(2) + (y - d.mid[1]).powi(2)).sqrt()]
+            [
+                crest,
+                ((x - d.mid[0]).powi(2) + (y - d.mid[1]).powi(2)).sqrt(),
+            ]
         },
         |v| {
             let open = d.reached(v[1], d.far * 0.12);
@@ -874,7 +1016,10 @@ fn done_ripple(c: &mut Canvas, d: &Done) {
             let soft = (1.0 - off / reach).max(0.0);
             // Brightest just behind the front, fainter further back.
             let fresh = 0.3 + 0.7 * smooth(d.lead - d.far * 0.8, d.lead, v[1]);
-            d.paint(0.82 + 0.16 * core - tint, (core * 0.9 + (1.0 - core) * soft * soft * 0.35) * open * fresh)
+            d.paint(
+                0.82 + 0.16 * core - tint,
+                (core * 0.9 + (1.0 - core) * soft * soft * 0.35) * open * fresh,
+            )
         },
     );
 }
@@ -904,7 +1049,10 @@ fn done_spiral(c: &mut Canvas, d: &Done) {
             // bright spine down the middle of each.
             let arm = smooth(0.1 + 0.5 * out, 0.95, v[0]);
             let spine = smooth(0.9, 1.0, v[0]);
-            d.paint(0.88 - 0.2 * out + 0.12 * spine - tint, (0.6 * arm + 0.35 * spine) * open)
+            d.paint(
+                0.88 - 0.2 * out + 0.12 * spine - tint,
+                (0.6 * arm + 0.35 * spine) * open,
+            )
         },
     );
 }
@@ -932,7 +1080,15 @@ fn wave(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         let fade = smooth(0.0, w * 0.22, x0);
         let tone = 0.5 + 0.48 * v;
         let color = rgb(pal.rgb(tone));
-        c.bar(x0, y0, right.min(w + bar), y0 + tall, bar / 2.0, fade * (0.55 + 0.45 * v), |_| color);
+        c.bar(
+            x0,
+            y0,
+            right.min(w + bar),
+            y0 + tall,
+            bar / 2.0,
+            fade * (0.55 + 0.45 * v),
+            |_| color,
+        );
     }
 }
 
@@ -965,7 +1121,11 @@ fn bars(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         c.bar(x0, y0, x0 + bar, y0 + tall, bar / 2.0, 0.6 + 0.4 * v, |t| {
             // Brightest at both ends, calmer through the middle.
             let k = (t * 2.0 - 1.0).abs();
-            [mid[0] + (top[0] - mid[0]) * k, mid[1] + (top[1] - mid[1]) * k, mid[2] + (top[2] - mid[2]) * k]
+            [
+                mid[0] + (top[0] - mid[0]) * k,
+                mid[1] + (top[1] - mid[1]) * k,
+                mid[2] + (top[2] - mid[2]) * k,
+            ]
         });
         // Peak caps: a dot that hangs where the bar just was.
         if peak > v + 0.06 {
@@ -973,7 +1133,15 @@ fn bars(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
             let dot = rgb(pal.rgb(0.95));
             for sign in [-1.0f32, 1.0] {
                 let cy = h / 2.0 + sign * (reach - bar / 2.0);
-                c.bar(x0, cy - bar / 2.0, x0 + bar, cy + bar / 2.0, bar / 2.0, 0.5, |_| dot);
+                c.bar(
+                    x0,
+                    cy - bar / 2.0,
+                    x0 + bar,
+                    cy + bar / 2.0,
+                    bar / 2.0,
+                    0.5,
+                    |_| dot,
+                );
             }
         }
     }
@@ -1033,7 +1201,9 @@ fn scope(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         let a = s.wave[i.min(s.wave.len() - 1)];
         let b = s.wave[(i + 1).min(s.wave.len() - 1)];
         let v = ((a + (b - a) * f) * gain).clamp(-1.0, 1.0);
-        let taper = (std::f32::consts::PI * (x as f32 + 0.5) / w as f32).sin().powf(0.6);
+        let taper = (std::f32::consts::PI * (x as f32 + 0.5) / w as f32)
+            .sin()
+            .powf(0.6);
         h / 2.0 - v * taper * (h / 2.0 - 2.0 * scale)
     };
     let core = rgb(pal.rgb(0.93));
@@ -1049,7 +1219,13 @@ fn scope(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         for y in ya..yb {
             let py = y as f32 + 0.5;
             // Distance to the vertical extent of this column's line segment.
-            let d = if py < lo { lo - py } else if py > hi { py - hi } else { 0.0 };
+            let d = if py < lo {
+                lo - py
+            } else if py > hi {
+                py - hi
+            } else {
+                0.0
+            };
             c.glow(x, y, halo, (-(d / reach) * (d / reach) * 3.0).exp() * 0.22);
             c.over(x, y, core, (thick + 0.5 - d).clamp(0.0, 1.0));
         }
@@ -1065,7 +1241,12 @@ fn waterfall(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let used = (BANDS as f32 * 0.9) as usize;
     for x in 0..w {
         let back = ((w - 1 - x) as f32 / step) as usize;
-        let Some(col) = s.water.len().checked_sub(back + 1).and_then(|i| s.water.get(i)) else {
+        let Some(col) = s
+            .water
+            .len()
+            .checked_sub(back + 1)
+            .and_then(|i| s.water.get(i))
+        else {
             continue;
         };
         let fade = smooth(0.0, w as f32 * 0.15, x as f32);
@@ -1074,7 +1255,12 @@ fn waterfall(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
             let (lo, f) = (at as usize, at.fract());
             let v = col[lo] * (1.0 - f) + col[(lo + 1).min(BANDS - 1)] * f;
             if v > 0.06 {
-                c.over(x, y, rgb(pal.rgb(0.2 + 0.8 * v)), smooth(0.06, 0.55, v) * fade);
+                c.over(
+                    x,
+                    y,
+                    rgb(pal.rgb(0.2 + 0.8 * v)),
+                    smooth(0.06, 0.55, v) * fade,
+                );
             }
         }
     }
@@ -1135,7 +1321,11 @@ fn ridge(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let mut line = [0.0f32; BANDS];
     for i in 0..=rows {
         // The front row is live; behind it the snapshots slide back smoothly.
-        let z = if i == 0 { 0.0 } else { (i - 1) as f32 + s.ridge_phase.clamp(0.0, 1.0) };
+        let z = if i == 0 {
+            0.0
+        } else {
+            (i - 1) as f32 + s.ridge_phase.clamp(0.0, 1.0)
+        };
         let depth = (z / rows as f32).min(1.0);
         let size = 1.0 / (1.0 + (1.0 / small - 1.0) * depth);
         let near = (size - small) / (1.0 - small);
@@ -1145,7 +1335,11 @@ fn ridge(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         if fade <= 0.0 {
             break;
         }
-        let data = if i == 0 { Some(&s.bands) } else { s.ridge.len().checked_sub(i).and_then(|k| s.ridge.get(k)) };
+        let data = if i == 0 {
+            Some(&s.bands)
+        } else {
+            s.ridge.len().checked_sub(i).and_then(|k| s.ridge.get(k))
+        };
         for (k, v) in line.iter_mut().enumerate() {
             *v = data.and_then(|d| d.get(k)).map_or(0.0, |b| shape(*b));
         }
@@ -1185,9 +1379,17 @@ fn ridge(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
                 let under = fy + 0.5 - hi;
                 let stroke = (half + 0.5 - under).clamp(0.0, 1.0);
                 let glow = (1.0 - under / depth_glow).max(0.0);
-                let (ka, kb) = (stroke * ink_a * cover, (1.0 - stroke) * fill_a * glow * glow * cover);
+                let (ka, kb) = (
+                    stroke * ink_a * cover,
+                    (1.0 - stroke) * fill_a * glow * glow * cover,
+                );
                 let p = &mut c.px[y * w + x];
-                *p = [p[0] + ink[0] * ka + fill[0] * kb, p[1] + ink[1] * ka + fill[1] * kb, p[2] + ink[2] * ka + fill[2] * kb, p[3] + ka + kb];
+                *p = [
+                    p[0] + ink[0] * ka + fill[0] * kb,
+                    p[1] + ink[1] * ka + fill[1] * kb,
+                    p[2] + ink[2] * ka + fill[2] * kb,
+                    p[3] + ka + kb,
+                ];
             }
         }
     }
@@ -1206,9 +1408,23 @@ fn rings(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let room = (w / 2.0 - fit).max(0.0);
     let apart = smooth(fit, fit * 2.0, room) * (room / (GHOSTS as f32 + 0.4)).min(fit * 1.5);
 
-    c.spot(mid, 0.0, fit * (0.14 + 0.3 * s.level), lut.at(0.55 + 0.4 * s.level), 0.0, 0.1 + 0.5 * s.level);
+    c.spot(
+        mid,
+        0.0,
+        fit * (0.14 + 0.3 * s.level),
+        lut.at(0.55 + 0.4 * s.level),
+        0.0,
+        0.1 + 0.5 * s.level,
+    );
 
-    let mut ring = |wave: &[f32], at: [f32; 2], size: f32, turn: f32, half: f32, reach: f32, alpha: [f32; 2], tone: f32| {
+    let mut ring = |wave: &[f32],
+                    at: [f32; 2],
+                    size: f32,
+                    turn: f32,
+                    half: f32,
+                    reach: f32,
+                    alpha: [f32; 2],
+                    tone: f32| {
         let n = wave.len();
         if n < 3 {
             return;
@@ -1217,7 +1433,10 @@ fn rings(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
             let v = wave[i % n];
             let (sin, cos) = (i as f32 / n as f32 * TAU + turn).sin_cos();
             let r = (radius + swing * v) * size;
-            ([at[0] + cos * r, at[1] + sin * r], lut.at(tone + 0.3 * v.abs()))
+            (
+                [at[0] + cos * r, at[1] + sin * r],
+                lut.at(tone + 0.3 * v.abs()),
+            )
         };
         let mut prev = point(0);
         for i in 1..=n {
@@ -1244,13 +1463,31 @@ fn rings(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         let alpha = [0.6 * left, 0.14 * left];
         let half = (0.3 + 0.5 * left) * scale;
         for side in [-1.0f32, 1.0] {
-            ring(ghost, [mid[0] + side * age * apart, mid[1]], size, turn, half, half + 2.0 * scale, alpha, 0.3 + 0.3 * left);
+            ring(
+                ghost,
+                [mid[0] + side * age * apart, mid[1]],
+                size,
+                turn,
+                half,
+                half + 2.0 * scale,
+                alpha,
+                0.3 + 0.3 * left,
+            );
             if apart <= 0.0 {
                 break;
             }
         }
     }
-    ring(&s.ring, mid, 1.0, s.spin, 0.9 * scale, 6.0 * scale, [0.96, 0.3], 0.66 + 0.1 * s.level);
+    ring(
+        &s.ring,
+        mid,
+        1.0,
+        s.spin,
+        0.9 * scale,
+        6.0 * scale,
+        [0.96, 0.3],
+        0.66 + 0.1 * s.level,
+    );
 }
 
 /// The signal drawn against itself a moment later, which turns a voice into a
@@ -1267,10 +1504,20 @@ fn lissa(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let n = s.lissa.len();
     let point = |i: usize| {
         let [x, y] = s.lissa[i];
-        let at = [mid[0] + (x * cos - y * sin) * rx * size, mid[1] + (x * sin + y * cos) * ry * size];
+        let at = [
+            mid[0] + (x * cos - y * sin) * rx * size,
+            mid[1] + (x * sin + y * cos) * ry * size,
+        ];
         (at, lut.at(0.45 + 0.52 * i as f32 / n as f32))
     };
-    c.spot(mid, 0.0, ry * (0.2 + 0.5 * s.level), lut.at(0.5), 0.0, 0.08 + 0.2 * s.level);
+    c.spot(
+        mid,
+        0.0,
+        ry * (0.2 + 0.5 * s.level),
+        lut.at(0.5),
+        0.0,
+        0.08 + 0.2 * s.level,
+    );
     if n < 2 {
         return;
     }
@@ -1283,7 +1530,15 @@ fn lissa(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         // The trace has two loose ends; let them trail off.
         let u = i as f32 / n as f32;
         let ends = smooth(0.0, 0.2, u) * smooth(1.0, 0.94, u);
-        c.stroke(prev.0, next.0, (0.4 + 0.5 * ends) * scale, 5.5 * scale, [0.95 * ends, 0.26 * ends], prev.1, next.1);
+        c.stroke(
+            prev.0,
+            next.0,
+            (0.4 + 0.5 * ends) * scale,
+            5.5 * scale,
+            [0.95 * ends, 0.26 * ends],
+            prev.1,
+            next.1,
+        );
         prev = next;
     }
 }
@@ -1306,7 +1561,14 @@ fn swarm(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         // Where it was a moment ago: a tail that grows with speed.
         let tail = [at[0] - m.vx * rx * 0.1, at[1] - m.vy * ry * 0.1];
         c.streak(tail, at, r, color, 0.5);
-        c.spot(at, r, r * 3.5 + 2.0 * scale, color, 0.55 + 0.4 * m.heat, 0.1 + 0.2 * m.heat);
+        c.spot(
+            at,
+            r,
+            r * 3.5 + 2.0 * scale,
+            color,
+            0.55 + 0.4 * m.heat,
+            0.1 + 0.2 * m.heat,
+        );
     }
 }
 
@@ -1355,7 +1617,14 @@ fn warp(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let lut = Lut::new(pal);
     let mid = [w / 2.0, h / 2.0];
     // What you are flying toward.
-    c.spot(mid, 0.0, w.min(h) * (0.1 + 0.25 * s.level_soft), lut.at(0.6), 0.0, 0.06 + 0.3 * s.level_soft);
+    c.spot(
+        mid,
+        0.0,
+        w.min(h) * (0.1 + 0.25 * s.level_soft),
+        lut.at(0.6),
+        0.0,
+        0.06 + 0.3 * s.level_soft,
+    );
     let n = crowd(c, scale, 140.0, STARS).min(s.stars.len());
     let cruise = s.cruise();
     let pad = 4.0 * scale;
@@ -1393,7 +1662,9 @@ pub fn demo_voice(buf: &mut VecDeque<f32>, from: f32, seconds: f32, rate: u32) -
         let voice: f32 = (1..9)
             .map(|k| (std::f32::consts::TAU * pitch * k as f32 * t).sin() / (k as f32).powf(0.8))
             .sum();
-        let hiss = (wrat_core::noise::cell_noise((i % 65_000) as u16, 7, (t * 50.0) as u32) - 0.5) * 0.25 * syllable;
+        let hiss = (wrat_core::noise::cell_noise((i % 65_000) as u16, 7, (t * 50.0) as u32) - 0.5)
+            * 0.25
+            * syllable;
         let v = (voice * 0.16 + hiss) * syllable * phrase;
         peak = peak.max(v.abs());
         if buf.len() >= wrat_core::audio::VIZ_SAMPLES {
@@ -1465,7 +1736,9 @@ mod tests {
                 let y = (i / 960) as f32 * 0.01;
                 *p = [x.sin().abs(), (x * y).fract(), (y * 0.5).cos().abs(), 1.0];
             }
-            px.iter().flat_map(|p| p.map(|c| (c * 255.0) as u8)).collect::<Vec<u8>>()
+            px.iter()
+                .flat_map(|p| p.map(|c| (c * 255.0) as u8))
+                .collect::<Vec<u8>>()
         };
         frame_ms(7, work)
     }
@@ -1473,13 +1746,33 @@ mod tests {
     #[test]
     fn there_are_twelve_views_and_four_celebrations() {
         let ids: Vec<&str> = VIEWS.iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, ["wave", "bars", "aura", "scope", "waterfall", "pixel", "ridge", "rings", "lissa", "swarm", "plasma", "warp"]);
+        assert_eq!(
+            ids,
+            [
+                "wave",
+                "bars",
+                "aura",
+                "scope",
+                "waterfall",
+                "pixel",
+                "ridge",
+                "rings",
+                "lissa",
+                "swarm",
+                "plasma",
+                "warp"
+            ]
+        );
         let fx: Vec<&str> = DONE_FX.iter().map(|(id, _)| *id).collect();
         assert_eq!(fx, ["rings", "bloom", "ripple", "spiral"]);
         // Every id is really drawn by its own view, not by the fallback.
         let s = demo_signal(1.0);
         for id in &ids[1..] {
-            assert_ne!(render(id, &s, palette(), 120, 90, 1.0), render("wave", &s, palette(), 120, 90, 1.0), "{id}");
+            assert_ne!(
+                render(id, &s, palette(), 120, 90, 1.0),
+                render("wave", &s, palette(), 120, 90, 1.0),
+                "{id}"
+            );
         }
     }
 
@@ -1501,7 +1794,10 @@ mod tests {
                 assert_eq!(rgba.len(), w * h * 4, "{id} at {w}x{h}");
                 if w > 90 {
                     let lit = rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 24).count();
-                    assert!(lit > w * h / 200, "{id} at {w}x{h} drew almost nothing ({lit} px)");
+                    assert!(
+                        lit > w * h / 200,
+                        "{id} at {w}x{h} drew almost nothing ({lit} px)"
+                    );
                 }
             }
         }
@@ -1512,7 +1808,11 @@ mod tests {
         let s = Signal::new(16_000);
         for (id, _) in VIEWS {
             for (w, h) in [(1usize, 1usize), (2, 1), (1, 7), (340, 56), (480, 360)] {
-                assert_eq!(render(id, &s, palette(), w, h, 2.0).len(), w * h * 4, "{id} at {w}x{h}");
+                assert_eq!(
+                    render(id, &s, palette(), w, h, 2.0).len(),
+                    w * h * 4,
+                    "{id} at {w}x{h}"
+                );
             }
         }
     }
@@ -1524,8 +1824,16 @@ mod tests {
         for (id, _) in VIEWS {
             for (w, h) in [(340usize, 56usize), (480, 360)] {
                 let rgba = render(id, &s, palette(), w, h, 2.0);
-                let bright = rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 128).count();
-                assert!(bright < w * h / 6, "{id} is loud in silence at {w}x{h} ({bright} px)");
+                let bright = rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[3] > 128)
+                    .count();
+                assert!(
+                    bright < w * h / 6,
+                    "{id} is loud in silence at {w}x{h} ({bright} px)"
+                );
             }
         }
     }
@@ -1533,14 +1841,21 @@ mod tests {
     #[test]
     fn an_unknown_view_falls_back_to_wave() {
         let s = demo_signal(1.0);
-        assert_eq!(render("nope", &s, palette(), 120, 30, 1.0), render("wave", &s, palette(), 120, 30, 1.0));
+        assert_eq!(
+            render("nope", &s, palette(), 120, 30, 1.0),
+            render("wave", &s, palette(), 120, 30, 1.0)
+        );
     }
 
     #[test]
     fn the_same_feeds_draw_the_same_frame() {
         let (a, b) = (demo_signal(1.7), demo_signal(1.7));
         for (id, _) in VIEWS {
-            assert_eq!(render(id, &a, palette(), 200, 120, 2.0), render(id, &b, palette(), 200, 120, 2.0), "{id}");
+            assert_eq!(
+                render(id, &a, palette(), 200, 120, 2.0),
+                render(id, &b, palette(), 200, 120, 2.0),
+                "{id}"
+            );
         }
     }
 
@@ -1554,7 +1869,10 @@ mod tests {
             // Measured well under 1 ms; the slack is for a machine busy with
             // something else while the tests run.
             let budget = (2.0 * calibration_ms()).max(4.0);
-            assert!(ms < budget, "a capsule frame of {id} took {ms:.2} ms (budget {budget:.1} ms here)");
+            assert!(
+                ms < budget,
+                "a capsule frame of {id} took {ms:.2} ms (budget {budget:.1} ms here)"
+            );
         }
     }
 
@@ -1566,7 +1884,10 @@ mod tests {
         let s = demo_signal(2.0);
         eprintln!("calibration {:.2} ms", calibration_ms());
         for (id, _) in VIEWS {
-            eprintln!("{id}: display {:.2} ms", frame_ms(9, || render(id, &s, palette(), 960, 720, 2.0)));
+            eprintln!(
+                "{id}: display {:.2} ms",
+                frame_ms(9, || render(id, &s, palette(), 960, 720, 2.0))
+            );
         }
     }
 
@@ -1581,7 +1902,10 @@ mod tests {
             // busy machine the budget grows with the calibration, measured
             // just before each view.
             let budget = (5.0 * calibration_ms()).max(10.0);
-            assert!(ms < budget, "a display frame of {id} took {ms:.2} ms (budget {budget:.1} ms here)");
+            assert!(
+                ms < budget,
+                "a display frame of {id} took {ms:.2} ms (budget {budget:.1} ms here)"
+            );
         }
     }
 
@@ -1597,19 +1921,44 @@ mod tests {
                 continue;
             }
             let n = s.swarm.len() as f32;
-            assert!(s.swarm.iter().all(|m| m.x.is_finite() && m.y.is_finite() && m.vx.is_finite() && m.vy.is_finite()));
-            let radii: Vec<f32> = s.swarm.iter().map(|m| (m.x * m.x + m.y * m.y).sqrt()).collect();
-            assert!(radii.iter().all(|r| *r <= 1.001), "a particle left the disc at frame {frame}");
+            assert!(s.swarm.iter().all(|m| m.x.is_finite()
+                && m.y.is_finite()
+                && m.vx.is_finite()
+                && m.vy.is_finite()));
+            let radii: Vec<f32> = s
+                .swarm
+                .iter()
+                .map(|m| (m.x * m.x + m.y * m.y).sqrt())
+                .collect();
+            assert!(
+                radii.iter().all(|r| *r <= 1.001),
+                "a particle left the disc at frame {frame}"
+            );
             // Not pressed against the wall either: that would be a ring.
             let rim = radii.iter().filter(|r| **r > 0.97).count();
-            assert!(rim < s.swarm.len() / 8, "{rim} particles on the rim at frame {frame}");
+            assert!(
+                rim < s.swarm.len() / 8,
+                "{rim} particles on the rim at frame {frame}"
+            );
             let mean = radii.iter().sum::<f32>() / n;
             let spread = (radii.iter().map(|r| (r - mean) * (r - mean)).sum::<f32>() / n).sqrt();
-            assert!(spread > 0.08, "the swarm collapsed into a ring at frame {frame} (spread {spread:.3})");
+            assert!(
+                spread > 0.08,
+                "the swarm collapsed into a ring at frame {frame} (spread {spread:.3})"
+            );
             // And still all the way round the middle, not bunched on one side.
-            let (cx, cy) = (s.swarm.iter().map(|m| m.x).sum::<f32>() / n, s.swarm.iter().map(|m| m.y).sum::<f32>() / n);
-            assert!(cx.abs() < 0.2 && cy.abs() < 0.2, "the swarm drifted off to ({cx:.2}, {cy:.2}) at frame {frame}");
-            assert!(mean > 0.2 && mean < 0.8, "mean radius {mean:.2} at frame {frame}");
+            let (cx, cy) = (
+                s.swarm.iter().map(|m| m.x).sum::<f32>() / n,
+                s.swarm.iter().map(|m| m.y).sum::<f32>() / n,
+            );
+            assert!(
+                cx.abs() < 0.2 && cy.abs() < 0.2,
+                "the swarm drifted off to ({cx:.2}, {cy:.2}) at frame {frame}"
+            );
+            assert!(
+                mean > 0.2 && mean < 0.8,
+                "mean radius {mean:.2} at frame {frame}"
+            );
         }
     }
 
@@ -1620,7 +1969,10 @@ mod tests {
         for dt in [30.0, 0.0, -1.0, f32::NAN, 1.0 / 60.0] {
             s.feed(&buf, 0.9, dt);
         }
-        assert!(s.swarm.iter().all(|m| m.x.is_finite() && m.y.is_finite() && m.x.abs() <= 1.001 && m.y.abs() <= 1.001));
+        assert!(s.swarm.iter().all(|m| m.x.is_finite()
+            && m.y.is_finite()
+            && m.x.abs() <= 1.001
+            && m.y.abs() <= 1.001));
         assert!(s.stars.iter().all(|p| p[2] > 0.0 && p[2] <= 1.0));
         assert!(s.ridge.len() <= RIDGE_KEEP && s.ring_ghosts.len() <= GHOSTS);
         assert!(s.spin.is_finite() && s.twirl.is_finite() && s.swirl.is_finite());
@@ -1632,27 +1984,54 @@ mod tests {
             for (w, h) in [(340usize, 56usize), (480, 360), (1, 1)] {
                 let end = render_done(fx, 1.0, 7, palette(), w, h, 2.0);
                 assert_eq!(end.len(), w * h * 4);
-                assert!(end.iter().all(|b| *b == 0), "{fx} leaves something behind at {w}x{h}");
+                assert!(
+                    end.iter().all(|b| *b == 0),
+                    "{fx} leaves something behind at {w}x{h}"
+                );
                 let mid = render_done(fx, 0.3, 7, palette(), w, h, 2.0);
                 if w > 1 {
                     let lit = mid.as_chunks::<4>().0.iter().filter(|p| p[3] > 24).count();
-                    assert!(lit > w * h / 100, "{fx} drew almost nothing at {w}x{h} ({lit} px)");
+                    assert!(
+                        lit > w * h / 100,
+                        "{fx} drew almost nothing at {w}x{h} ({lit} px)"
+                    );
                     // It is laid over a view: it must not hide all of it.
                     let solid = mid.as_chunks::<4>().0.iter().filter(|p| p[3] > 250).count();
                     assert!(solid < w * h / 2, "{fx} is a solid fill at {w}x{h}");
                 }
-                assert_eq!(mid, render_done(fx, 0.3, 7, palette(), w, h, 2.0), "{fx} is not repeatable");
+                assert_eq!(
+                    mid,
+                    render_done(fx, 0.3, 7, palette(), w, h, 2.0),
+                    "{fx} is not repeatable"
+                );
             }
             // It starts in the middle: early on the corners are still clear.
             let early = render_done(fx, 0.08, 7, palette(), 480, 360, 2.0);
             assert_eq!(early[3], 0, "{fx} starts at the corner");
             // The middle third, not the very centre: a ring is hollow there.
-            let middle = (120..240).flat_map(|y| (160..320).map(move |x| (y * 480 + x) * 4 + 3)).filter(|i| early[*i] > 24).count();
-            assert!(middle > 200, "{fx} does not start in the middle ({middle} px)");
-            assert_ne!(render_done(fx, 0.3, 7, palette(), 200, 150, 2.0), render_done(fx, 0.3, 8, palette(), 200, 150, 2.0), "{fx} ignores its seed");
-            assert!(render_done(fx, f32::NAN, 7, palette(), 40, 30, 2.0).iter().all(|b| *b == 0));
+            let middle = (120..240)
+                .flat_map(|y| (160..320).map(move |x| (y * 480 + x) * 4 + 3))
+                .filter(|i| early[*i] > 24)
+                .count();
+            assert!(
+                middle > 200,
+                "{fx} does not start in the middle ({middle} px)"
+            );
+            assert_ne!(
+                render_done(fx, 0.3, 7, palette(), 200, 150, 2.0),
+                render_done(fx, 0.3, 8, palette(), 200, 150, 2.0),
+                "{fx} ignores its seed"
+            );
+            assert!(
+                render_done(fx, f32::NAN, 7, palette(), 40, 30, 2.0)
+                    .iter()
+                    .all(|b| *b == 0)
+            );
         }
-        assert_eq!(render_done("nope", 0.4, 3, palette(), 120, 90, 2.0), render_done("rings", 0.4, 3, palette(), 120, 90, 2.0));
+        assert_eq!(
+            render_done("nope", 0.4, 3, palette(), 120, 90, 2.0),
+            render_done("rings", 0.4, 3, palette(), 120, 90, 2.0)
+        );
     }
 
     /// An image as a PNG, stored without compression: enough to look at.
@@ -1662,7 +2041,11 @@ mod tests {
             for &b in bytes {
                 crc ^= b as u32;
                 for _ in 0..8 {
-                    crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
                 }
             }
             !crc
@@ -1713,7 +2096,11 @@ mod tests {
 
     impl Sheet {
         fn new(w: usize, h: usize) -> Sheet {
-            Sheet { w, h, rgb: [20u8, 20, 26].repeat(w * h) }
+            Sheet {
+                w,
+                h,
+                rgb: [20u8, 20, 26].repeat(w * h),
+            }
         }
 
         fn paste(&mut self, x0: usize, y0: usize, w: usize, rgba: &[u8]) {
@@ -1721,7 +2108,8 @@ mod tests {
                 let at = ((y0 + i / w) * self.w + x0 + i % w) * 3;
                 let a = p[3] as f32 / 255.0;
                 for (k, &c) in p[..3].iter().enumerate() {
-                    self.rgb[at + k] = (c as f32 * a + self.rgb[at + k] as f32 * (1.0 - a) + 0.5) as u8;
+                    self.rgb[at + k] =
+                        (c as f32 * a + self.rgb[at + k] as f32 * (1.0 - a) + 0.5) as u8;
                 }
             }
         }
@@ -1743,31 +2131,58 @@ mod tests {
         let Some(path) = std::env::var_os("WRAT_SHEET").map(std::path::PathBuf::from) else {
             return;
         };
-        let pal = wrat_core::palette::by_name(&std::env::var("WRAT_SHEET_THEME").unwrap_or_default());
+        let pal =
+            wrat_core::palette::by_name(&std::env::var("WRAT_SHEET_THEME").unwrap_or_default());
         let s = match std::env::var("WRAT_SHEET_SILENT") {
             Ok(_) => silent(2.6),
-            Err(_) => demo_signal(std::env::var("WRAT_SHEET_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.6)),
+            Err(_) => demo_signal(
+                std::env::var("WRAT_SHEET_AT")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2.6),
+            ),
         };
         let gap = 12;
         let (tw, th) = (480, 360);
         let display_rows = VIEWS.len().div_ceil(4);
         let capsule_rows = VIEWS.len().div_ceil(3);
-        let mut sheet = Sheet::new(gap + 4 * (tw + gap), gap + display_rows * (th + gap) + capsule_rows * (80 + gap + 56 + gap));
+        let mut sheet = Sheet::new(
+            gap + 4 * (tw + gap),
+            gap + display_rows * (th + gap) + capsule_rows * (80 + gap + 56 + gap),
+        );
         for (i, (id, _)) in VIEWS.iter().enumerate() {
-            sheet.paste(gap + (i % 4) * (tw + gap), gap + (i / 4) * (th + gap), tw, &render(id, &s, pal, tw, th, 2.0));
+            sheet.paste(
+                gap + (i % 4) * (tw + gap),
+                gap + (i / 4) * (th + gap),
+                tw,
+                &render(id, &s, pal, tw, th, 2.0),
+            );
         }
         let top = gap + display_rows * (th + gap);
         for (i, (id, _)) in VIEWS.iter().enumerate() {
-            sheet.paste(gap + (i % 3) * (520 + gap), top + (i / 3) * (80 + gap), 520, &render(id, &s, pal, 520, 80, 2.0));
+            sheet.paste(
+                gap + (i % 3) * (520 + gap),
+                top + (i / 3) * (80 + gap),
+                520,
+                &render(id, &s, pal, 520, 80, 2.0),
+            );
         }
         let top = top + capsule_rows * (80 + gap);
         for (i, (id, _)) in VIEWS.iter().enumerate() {
-            sheet.paste(gap + (i % 3) * (520 + gap), top + (i / 3) * (56 + gap), 340, &render(id, &s, pal, 340, 56, 2.0));
+            sheet.paste(
+                gap + (i % 3) * (520 + gap),
+                top + (i / 3) * (56 + gap),
+                340,
+                &render(id, &s, pal, 340, 56, 2.0),
+            );
         }
         sheet.save(&path);
 
         let steps = [0.15, 0.4, 0.65, 0.85];
-        let mut done = Sheet::new(gap + 4 * (tw + gap) + 520 + gap, gap + DONE_FX.len() * (th + gap));
+        let mut done = Sheet::new(
+            gap + 4 * (tw + gap) + 520 + gap,
+            gap + DONE_FX.len() * (th + gap),
+        );
         for (row, (fx, _)) in DONE_FX.iter().enumerate() {
             let y = gap + row * (th + gap);
             for (i, p) in steps.into_iter().enumerate() {
@@ -1794,7 +2209,9 @@ mod tests {
             let capsule = frame_ms(31, || render(id, &s, palette(), 520, 80, 2.0));
             // The main window's preview at its widest.
             let preview = frame_ms(31, || render(id, &s, palette(), 1040, 300, 2.0));
-            println!("{id:>10}  960x720 {display:5.2} ms   520x80 {capsule:5.3} ms   1040x300 {preview:5.2} ms");
+            println!(
+                "{id:>10}  960x720 {display:5.2} ms   520x80 {capsule:5.3} ms   1040x300 {preview:5.2} ms"
+            );
         }
         for (fx, _) in DONE_FX {
             let display = frame_ms(31, || render_done(fx, 0.6, 5, palette(), 960, 720, 2.0));

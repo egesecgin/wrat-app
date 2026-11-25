@@ -5,7 +5,11 @@ use std::path::PathBuf;
 const LABEL: &str = "dev.wrat.desk.login";
 
 fn plist() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/LaunchAgents").join(format!("{LABEL}.plist")))
+    Some(
+        PathBuf::from(std::env::var_os("HOME")?)
+            .join("Library/LaunchAgents")
+            .join(format!("{LABEL}.plist")),
+    )
 }
 
 pub fn on() -> bool {
@@ -15,19 +19,27 @@ pub fn on() -> bool {
 /// The .app this binary runs from, if it runs from one.
 pub fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(PathBuf::from)
+    exe.ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .map(PathBuf::from)
 }
 
 /// The app as the login item names it.
 fn escaped(app: &std::path::Path) -> String {
-    app.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;")
+    app.to_string_lossy()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
 }
 
 /// The login item opens the app where it was when it was switched on.
 /// If the app has moved since, point the item at where it is now.
 pub fn follow() {
-    let (Some(path), Some(app)) = (plist(), bundle()) else { return };
-    let Ok(body) = std::fs::read_to_string(&path) else { return };
+    let (Some(path), Some(app)) = (plist(), bundle()) else {
+        return;
+    };
+    let Ok(body) = std::fs::read_to_string(&path) else {
+        return;
+    };
     if !body.contains(&format!("<string>{}</string>", escaped(&app)))
         && let Err(e) = set(true)
     {

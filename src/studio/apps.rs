@@ -2,9 +2,9 @@
 //! (picked from the apps running now), each with its own style, language
 //! and instructions.
 
-use super::*;
 use super::controls::*;
 use super::words::{block_head, remove_button};
+use super::*;
 use wrat_core::config::AppStyle;
 
 /// The menus' id for "as for everything else" (Rune won't show an empty id).
@@ -34,7 +34,12 @@ fn translate_name(lang: &str) -> String {
 }
 
 /// A small menu button inside a rule's row.
-fn mini_picker(p: Ink, key: &str, shown: &str, open: impl Fn(&mut Studio, &mut Tx) + 'static) -> El {
+fn mini_picker(
+    p: Ink,
+    key: &str,
+    shown: &str,
+    open: impl Fn(&mut Studio, &mut Tx) + 'static,
+) -> El {
     row()
         .key(key.to_string())
         .role("combobox")
@@ -49,8 +54,18 @@ fn mini_picker(p: Ink, key: &str, shown: &str, open: impl Fn(&mut Studio, &mut T
         .border(p.hair, p.t.card_border)
         .hover(p.t.hover)
         .on_press_tx(open)
-        .child(text(shown.to_string()).font(TextStyle::new(11.5, 500.0)).color(p.t.text).truncate())
-        .child(text("▾").font(TextStyle::new(9.0, 600.0)).color(p.t.text_secondary).a11y_hidden())
+        .child(
+            text(shown.to_string())
+                .font(TextStyle::new(11.5, 500.0))
+                .color(p.t.text)
+                .truncate(),
+        )
+        .child(
+            text("▾")
+                .font(TextStyle::new(9.0, 600.0))
+                .color(p.t.text_secondary)
+                .a11y_hidden(),
+        )
 }
 
 fn notes_of(i: usize) -> impl for<'a> Fn(&'a mut Studio) -> &'a mut TextEdit {
@@ -66,31 +81,84 @@ fn notes_of(i: usize) -> impl for<'a> Fn(&'a mut Studio) -> &'a mut TextEdit {
 }
 
 fn rule_row(s: &Studio, p: Ink, i: usize, rule: &AppStyle) -> El {
-    let name = if rule.name.is_empty() { rule.app.clone() } else { rule.name.clone() };
-    let style = mini_picker(p, "style-pick", &style_name(&rule.style), move |s: &mut Studio, tx: &mut Tx| {
-        let Some(rule) = s.cfg.polish.apps.get(i) else { return };
-        let mut options = vec![(DEFAULT.to_string(), "Default style".to_string())];
-        options.extend(polish::STYLE_LABELS.iter().map(|l| (l.id.to_string(), l.name.to_string())));
-        let current = if rule.style.is_empty() { DEFAULT.to_string() } else { rule.style.clone() };
-        tx.popup_menu(PopupMenu::picker(options, &current), format!("app{i}/top/style-pick"), move |s: &mut Studio, picked, _| {
-            if let (Some(id), Some(rule)) = (picked, s.cfg.polish.apps.get_mut(i)) {
-                rule.style = if id == DEFAULT { String::new() } else { id.to_string() };
-                s.changed();
-            }
-        });
-    });
-    let lang = mini_picker(p, "lang-pick", &translate_name(&rule.translate), move |s: &mut Studio, tx: &mut Tx| {
-        let Some(rule) = s.cfg.polish.apps.get(i) else { return };
-        let mut options = vec![(DEFAULT.to_string(), "Default language".to_string()), (NONE.to_string(), "No translation".to_string())];
-        options.extend(polish::TRANSLATE.iter().map(|l| (l.to_string(), format!("Translate to {l}"))));
-        let current = if rule.translate.is_empty() { DEFAULT.to_string() } else { rule.translate.clone() };
-        tx.popup_menu(PopupMenu::picker(options, &current), format!("app{i}/top/lang-pick"), move |s: &mut Studio, picked, _| {
-            if let (Some(id), Some(rule)) = (picked, s.cfg.polish.apps.get_mut(i)) {
-                rule.translate = if id == DEFAULT { String::new() } else { id.to_string() };
-                s.changed();
-            }
-        });
-    });
+    let name = if rule.name.is_empty() {
+        rule.app.clone()
+    } else {
+        rule.name.clone()
+    };
+    let style = mini_picker(
+        p,
+        "style-pick",
+        &style_name(&rule.style),
+        move |s: &mut Studio, tx: &mut Tx| {
+            let Some(rule) = s.cfg.polish.apps.get(i) else {
+                return;
+            };
+            let mut options = vec![(DEFAULT.to_string(), "Default style".to_string())];
+            options.extend(
+                polish::STYLE_LABELS
+                    .iter()
+                    .map(|l| (l.id.to_string(), l.name.to_string())),
+            );
+            let current = if rule.style.is_empty() {
+                DEFAULT.to_string()
+            } else {
+                rule.style.clone()
+            };
+            tx.popup_menu(
+                PopupMenu::picker(options, &current),
+                format!("app{i}/top/style-pick"),
+                move |s: &mut Studio, picked, _| {
+                    if let (Some(id), Some(rule)) = (picked, s.cfg.polish.apps.get_mut(i)) {
+                        rule.style = if id == DEFAULT {
+                            String::new()
+                        } else {
+                            id.to_string()
+                        };
+                        s.changed();
+                    }
+                },
+            );
+        },
+    );
+    let lang = mini_picker(
+        p,
+        "lang-pick",
+        &translate_name(&rule.translate),
+        move |s: &mut Studio, tx: &mut Tx| {
+            let Some(rule) = s.cfg.polish.apps.get(i) else {
+                return;
+            };
+            let mut options = vec![
+                (DEFAULT.to_string(), "Default language".to_string()),
+                (NONE.to_string(), "No translation".to_string()),
+            ];
+            options.extend(
+                polish::TRANSLATE
+                    .iter()
+                    .map(|l| (l.to_string(), format!("Translate to {l}"))),
+            );
+            let current = if rule.translate.is_empty() {
+                DEFAULT.to_string()
+            } else {
+                rule.translate.clone()
+            };
+            tx.popup_menu(
+                PopupMenu::picker(options, &current),
+                format!("app{i}/top/lang-pick"),
+                move |s: &mut Studio, picked, _| {
+                    if let (Some(id), Some(rule)) = (picked, s.cfg.polish.apps.get_mut(i)) {
+                        rule.translate = if id == DEFAULT {
+                            String::new()
+                        } else {
+                            id.to_string()
+                        };
+                        s.changed();
+                    }
+                },
+            );
+        },
+    );
     let empty = TextEdit::new(rule.instructions.clone());
     let edit = s.app_notes.get(i).unwrap_or(&empty);
     let dirty = edit.text.trim() != rule.instructions.trim();
@@ -112,9 +180,18 @@ fn rule_row(s: &Studio, p: Ink, i: usize, rule: &AppStyle) -> El {
         .px(8.0)
         .radius(radius::SM)
         .fill(p.t.bg)
-        .border(p.hair, if edit.focused { p.accent } else { p.t.card_border })
+        .border(
+            p.hair,
+            if edit.focused {
+                p.accent
+            } else {
+                p.t.card_border
+            },
+        )
         .center_y()
-        .on_press_tx(move |_: &mut Studio, tx: &mut Tx| tx.focus(format!("app{i}/notes-box/notes"), false))
+        .on_press_tx(move |_: &mut Studio, tx: &mut Tx| {
+            tx.focus(format!("app{i}/notes-box/notes"), false)
+        })
         .child(notes);
     col()
         .key(format!("app{i}"))
@@ -127,10 +204,23 @@ fn rule_row(s: &Studio, p: Ink, i: usize, rule: &AppStyle) -> El {
                 .key("top")
                 .gap(6.0)
                 .center_y()
-                .child(text(name).key("name").font(TextStyle::new(12.5, 600.0)).color(p.t.text).grow(1.0).min_w(0.0).truncate())
+                .child(
+                    text(name)
+                        .key("name")
+                        .font(TextStyle::new(12.5, 600.0))
+                        .color(p.t.text)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
                 .child(style)
                 .child(lang)
-                .child(remove_button(p, "remove", &rule.app, move |s: &mut Studio| s.remove_app(i))),
+                .child(remove_button(
+                    p,
+                    "remove",
+                    &rule.app,
+                    move |s: &mut Studio| s.remove_app(i),
+                )),
         )
         .child(
             row()
@@ -160,24 +250,53 @@ fn primary_button_at(p: Ink, i: usize) -> El {
 
 pub(super) fn apps_block(s: &Studio, p: Ink) -> El {
     let rules = &s.cfg.polish.apps;
-    let add = button_tx(p, "add-app", "Add current app…", |s: &mut Studio, tx: &mut Tx| {
-        let have: Vec<String> = s.cfg.polish.apps.iter().map(|r| r.app.to_lowercase()).collect();
-        s.running = (s.list_apps)().into_iter().filter(|(_, id)| id != crate::session::BUNDLE_ID && !have.contains(&id.to_lowercase())).collect();
-        if s.running.is_empty() {
-            s.note = "No other apps are open".into();
-            return;
-        }
-        let options: Vec<(String, String)> = s.running.iter().map(|(name, id)| (id.clone(), name.clone())).collect();
-        tx.popup_menu(PopupMenu::picker(options, ""), "add-app", |s: &mut Studio, picked, _| {
-            if let Some(id) = picked {
-                s.add_app(id);
+    let add = button_tx(
+        p,
+        "add-app",
+        "Add current app…",
+        |s: &mut Studio, tx: &mut Tx| {
+            let have: Vec<String> = s
+                .cfg
+                .polish
+                .apps
+                .iter()
+                .map(|r| r.app.to_lowercase())
+                .collect();
+            s.running = (s.list_apps)()
+                .into_iter()
+                .filter(|(_, id)| {
+                    id != crate::session::BUNDLE_ID && !have.contains(&id.to_lowercase())
+                })
+                .collect();
+            if s.running.is_empty() {
+                s.note = "No other apps are open".into();
+                return;
             }
-        });
-    });
+            let options: Vec<(String, String)> = s
+                .running
+                .iter()
+                .map(|(name, id)| (id.clone(), name.clone()))
+                .collect();
+            tx.popup_menu(
+                PopupMenu::picker(options, ""),
+                "add-app",
+                |s: &mut Studio, picked, _| {
+                    if let Some(id) = picked {
+                        s.add_app(id);
+                    }
+                },
+            );
+        },
+    );
     let mut list = col().key("list").role("list");
     for (i, rule) in rules.iter().enumerate() {
         if i > 0 {
-            list = list.child(el().key(format!("sep{i}")).h(p.hair).fill(p.t.separator).a11y_hidden());
+            list = list.child(
+                el().key(format!("sep{i}"))
+                    .h(p.hair)
+                    .fill(p.t.separator)
+                    .a11y_hidden(),
+            );
         }
         list = list.child(rule_row(s, p, i, rule));
     }
@@ -186,18 +305,34 @@ pub(super) fn apps_block(s: &Studio, p: Ink) -> El {
         .px(space::S3)
         .py(10.0)
         .gap(8.0)
-        .child(block_head(p, "Style per app", "its own style, language and instructions", vec![add]))
+        .child(block_head(
+            p,
+            "Style per app",
+            "its own style, language and instructions",
+            vec![add],
+        ))
         .children((!rules.is_empty()).then_some(list))
 }
 
 impl Studio {
     /// The instructions fields, one per rule, as the settings have them.
     pub(super) fn reload_app_notes(&mut self) {
-        self.app_notes = self.cfg.polish.apps.iter().map(|r| TextEdit::new(r.instructions.clone())).collect();
+        self.app_notes = self
+            .cfg
+            .polish
+            .apps
+            .iter()
+            .map(|r| TextEdit::new(r.instructions.clone()))
+            .collect();
     }
 
     pub(super) fn add_app(&mut self, id: &str) {
-        let name = self.running.iter().find(|(_, have)| have == id).map(|(n, _)| n.clone()).unwrap_or_else(|| id.to_string());
+        let name = self
+            .running
+            .iter()
+            .find(|(_, have)| have == id)
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| id.to_string());
         if polish::add_app_rule(&mut self.cfg.polish.apps, id, &name) {
             self.note.clear();
             self.changed();
@@ -214,7 +349,9 @@ impl Studio {
     }
 
     pub(super) fn save_app_notes(&mut self, i: usize) {
-        let Some(text) = self.app_notes.get(i).map(|e| e.text.trim().to_string()) else { return };
+        let Some(text) = self.app_notes.get(i).map(|e| e.text.trim().to_string()) else {
+            return;
+        };
         if let Some(rule) = self.cfg.polish.apps.get_mut(i) {
             rule.instructions = text;
             self.changed();

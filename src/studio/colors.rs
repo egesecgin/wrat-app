@@ -6,7 +6,7 @@ use super::controls::*;
 use super::*;
 use rune::{Drag, Phase};
 use std::f32::consts::FRAC_PI_2;
-use wrat_core::palette::{self, Palette, CUSTOM, CUSTOM_MAX, CUSTOM_MIN, CUSTOM_START, PALETTES};
+use wrat_core::palette::{self, CUSTOM, CUSTOM_MAX, CUSTOM_MIN, CUSTOM_START, PALETTES, Palette};
 
 /// A palette's chip, points.
 const SWATCH: (f32, f32) = (56.0, 22.0);
@@ -17,7 +17,9 @@ const KNOB: f32 = 18.0;
 /// "magma" as a label: "Magma".
 fn title(name: &str) -> String {
     let mut c = name.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// A palette as its four marks, left to right: what the logo shows in it.
@@ -35,7 +37,10 @@ fn swatch(p: Ink, key: &str, title: &str, pal: &Palette, on: bool) -> El {
             el().key("chip")
                 .size(SWATCH.0, SWATCH.1)
                 .radius(SWATCH.1 / 2.0)
-                .linear_gradient(FRAC_PI_2, [(0.0, m[0]), (0.36, m[1]), (0.66, m[2]), (1.0, m[3])])
+                .linear_gradient(
+                    FRAC_PI_2,
+                    [(0.0, m[0]), (0.36, m[1]), (0.66, m[2]), (1.0, m[3])],
+                )
                 .outline(if on { 2.0 } else { 0.0 }, 2.0, p.t.text)
                 .a11y_hidden(),
         )
@@ -50,25 +55,46 @@ fn swatch(p: Ink, key: &str, title: &str, pal: &Palette, on: bool) -> El {
 
 /// Every built-in palette, then your own.
 pub(super) fn swatches(s: &Studio, p: Ink) -> El {
-    let mut block = row().key("swatches").role("radiogroup").flex_wrap().gaps(10.0, 10.0);
+    let mut block = row()
+        .key("swatches")
+        .role("radiogroup")
+        .flex_wrap()
+        .gaps(10.0, 10.0);
     for pal in PALETTES.iter() {
         let name = pal.name;
-        block = block.child(swatch(p, name, &title(name), pal, s.cfg.theme == name).on_press(move |s: &mut Studio| {
-            s.cfg.theme = name.to_string();
-            s.cfg.randomize = false;
-            s.changed();
-        }));
+        block = block.child(
+            swatch(p, name, &title(name), pal, s.cfg.theme == name).on_press(
+                move |s: &mut Studio| {
+                    s.cfg.theme = name.to_string();
+                    s.cfg.randomize = false;
+                    s.changed();
+                },
+            ),
+        );
     }
     let start: Vec<String> = CUSTOM_START.iter().map(|c| c.to_string()).collect();
-    let colors = if s.cfg.desk.colors.is_empty() { &start } else { &s.cfg.desk.colors };
+    let colors = if s.cfg.desk.colors.is_empty() {
+        &start
+    } else {
+        &s.cfg.desk.colors
+    };
     let mine = palette::resolve(CUSTOM, colors);
-    block.child(swatch(p, CUSTOM, "Custom", &mine, s.cfg.theme == CUSTOM).on_press(|s: &mut Studio| s.use_custom()))
+    block.child(
+        swatch(p, CUSTOM, "Custom", &mine, s.cfg.theme == CUSTOM)
+            .on_press(|s: &mut Studio| s.use_custom()),
+    )
 }
 
 /// The colour being edited as hue, saturation and brightness: the kept
 /// ones while they still make that colour (a grey has no hue of its own).
 fn shown_hsv(s: &Studio) -> (f32, f32, f32) {
-    match s.cfg.desk.colors.get(s.paint).and_then(|c| palette::parse_hex(c)) {
+    match s
+        .cfg
+        .desk
+        .colors
+        .get(s.paint)
+        .and_then(|c| palette::parse_hex(c))
+    {
         Some(c) if palette::from_hsv(s.hsv.0, s.hsv.1, s.hsv.2) == c => s.hsv,
         Some(c) => palette::to_hsv(c),
         None => s.hsv,
@@ -78,14 +104,24 @@ fn shown_hsv(s: &Studio) -> (f32, f32, f32) {
 /// A track to drag along, 0.0 to 1.0, its colours showing where each end
 /// goes. Arrow keys step it. `set` gets the value, and whether to save
 /// (not until the drag lets go).
-fn slider(p: Ink, key: &'static str, label: &str, value: f32, stops: Vec<(f32, Color)>, knob: Color, set: fn(&mut Studio, f32, bool)) -> El {
+fn slider(
+    p: Ink,
+    key: &'static str,
+    label: &str,
+    value: f32,
+    stops: Vec<(f32, Color)>,
+    knob: Color,
+    set: fn(&mut Studio, f32, bool),
+) -> El {
     let travel = TRACK - KNOB;
     el().key(key)
         .role("slider")
         .label(label.to_string())
         .size(TRACK, 22.0)
         .range_value(value as f64, 0.0, 1.0)
-        .on_step(move |s: &mut Studio, step, _| set(s, (value + step as f32 * 0.02).clamp(0.0, 1.0), true))
+        .on_step(move |s: &mut Studio, step, _| {
+            set(s, (value + step as f32 * 0.02).clamp(0.0, 1.0), true)
+        })
         .on_drag(move |s: &mut Studio, d: &mut Drag, _| {
             let v = ((d.x - KNOB / 2.0) / travel).clamp(0.0, 1.0);
             match d.phase {
@@ -94,7 +130,15 @@ fn slider(p: Ink, key: &'static str, label: &str, value: f32, stops: Vec<(f32, C
                 _ => set(s, v, false),
             }
         })
-        .child(el().key("track").absolute(0.0, 4.0).size(TRACK, 14.0).radius(7.0).linear_gradient(FRAC_PI_2, stops).border(p.hair, p.t.card_border).a11y_hidden())
+        .child(
+            el().key("track")
+                .absolute(0.0, 4.0)
+                .size(TRACK, 14.0)
+                .radius(7.0)
+                .linear_gradient(FRAC_PI_2, stops)
+                .border(p.hair, p.t.card_border)
+                .a11y_hidden(),
+        )
         .child(
             el().key("knob")
                 .absolute(value * travel, 2.0)
@@ -130,14 +174,23 @@ pub(super) fn editor(s: &Studio, p: Ink) -> Vec<El> {
         );
     }
     if colors.len() < CUSTOM_MAX {
-        paints = paints.child(small_button(p, "add-paint", "Add", |s: &mut Studio| s.add_paint()));
+        paints = paints.child(small_button(p, "add-paint", "Add", |s: &mut Studio| {
+            s.add_paint()
+        }));
     }
     if colors.len() > CUSTOM_MIN {
-        paints = paints.child(small_button(p, "remove-paint", "Remove", |s: &mut Studio| s.remove_paint()));
+        paints = paints.child(small_button(
+            p,
+            "remove-paint",
+            "Remove",
+            |s: &mut Studio| s.remove_paint(),
+        ));
     }
     // The whole palette from quiet to loud, and the logo in it: they change
     // as the sliders move.
-    let strip: Vec<(f32, Color)> = (0..=8).map(|k| (k as f32 / 8.0, srgb(pal.rgb(0.2 + 0.8 * k as f32 / 8.0)))).collect();
+    let strip: Vec<(f32, Color)> = (0..=8)
+        .map(|k| (k as f32 / 8.0, srgb(pal.rgb(0.2 + 0.8 * k as f32 / 8.0))))
+        .collect();
     let top = row()
         .key("custom-colors")
         .px(space::S3)
@@ -145,35 +198,110 @@ pub(super) fn editor(s: &Studio, p: Ink) -> Vec<El> {
         .gap(space::S3)
         .center_y()
         .child(paints)
-        .child(el().key("strip").h(14.0).grow(1.0).min_w(40.0).radius(7.0).linear_gradient(FRAC_PI_2, strip).a11y_hidden())
+        .child(
+            el().key("strip")
+                .h(14.0)
+                .grow(1.0)
+                .min_w(40.0)
+                .radius(7.0)
+                .linear_gradient(FRAC_PI_2, strip)
+                .a11y_hidden(),
+        )
         .child(crate::capsule::mark(p.marks, 20.0));
 
     let (h, sa, v) = shown_hsv(s);
     let now = srgb(palette::from_hsv(h, sa, v));
-    let hues = (0..=6).map(|k| (k as f32 / 6.0, srgb(palette::from_hsv(k as f32 * 60.0, 1.0, 1.0)))).collect();
-    let sats = vec![(0.0, srgb(palette::from_hsv(h, 0.0, v))), (1.0, srgb(palette::from_hsv(h, 1.0, v)))];
-    let vals = vec![(0.0, srgb(palette::from_hsv(h, sa, 0.0))), (1.0, srgb(palette::from_hsv(h, sa, 1.0)))];
+    let hues = (0..=6)
+        .map(|k| {
+            (
+                k as f32 / 6.0,
+                srgb(palette::from_hsv(k as f32 * 60.0, 1.0, 1.0)),
+            )
+        })
+        .collect();
+    let sats = vec![
+        (0.0, srgb(palette::from_hsv(h, 0.0, v))),
+        (1.0, srgb(palette::from_hsv(h, 1.0, v))),
+    ];
+    let vals = vec![
+        (0.0, srgb(palette::from_hsv(h, sa, 0.0))),
+        (1.0, srgb(palette::from_hsv(h, sa, 1.0))),
+    ];
     let hex_edit = row()
         .key("hex-edit")
         .w(TRACK)
         .gap(8.0)
         .center_y()
-        .child(field_box(p, &s.hex, "#ff4f8b", false, |s: &mut Studio| &mut s.hex, |s: &mut Studio| s.apply_hex()))
-        .child(small_button(p, "hex-apply", "Apply", |s: &mut Studio| s.apply_hex()));
+        .child(field_box(
+            p,
+            &s.hex,
+            "#ff4f8b",
+            false,
+            |s: &mut Studio| &mut s.hex,
+            |s: &mut Studio| s.apply_hex(),
+        ))
+        .child(small_button(p, "hex-apply", "Apply", |s: &mut Studio| {
+            s.apply_hex()
+        }));
     vec![
         top,
-        setting(p, "hue", "Hue", "", slider(p, "hue-slider", "Hue", h / 360.0, hues, now, |s, x, save| {
-            let (_, sa, v) = shown_hsv(s);
-            s.set_hsv((x * 360.0, sa, v), save);
-        }), None),
-        setting(p, "saturation", "Saturation", "", slider(p, "saturation-slider", "Saturation", sa, sats, now, |s, x, save| {
-            let (h, _, v) = shown_hsv(s);
-            s.set_hsv((h, x, v), save);
-        }), None),
-        setting(p, "brightness", "Brightness", "", slider(p, "brightness-slider", "Brightness", v, vals, now, |s, x, save| {
-            let (h, sa, _) = shown_hsv(s);
-            s.set_hsv((h, sa, x), save);
-        }), None),
+        setting(
+            p,
+            "hue",
+            "Hue",
+            "",
+            slider(
+                p,
+                "hue-slider",
+                "Hue",
+                h / 360.0,
+                hues,
+                now,
+                |s, x, save| {
+                    let (_, sa, v) = shown_hsv(s);
+                    s.set_hsv((x * 360.0, sa, v), save);
+                },
+            ),
+            None,
+        ),
+        setting(
+            p,
+            "saturation",
+            "Saturation",
+            "",
+            slider(
+                p,
+                "saturation-slider",
+                "Saturation",
+                sa,
+                sats,
+                now,
+                |s, x, save| {
+                    let (h, _, v) = shown_hsv(s);
+                    s.set_hsv((h, x, v), save);
+                },
+            ),
+            None,
+        ),
+        setting(
+            p,
+            "brightness",
+            "Brightness",
+            "",
+            slider(
+                p,
+                "brightness-slider",
+                "Brightness",
+                v,
+                vals,
+                now,
+                |s, x, save| {
+                    let (h, sa, _) = shown_hsv(s);
+                    s.set_hsv((h, sa, x), save);
+                },
+            ),
+            None,
+        ),
         setting(p, "hex", "Hex", "", hex_edit, None),
     ]
 }
@@ -182,7 +310,15 @@ impl Studio {
     /// Switch to your own palette, starting from the icon's colours the
     /// first time.
     pub fn use_custom(&mut self) {
-        if self.cfg.desk.colors.iter().filter(|c| palette::parse_hex(c).is_some()).count() < CUSTOM_MIN {
+        if self
+            .cfg
+            .desk
+            .colors
+            .iter()
+            .filter(|c| palette::parse_hex(c).is_some())
+            .count()
+            < CUSTOM_MIN
+        {
             self.cfg.desk.colors = CUSTOM_START.iter().map(|c| c.to_string()).collect();
         }
         self.cfg.theme = CUSTOM.into();
@@ -194,7 +330,13 @@ impl Studio {
     /// Edit the custom palette's colour `i`.
     pub fn edit_paint(&mut self, i: usize) {
         self.paint = i;
-        let c = self.cfg.desk.colors.get(i).and_then(|c| palette::parse_hex(c)).unwrap_or([0xff, 0x4f, 0x8b]);
+        let c = self
+            .cfg
+            .desk
+            .colors
+            .get(i)
+            .and_then(|c| palette::parse_hex(c))
+            .unwrap_or([0xff, 0x4f, 0x8b]);
         self.hsv = palette::to_hsv(c);
         self.hex = TextEdit::new(palette::hex(c));
     }
@@ -235,9 +377,16 @@ impl Studio {
         if colors.len() >= CUSTOM_MAX {
             return;
         }
-        let last = colors.last().and_then(|c| palette::parse_hex(c)).unwrap_or([0xff, 0x4f, 0x8b]);
+        let last = colors
+            .last()
+            .and_then(|c| palette::parse_hex(c))
+            .unwrap_or([0xff, 0x4f, 0x8b]);
         let (h, s, v) = palette::to_hsv(last);
-        colors.push(palette::hex(palette::from_hsv(h + 50.0, s.max(0.5), v.max(0.7))));
+        colors.push(palette::hex(palette::from_hsv(
+            h + 50.0,
+            s.max(0.5),
+            v.max(0.7),
+        )));
         let at = colors.len() - 1;
         self.edit_paint(at);
         self.changed();

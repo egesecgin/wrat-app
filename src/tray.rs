@@ -95,7 +95,11 @@ fn update_title(newer: Option<&str>) -> String {
 /// The first item's title, with the main shortcut beside it.
 fn toggle_title(hint: &str) -> String {
     let title = ITEMS[0].1;
-    if hint.is_empty() { title.to_string() } else { format!("{title}   {hint}") }
+    if hint.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title}   {hint}")
+    }
 }
 
 impl Tray {
@@ -122,7 +126,9 @@ impl Tray {
     pub fn set_colors(&self, colors: Option<[[u8; 3]; 4]>) {
         #[cfg(target_os = "macos")]
         if let Ok(icon) = tray_icon::Icon::from_rgba(icon(36, inks(colors)), 36, 36) {
-            let _ = self.item.set_icon_with_as_template(Some(icon), colors.is_none());
+            let _ = self
+                .item
+                .set_icon_with_as_template(Some(icon), colors.is_none());
         }
         #[cfg(not(target_os = "macos"))]
         let _ = colors;
@@ -139,9 +145,14 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
     let (mut toggle, mut update) = (None, None);
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
         if SEPARATE.contains(&i) {
-            menu.append(&PredefinedMenuItem::separator()).map_err(|e| e.to_string())?;
+            menu.append(&PredefinedMenuItem::separator())
+                .map_err(|e| e.to_string())?;
         }
-        let title = if i == 0 { toggle_title(hint) } else { title.to_string() };
+        let title = if i == 0 {
+            toggle_title(hint)
+        } else {
+            title.to_string()
+        };
         let item = MenuItem::with_id(*id, title, true, None);
         menu.append(&item).map_err(|e| e.to_string())?;
         if i == 0 {
@@ -163,7 +174,12 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
         .with_icon_as_template(true)
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Tray { _item: Box::new(()), toggle: toggle.ok_or("the menu has no first item")?, update, item: tray })
+    Ok(Tray {
+        _item: Box::new(()),
+        toggle: toggle.ok_or("the menu has no first item")?,
+        update,
+        item: tray,
+    })
 }
 
 /// Windows and Linux: Rune's own tray. A click opens wrat, the menu does the
@@ -179,7 +195,13 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
         }
         menu.push(TrayItem::action(*id, *title));
     }
-    let spec = TraySpec::new("dev.wrat.desk", "wrat", TrayIcon::rgba(32, 32, icon(32, [[1.0; 3]; 4]))).tooltip("wrat").menu(menu);
+    let spec = TraySpec::new(
+        "dev.wrat.desk",
+        "wrat",
+        TrayIcon::rgba(32, 32, icon(32, [[1.0; 3]; 4])),
+    )
+    .tooltip("wrat")
+    .menu(menu);
     let tray = RuneTray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => on(Pick::Open),
         TrayEvent::Menu(id) => {
@@ -190,5 +212,7 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
         _ => {}
     })
     .map_err(|e| e.to_string())?;
-    Ok(Tray { _item: Box::new(tray) })
+    Ok(Tray {
+        _item: Box::new(tray),
+    })
 }

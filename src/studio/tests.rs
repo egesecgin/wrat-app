@@ -1,6 +1,6 @@
+use super::speech::{SYSTEM_DEFAULT, mic_options};
 use super::*;
 use rune::{Env, Mods, Runtime};
-use super::speech::{mic_options, SYSTEM_DEFAULT};
 use std::cell::Cell;
 
 /// The app's own window size.
@@ -39,7 +39,9 @@ fn window_sized(size: (f32, f32)) -> Runtime<Studio> {
 fn reveal(rt: &mut Runtime<Studio>, key: &str) -> (f32, f32) {
     let (w, h) = SIZE.with(Cell::get);
     for _ in 0..80 {
-        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key:?} on the page"));
+        let (x, y) = rt
+            .find(key)
+            .unwrap_or_else(|| panic!("no element {key:?} on the page"));
         let step = if y > h - 24.0 {
             -60.0
         } else if y < 24.0 {
@@ -85,11 +87,21 @@ fn the_sidebar_and_the_look_controls_do_what_they_say() {
     assert!(!rt.state.cfg.randomize);
     click(&mut rt, "mode-control/segments/stage");
     assert_eq!(rt.state.cfg.desk.mode, "stage");
-    assert!(rt.find("size-control/segments/large").is_none(), "capsule settings hide in display mode");
+    assert!(
+        rt.find("size-control/segments/large").is_none(),
+        "capsule settings hide in display mode"
+    );
     click(&mut rt, "mode-control/segments/pill");
     // And it was written: a fresh read sees the same look.
     let on_disk = Config::load();
-    assert_eq!((on_disk.desk.viz.as_str(), on_disk.theme.as_str(), on_disk.desk.mode.as_str()), ("bars", "ice", "pill"));
+    assert_eq!(
+        (
+            on_disk.desk.viz.as_str(),
+            on_disk.theme.as_str(),
+            on_disk.desk.mode.as_str()
+        ),
+        ("bars", "ice", "pill")
+    );
 }
 
 /// Nothing runs off the right edge, down to the smallest window.
@@ -97,13 +109,30 @@ fn the_sidebar_and_the_look_controls_do_what_they_say() {
 fn the_pages_fit_the_window() {
     for size in [REAL, SMALLEST] {
         let mut rt = window_sized(size);
-        for tab in ["home", "history", "look", "engine", "shortcuts", "cleanup", "access", "about"] {
+        for tab in [
+            "home",
+            "history",
+            "look",
+            "engine",
+            "shortcuts",
+            "cleanup",
+            "access",
+            "about",
+        ] {
             click(&mut rt, tab);
-            let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
-            assert!(page[0] + page[2] <= size.0 + 0.5, "{tab} at {size:?}: {page:?}");
+            let (page, _) = rt
+                .presented(&format!("content-{:?}", rt.state.tab))
+                .expect("page");
+            assert!(
+                page[0] + page[2] <= size.0 + 0.5,
+                "{tab} at {size:?}: {page:?}"
+            );
             if matches!(tab, "home" | "look") {
                 let (graph, _) = rt.presented("preview-graph").expect("graph");
-                assert!(graph[0] + graph[2] <= page[0] + page[2] - 20.0, "{tab} graph at {size:?}: {graph:?} in {page:?}");
+                assert!(
+                    graph[0] + graph[2] <= page[0] + page[2] - 20.0,
+                    "{tab} graph at {size:?}: {graph:?} in {page:?}"
+                );
                 assert!(graph[2] > 200.0);
             }
         }
@@ -117,7 +146,15 @@ fn the_recorder_takes_any_key() {
     click(&mut rt, "recorder1");
     assert_eq!(rt.state.capturing, Some(1));
     // cmd+shift+K: a terminal never sees the cmd.
-    press(&mut rt, Key::Command('k'), Mods { cmd: true, shift: true, ..Mods::default() });
+    press(
+        &mut rt,
+        Key::Command('k'),
+        Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        },
+    );
     assert_eq!(rt.state.capturing, None);
     if cfg!(target_os = "macos") {
         assert_eq!(rt.state.cfg.hotkey_desktop.as_deref(), Some("cmd+shift+k"));
@@ -130,7 +167,14 @@ fn the_recorder_takes_any_key() {
     press(&mut rt, Key::Text("j".into()), Mods::default());
     assert_eq!(rt.state.cfg.hotkey_command.as_deref(), Some("j"));
     click(&mut rt, "recorder3");
-    press(&mut rt, Key::Right, Mods { alt: true, ..Mods::default() });
+    press(
+        &mut rt,
+        Key::Right,
+        Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    );
     assert_eq!(rt.state.cfg.hotkey_command.as_deref(), Some("alt+right"));
     // Esc leaves it as it was; rebinding a combo moves it between slots.
     click(&mut rt, "recorder3");
@@ -142,7 +186,11 @@ fn the_recorder_takes_any_key() {
     assert_eq!(rt.state.cfg.hotkey_command.as_deref(), Some("f18"));
     assert_eq!(rt.state.cfg.hotkey_both, None, "one combo, one job");
     // Every saved shortcut is one the listener can parse back.
-    for slot in [&rt.state.cfg.hotkey, &rt.state.cfg.hotkey_desktop, &rt.state.cfg.hotkey_command] {
+    for slot in [
+        &rt.state.cfg.hotkey,
+        &rt.state.cfg.hotkey_desktop,
+        &rt.state.cfg.hotkey_command,
+    ] {
         assert!(slot.as_deref().and_then(Combo::parse).is_some(), "{slot:?}");
     }
     // The boxes line up whether or not a row has a remove button.
@@ -200,10 +248,16 @@ fn instructions_work_at_the_real_window_size() {
         let (block, _) = rt.presented("instructions-block").unwrap();
         // As wide as its card, with room for a few lines.
         assert!(field[2] > block[2] - 40.0, "field {field:?} in {block:?}");
-        assert!(input[2] > field[2] - 30.0, "text {input:?} in field {field:?}");
+        assert!(
+            input[2] > field[2] - 30.0,
+            "text {input:?} in field {field:?}"
+        );
         assert!(field[3] >= 60.0, "field {field:?}");
         // The buttons sit below it, not on it.
-        assert!(save[1] >= field[1] + field[3] + 4.0, "save {save:?} under field {field:?}");
+        assert!(
+            save[1] >= field[1] + field[3] + 4.0,
+            "save {save:?} under field {field:?}"
+        );
         // A click near the field's corner, away from any text, still focuses it.
         let (x, y) = (field[0] + field[2] - 6.0, field[1] + field[3] - 6.0);
         rt.pointer_down(x, y);
@@ -242,7 +296,10 @@ fn free_providers_take_a_key_and_list_free_models() {
     let (row, _) = rt.presented("free-tier").unwrap();
     for id in ["groq", "gemini", "openrouter", "nvidia", "mistral"] {
         let (chip, _) = rt.presented(&format!("run-on-{id}")).unwrap();
-        assert!(chip[1] >= row[1] && chip[1] + chip[3] <= row[1] + row[3], "{id} is under the free tier");
+        assert!(
+            chip[1] >= row[1] && chip[1] + chip[3] <= row[1] + row[3],
+            "{id} is under the free tier"
+        );
     }
     click(&mut rt, "run-on-openrouter");
     assert_eq!(rt.state.cfg.polish.backend, "openrouter");
@@ -252,11 +309,17 @@ fn free_providers_take_a_key_and_list_free_models() {
     rt.paste("sk-or-test");
     rt.frame(1.0 / 60.0);
     click(&mut rt, "polish-key-row/save");
-    assert_eq!(rt.state.cfg.api_keys.get("openrouter").map(String::as_str), Some("sk-or-test"));
+    assert_eq!(
+        rt.state.cfg.api_keys.get("openrouter").map(String::as_str),
+        Some("sk-or-test")
+    );
     assert!(rt.find("polish-key-row").is_none());
     assert!(rt.find("polish-key-set").is_some());
     click(&mut rt, "change-key");
-    assert!(rt.find("polish-key-row").is_some(), "a saved key can be replaced");
+    assert!(
+        rt.find("polish-key-row").is_some(),
+        "a saved key can be replaced"
+    );
     // Only OpenRouter has the filter.
     click(&mut rt, "run-on-groq");
     assert!(rt.find("free-only").is_none());
@@ -267,14 +330,26 @@ fn permissions_have_a_page_of_their_own() {
     let mut rt = window();
     click(&mut rt, "access");
     assert_eq!(rt.state.tab, Tab::Access);
-    for key in ["mic-state", "ax-state", "sys-state", "allow-sys", "open-sys", "reset-access"] {
+    for key in [
+        "mic-state",
+        "ax-state",
+        "sys-state",
+        "allow-sys",
+        "open-sys",
+        "reset-access",
+    ] {
         assert!(rt.find(key).is_some(), "{key}");
     }
     // Whatever is missing is named on the first page, one click from here.
     rt.state.probe_access = || (State::NotAsked, false);
     rt.state.cfg.auto_paste = true;
     click(&mut rt, "home");
-    assert_eq!(rt.find("fix-access").is_some(), cfg!(target_os = "macos"), "missing: {:?}", rt.state.access_missing());
+    assert_eq!(
+        rt.find("fix-access").is_some(),
+        cfg!(target_os = "macos"),
+        "missing: {:?}",
+        rt.state.access_missing()
+    );
     click(&mut rt, "fix-access");
     assert_eq!(rt.state.tab, Tab::Access);
     // And once it is allowed, the first page says nothing about it.
@@ -300,7 +375,10 @@ fn the_newer_settings_flip() {
     assert!(rt.state.cfg.double_tap_lock);
     click(&mut rt, "hold");
     assert!(!rt.state.cfg.push_to_talk());
-    assert!(rt.find("lock").is_none(), "nothing to lock without hold to talk");
+    assert!(
+        rt.find("lock").is_none(),
+        "nothing to lock without hold to talk"
+    );
 }
 
 #[test]
@@ -327,7 +405,10 @@ fn history_keeps_whatever_number_of_days_is_set() {
     let mut rt = window();
     rt.state.cfg.keep_days = 14;
     click(&mut rt, "history");
-    assert!(rt.find("keep-for-control/segments/14").is_some(), "14 days shows as 14 days");
+    assert!(
+        rt.find("keep-for-control/segments/14").is_some(),
+        "14 days shows as 14 days"
+    );
     assert!(rt.find("keep-for-control/segments/30").is_some());
 }
 
@@ -335,8 +416,14 @@ fn history_keeps_whatever_number_of_days_is_set() {
 fn clean_up_shows_what_its_backend_needs() {
     let mut rt = window();
     click(&mut rt, "cleanup");
-    assert!(rt.find("polish-model-pick").is_none(), "off: nothing to choose");
-    assert!(rt.find("voice/header/tag").is_some(), "off says so on how it writes");
+    assert!(
+        rt.find("polish-model-pick").is_none(),
+        "off: nothing to choose"
+    );
+    assert!(
+        rt.find("voice/header/tag").is_some(),
+        "off says so on how it writes"
+    );
     // Every provider is in sight; a click turns the rewrite on.
     click(&mut rt, "run-on-ollama");
     assert_eq!(rt.state.cfg.polish.backend, "ollama");
@@ -352,7 +439,10 @@ fn clean_up_shows_what_its_backend_needs() {
     assert!(rt.find("url-row").is_some());
     assert!(rt.find("polish-model-pick").is_some());
     assert!(rt.find("try").is_some());
-    assert!(rt.find("no-models").is_none(), "nothing to say before there is an address");
+    assert!(
+        rt.find("no-models").is_none(),
+        "nothing to say before there is an address"
+    );
     // A cloud backend with no key asks for one; with one it doesn't.
     rt.state.cfg.polish.backend = "groq".into();
     click(&mut rt, "cleanup"); // re-run the view on the changed state
@@ -370,11 +460,18 @@ fn clean_up_shows_what_its_backend_needs() {
 #[test]
 fn no_engine_chosen_means_the_one_wrat_picks() {
     let mut rt = window();
-    assert!(rt.state.cfg.engine.is_empty(), "the default config chooses none");
+    assert!(
+        rt.state.cfg.engine.is_empty(),
+        "the default config chooses none"
+    );
     let id = rt.state.engine_id();
     assert!(engine::ENGINES.contains(&id.as_str()), "{id:?}");
     assert_ne!(engine::label(&id), "unknown");
-    assert_eq!(wrat_core::take::TakeJob::from_cfg(&rt.state.cfg, "x.wav".into(), None, false).engine, id, "a take makes the same pick");
+    assert_eq!(
+        wrat_core::take::TakeJob::from_cfg(&rt.state.cfg, "x.wav".into(), None, false).engine,
+        id,
+        "a take makes the same pick"
+    );
     click(&mut rt, "engine");
     assert!(rt.find("engine-pick").is_some());
     // One this version doesn't know is treated the same way.
@@ -391,18 +488,25 @@ fn a_missing_engine_says_what_to_run() {
     rt.state.cfg.api_keys.remove("groq");
     if std::env::var("GROQ_API_KEY").is_err() {
         click(&mut rt, "engine");
-        assert!(rt.find("get-key").is_some(), "a cloud engine links to its key page");
+        assert!(
+            rt.find("get-key").is_some(),
+            "a cloud engine links to its key page"
+        );
         assert!(rt.find("key-row").is_some());
         click(&mut rt, "home");
         assert!(rt.find("engine-missing/fix/open-link").is_some());
     }
     // A local engine that isn't installed: its command, whole, on one line.
     for local in ["parakeet", "mlx", "whispercpp", "whistle"] {
-        let Err(m) = engine::check(local, None) else { continue };
+        let Err(m) = engine::check(local, None) else {
+            continue;
+        };
         let Some(command) = m.command else { continue };
         rt.state.cfg.engine = local.into();
         click(&mut rt, "home");
-        let (chip, _) = rt.presented("command-text").unwrap_or_else(|| panic!("{local}: no command for {command:?}"));
+        let (chip, _) = rt
+            .presented("command-text")
+            .unwrap_or_else(|| panic!("{local}: no command for {command:?}"));
         assert!(chip[3] < 20.0, "{local}: {command:?} wraps: {chip:?}");
         assert!(chip[0] + chip[2] <= SMALLEST.0, "{local}: {chip:?}");
     }
@@ -432,7 +536,11 @@ fn styles_go_by_their_names() {
     let mut rt = window();
     click(&mut rt, "cleanup");
     for label in polish::STYLE_LABELS {
-        assert!(rt.find(&format!("style-{}", label.id)).is_some(), "{}", label.id);
+        assert!(
+            rt.find(&format!("style-{}", label.id)).is_some(),
+            "{}",
+            label.id
+        );
     }
 }
 
@@ -440,14 +548,21 @@ fn styles_go_by_their_names() {
 /// empty (or repeated) id makes Rune refuse the whole menu, which is how the
 /// microphone menu never opened.
 fn opened(rt: &Runtime<Studio>, key: &str) -> PopupMenu {
-    let menu = rt.popup_menu().unwrap_or_else(|| panic!("{key}: no menu opened")).clone();
+    let menu = rt
+        .popup_menu()
+        .unwrap_or_else(|| panic!("{key}: no menu opened"))
+        .clone();
     let dump = format!("{menu:?}");
-    assert!(!dump.contains("id: \"\""), "{key}: an item has an empty id: {dump}");
+    assert!(
+        !dump.contains("id: \"\""),
+        "{key}: an item has an empty id: {dump}"
+    );
     menu
 }
 
 fn pick(rt: &mut Runtime<Studio>, id: &str) {
-    rt.resolve_popup(Some(id)).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+    rt.resolve_popup(Some(id))
+        .unwrap_or_else(|e| panic!("{id}: {e:?}"));
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
     }
@@ -459,13 +574,20 @@ fn the_microphone_menu_opens_and_its_choice_is_saved() {
     click(&mut rt, "engine");
     click(&mut rt, "mic-pick");
     let menu = opened(&rt, "mic-pick");
-    assert!(menu.find(SYSTEM_DEFAULT).is_some(), "System default is a choice");
+    assert!(
+        menu.find(SYSTEM_DEFAULT).is_some(),
+        "System default is a choice"
+    );
     // A microphone this machine has, when it has one.
     if let Some(device) = rt.state.devices.first().cloned() {
         assert!(menu.find(&device).is_some());
         pick(&mut rt, &device);
         assert_eq!(rt.state.cfg.device.as_deref(), Some(device.as_str()));
-        assert_eq!(Config::load().device.as_deref(), Some(device.as_str()), "written to the settings file");
+        assert_eq!(
+            Config::load().device.as_deref(),
+            Some(device.as_str()),
+            "written to the settings file"
+        );
         click(&mut rt, "mic-pick");
         opened(&rt, "mic-pick");
     }
@@ -474,7 +596,13 @@ fn the_microphone_menu_opens_and_its_choice_is_saved() {
     assert_eq!(Config::load().device, None);
     // Any name the system gives, once each, and never an empty id.
     let options = mic_options(&["USB Mic".into(), String::new(), "USB Mic".into()]);
-    assert_eq!(options.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), [SYSTEM_DEFAULT, "USB Mic"]);
+    assert_eq!(
+        options
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        [SYSTEM_DEFAULT, "USB Mic"]
+    );
 }
 
 /// Every picker in the window opens a menu Rune will show.
@@ -482,9 +610,20 @@ fn the_microphone_menu_opens_and_its_choice_is_saved() {
 fn every_menu_opens() {
     let mut rt = window();
     rt.state.cfg.polish.backend = "ollama".into();
-    for (tab, key) in [("engine", "engine-pick"), ("engine", "model-pick"), ("engine", "lang-pick"), ("engine", "mic-pick"), ("look", "done-pick"), ("cleanup", "translate-pick")] {
+    for (tab, key) in [
+        ("engine", "engine-pick"),
+        ("engine", "model-pick"),
+        ("engine", "lang-pick"),
+        ("engine", "mic-pick"),
+        ("look", "done-pick"),
+        ("cleanup", "translate-pick"),
+    ] {
         // On-device engines list their models in the library instead.
-        rt.state.cfg.engine = if key == "model-pick" { "groq".into() } else { String::new() };
+        rt.state.cfg.engine = if key == "model-pick" {
+            "groq".into()
+        } else {
+            String::new()
+        };
         click(&mut rt, tab);
         click(&mut rt, key);
         opened(&rt, key);
@@ -507,19 +646,29 @@ fn listening() -> (Runtime<Studio>, std::sync::mpsc::Receiver<Cmd>) {
 }
 
 fn files_sent(rx: &std::sync::mpsc::Receiver<Cmd>) -> Vec<std::path::PathBuf> {
-    rx.try_iter().filter_map(|c| if let Cmd::Files(f) = c { Some(f) } else { None }).flatten().collect()
+    rx.try_iter()
+        .filter_map(|c| if let Cmd::Files(f) = c { Some(f) } else { None })
+        .flatten()
+        .collect()
 }
 
 #[test]
 fn files_dropped_on_any_page_are_transcribed() {
     let (mut rt, rx) = listening();
-    let files = vec![std::path::PathBuf::from("/tmp/a.m4a"), std::path::PathBuf::from("/tmp/b.mp4")];
+    let files = vec![
+        std::path::PathBuf::from("/tmp/a.m4a"),
+        std::path::PathBuf::from("/tmp/b.mp4"),
+    ];
     for tab in ["history", "engine", "cleanup", "look"] {
         click(&mut rt, tab);
         rt.drop_files(files.clone(), Some((REAL.0 * 0.6, REAL.1 * 0.5)));
         rt.frame(1.0 / 60.0);
         assert_eq!(files_sent(&rx), files, "dropped on {tab}");
-        assert_eq!(rt.state.tab, Tab::Home, "the Dictate page shows them going through");
+        assert_eq!(
+            rt.state.tab,
+            Tab::Home,
+            "the Dictate page shows them going through"
+        );
     }
     // Dropped on the sidebar too.
     rt.drop_files(files.clone(), Some((40.0, 300.0)));
@@ -533,22 +682,40 @@ fn transcribe_a_file_opens_the_file_picker() {
     click(&mut rt, "transcribe-file");
     let (kind, options) = rt.file_dialog().expect("a file dialog");
     assert_eq!(kind, rune::FileDialogKind::Open);
-    assert!(options.filters.iter().any(|(_, exts)| exts.iter().any(|e| e == "mp4") && exts.iter().any(|e| e == "m4a")));
-    rt.resolve_file_dialog(Some("/tmp/talk.mov".into())).unwrap();
+    assert!(
+        options
+            .filters
+            .iter()
+            .any(|(_, exts)| exts.iter().any(|e| e == "mp4") && exts.iter().any(|e| e == "m4a"))
+    );
+    rt.resolve_file_dialog(Some("/tmp/talk.mov".into()))
+        .unwrap();
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(files_sent(&rx), vec![std::path::PathBuf::from("/tmp/talk.mov")]);
+    assert_eq!(
+        files_sent(&rx),
+        vec![std::path::PathBuf::from("/tmp/talk.mov")]
+    );
 }
 
 /// A file going through, and what came of the last one, on Dictate.
 #[test]
 fn a_file_shows_its_progress_and_can_be_cancelled() {
     let (mut rt, rx) = listening();
-    rt.state.status.file = Some(crate::session::FileStatus { name: "meeting.mp4".into(), stage: FileStage::Transcribing, index: 1, total: 3 });
+    rt.state.status.file = Some(crate::session::FileStatus {
+        name: "meeting.mp4".into(),
+        stage: FileStage::Transcribing,
+        index: 1,
+        total: 3,
+    });
     rt.state.status.file_problem = Some("notes.pdf is not an audio or video file".into());
     click(&mut rt, "home");
-    assert!(rt.find("file-name").is_some() && rt.find("file-stage").is_some() && rt.find("file-problem").is_some());
+    assert!(
+        rt.find("file-name").is_some()
+            && rt.find("file-stage").is_some()
+            && rt.find("file-problem").is_some()
+    );
     click(&mut rt, "cancel-file");
     assert!(rx.try_iter().any(|c| matches!(c, Cmd::CancelFiles)));
     rt.state.status.file = None;
@@ -609,7 +776,13 @@ fn with_history(texts: &[&str]) -> Runtime<Studio> {
         texts
             .iter()
             .enumerate()
-            .map(|(i, t)| wrat_core::history::Entry { text: t.to_string(), timestamp: now - (n - i as u64) * 60, engine: "parakeet".into(), model: String::new(), audio: None })
+            .map(|(i, t)| wrat_core::history::Entry {
+                text: t.to_string(),
+                timestamp: now - (n - i as u64) * 60,
+                engine: "parakeet".into(),
+                model: String::new(),
+                audio: None,
+            })
             .collect(),
     );
     rt.state.copy = fake_copy;
@@ -621,26 +794,55 @@ fn with_history(texts: &[&str]) -> Runtime<Studio> {
 
 fn type_text(rt: &mut Runtime<Studio>, typed: &str) {
     for c in typed.chars() {
-        rt.key(KeyEvent { key: Key::Text(c.to_string()), mods: Mods::default() });
+        rt.key(KeyEvent {
+            key: Key::Text(c.to_string()),
+            mods: Mods::default(),
+        });
         rt.frame(1.0 / 60.0);
     }
 }
 
 fn texts_shown(rt: &Runtime<Studio>) -> Vec<String> {
-    rt.state.hits.ids.iter().take(rt.state.show).filter_map(|&id| rt.state.index.get(id)).map(|e| e.text.clone()).collect()
+    rt.state
+        .hits
+        .ids
+        .iter()
+        .take(rt.state.show)
+        .filter_map(|&id| rt.state.index.get(id))
+        .map(|e| e.text.clone())
+        .collect()
 }
 
 #[test]
 fn history_is_searched_as_you_type_from_any_page() {
-    let mut rt = with_history(&["The budget meeting moved to Thursday", "Lunch with Zoë at the café", "Send Anna the budget", "Groceries: milk, bread"]);
+    let mut rt = with_history(&[
+        "The budget meeting moved to Thursday",
+        "Lunch with Zoë at the café",
+        "Send Anna the budget",
+        "Groceries: milk, bread",
+    ]);
     // ⌘F on another page: History, with the field taking the keys.
     assert_eq!(rt.state.tab, Tab::Home);
-    press(&mut rt, Key::Command('f'), Mods { cmd: true, ..Mods::default() });
+    press(
+        &mut rt,
+        Key::Command('f'),
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    );
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.tab, Tab::History);
     assert!(rt.state.find.focused, "the field has the keys");
     type_text(&mut rt, "bud");
-    assert_eq!(texts_shown(&rt), ["Send Anna the budget", "The budget meeting moved to Thursday"], "newest first");
+    assert_eq!(
+        texts_shown(&rt),
+        [
+            "Send Anna the budget",
+            "The budget meeting moved to Thursday"
+        ],
+        "newest first"
+    );
     type_text(&mut rt, "get thursday");
     assert_eq!(texts_shown(&rt), ["The budget meeting moved to Thursday"]);
     assert!(rt.find("entry0/text").is_some() && rt.find("entry1").is_none());
@@ -666,7 +868,10 @@ fn history_is_searched_as_you_type_from_any_page() {
     press(&mut rt, Key::Up, Mods::default());
     assert_eq!(rt.state.selected, 1);
     press(&mut rt, Key::Enter, Mods::default());
-    assert_eq!(*COPIED.lock().unwrap(), ["Groceries: milk, bread", "Send Anna the budget"]);
+    assert_eq!(
+        *COPIED.lock().unwrap(),
+        ["Groceries: milk, bread", "Send Anna the budget"]
+    );
     // The filters narrow it down.
     click(&mut rt, "origin-files");
     assert!(rt.state.hits.ids.is_empty());
@@ -687,7 +892,10 @@ fn edit_selection_says_when_it_needs_a_rewrite() {
     rt.state.cfg.polish.backend = "ollama".into();
     click(&mut rt, "shortcuts");
     assert_eq!(about(&rt), "say how to change the selected text");
-    assert_eq!(super::shortcuts::slot_about(&rt.state, 0, SLOTS[0].1), SLOTS[0].1);
+    assert_eq!(
+        super::shortcuts::slot_about(&rt.state, 0, SLOTS[0].1),
+        SLOTS[0].1
+    );
 }
 
 #[test]
@@ -699,15 +907,28 @@ fn search_history_is_a_shortcut_the_menu_and_never_a_take() {
     click(&mut rt, "recorder4");
     press(&mut rt, Key::Function(17), Mods::default());
     assert_eq!(rt.state.cfg.hotkey_search.as_deref(), Some("f17"));
-    assert!(rt.state.cfg.hotkeys().contains(&("f17".to_string(), Some(hotkeys::SEARCH))), "the listener hears it");
+    assert!(
+        rt.state
+            .cfg
+            .hotkeys()
+            .contains(&("f17".to_string(), Some(hotkeys::SEARCH))),
+        "the listener hears it"
+    );
     click(&mut rt, "clear4");
     assert_eq!(rt.state.cfg.hotkey_search, None);
     assert!(crate::tray::has_item("search"));
     // Pressed, it goes to the window, not to the recorder.
     let (tx, rx) = std::sync::mpsc::channel();
-    assert!(route(hotkeys::Fired::Press(Some(hotkeys::SEARCH)), &tx, None));
+    assert!(route(
+        hotkeys::Fired::Press(Some(hotkeys::SEARCH)),
+        &tx,
+        None
+    ));
     assert!(route(hotkeys::Fired::Press(None), &tx, None));
-    assert!(matches!(rx.try_recv(), Ok(Cmd::Fired(hotkeys::Fired::Press(None)))));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Cmd::Fired(hotkeys::Fired::Press(None)))
+    ));
     assert!(rx.try_recv().is_err());
 }
 
@@ -720,13 +941,19 @@ fn about_shows_the_version_and_the_update_controls() {
         click(&mut rt, "about");
         assert_eq!(rt.state.tab, Tab::About);
         assert!(rt.state.update.line().contains(crate::update::VERSION));
-        assert!(rt.find("check-now").is_some(), "nothing found yet: Check now");
+        assert!(
+            rt.find("check-now").is_some(),
+            "nothing found yet: Check now"
+        );
         for key in ["open-source", "open-licence", "open-third-party"] {
             reveal(&mut rt, key);
         }
 
         // Both switches flip their setting; installing by itself needs checking.
-        assert!(rt.state.cfg.updates.check && rt.state.cfg.updates.install, "both on by default");
+        assert!(
+            rt.state.cfg.updates.check && rt.state.cfg.updates.install,
+            "both on by default"
+        );
         click(&mut rt, "auto-install");
         assert!(!rt.state.cfg.updates.install);
         click(&mut rt, "auto-check");
@@ -776,7 +1003,10 @@ fn a_custom_palette_is_built_saved_and_painted() {
     use wrat_core::palette::{self, CUSTOM};
     let mut rt = window();
     click(&mut rt, "look");
-    assert!(rt.find("hue-slider").is_none(), "the editor shows only for a custom palette");
+    assert!(
+        rt.find("hue-slider").is_none(),
+        "the editor shows only for a custom palette"
+    );
     click(&mut rt, "swatches/custom");
     assert_eq!(rt.state.cfg.theme, CUSTOM);
     assert_eq!(rt.state.cfg.desk.colors.len(), 4);
@@ -792,18 +1022,41 @@ fn a_custom_palette_is_built_saved_and_painted() {
     }
     let yellow = srgb([0xff, 0xe0, 0x66]);
     let els = rt.elements();
-    let chip = els.iter().find(|e| e.role == "radio" && e.label.as_deref() == Some("Wave")).expect("the chosen view's chip");
+    let chip = els
+        .iter()
+        .find(|e| e.role == "radio" && e.label.as_deref() == Some("Wave"))
+        .expect("the chosen view's chip");
     assert_eq!(chip.fill, yellow, "the selected chip is in the accent");
-    let words = els.iter().find(|e| e.text.as_deref() == Some("Wave")).expect("the chip's words");
-    assert_eq!(words.text_color, Some(srgb([0, 0, 0])), "dark text on a pale accent");
+    let words = els
+        .iter()
+        .find(|e| e.text.as_deref() == Some("Wave"))
+        .expect("the chip's words");
+    assert_eq!(
+        words.text_color,
+        Some(srgb([0, 0, 0])),
+        "dark text on a pale accent"
+    );
     let pal = palette::of(&rt.state.cfg);
-    let bar = els.iter().find(|e| e.path.contains("brand") && e.key.as_deref() == Some("bar0")).expect("the logo's first bar");
-    assert!([crate::capsule::marks(&pal, true)[0], crate::capsule::marks(&pal, false)[0]].contains(&bar.fill), "the logo follows the palette");
+    let bar = els
+        .iter()
+        .find(|e| e.path.contains("brand") && e.key.as_deref() == Some("bar0"))
+        .expect("the logo's first bar");
+    assert!(
+        [
+            crate::capsule::marks(&pal, true)[0],
+            crate::capsule::marks(&pal, false)[0]
+        ]
+        .contains(&bar.fill),
+        "the logo follows the palette"
+    );
 
     // The record button on the Dictate page, too.
     click(&mut rt, "home");
     let els = rt.elements();
-    let label = els.iter().find(|e| e.key.as_deref() == Some("record-label")).expect("the record button's words");
+    let label = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("record-label"))
+        .expect("the record button's words");
     assert_eq!(label.text_color, Some(srgb([0, 0, 0])));
     click(&mut rt, "look");
 
@@ -814,7 +1067,10 @@ fn a_custom_palette_is_built_saved_and_painted() {
         rt.frame(1.0 / 60.0);
     }
     let els = rt.elements();
-    let words = els.iter().find(|e| e.text.as_deref() == Some("Wave")).expect("the chip's words");
+    let words = els
+        .iter()
+        .find(|e| e.text.as_deref() == Some("Wave"))
+        .expect("the chip's words");
     assert_eq!(words.text_color, Some(srgb([255, 255, 255])));
 
     // Fewer colours, then one more again.
@@ -838,7 +1094,10 @@ fn a_custom_palette_is_built_saved_and_painted() {
     let after = rt.state.cfg.desk.colors[3].clone();
     assert_ne!(after, before, "the hue moved");
     let (h, _, _) = palette::to_hsv(palette::parse_hex(&after).unwrap());
-    assert!((h - 240.0).abs() < 25.0, "two thirds along is blue, got hue {h}");
+    assert!(
+        (h - 240.0).abs() < 25.0,
+        "two thirds along is blue, got hue {h}"
+    );
 
     // The menu-bar icon can take the colours too.
     if cfg!(target_os = "macos") {
@@ -860,11 +1119,25 @@ fn the_palettes_and_the_editor_fit_the_smallest_window() {
     let mut rt = window_sized(SMALLEST);
     click(&mut rt, "look");
     click(&mut rt, "swatches/custom");
-    let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
-    for key in ["graphite", "custom", "hue-slider", "hex-apply", "custom-colors", "remove-paint"] {
+    let (page, _) = rt
+        .presented(&format!("content-{:?}", rt.state.tab))
+        .expect("page");
+    for key in [
+        "graphite",
+        "custom",
+        "hue-slider",
+        "hex-apply",
+        "custom-colors",
+        "remove-paint",
+    ] {
         reveal(&mut rt, key);
-        let (r, _) = rt.presented(key).unwrap_or_else(|| panic!("{key} is not shown"));
-        assert!(r[0] + r[2] <= page[0] + page[2] + 0.5, "{key} runs off: {r:?} in {page:?}");
+        let (r, _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} is not shown"));
+        assert!(
+            r[0] + r[2] <= page[0] + page[2] + 0.5,
+            "{key} runs off: {r:?} in {page:?}"
+        );
     }
 }
 
@@ -885,7 +1158,13 @@ fn stand_in(body: Vec<u8>, slow: bool) -> String {
             std::thread::spawn(move || {
                 let mut req = [0u8; 2048];
                 let _ = s.read(&mut req);
-                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
                 for chunk in body.chunks(8192) {
                     if s.write_all(chunk).is_err() {
                         return;
@@ -937,9 +1216,18 @@ fn a_model_downloads_with_progress_and_is_then_in_use() {
     let mut rt = speech_page("whispercpp");
     let dest = library::whisper_cpp_path(MODEL);
     let _ = std::fs::remove_file(&dest);
-    assert!(rt.find("library").is_some(), "on-device engines list their models");
+    assert!(
+        rt.find("library").is_some(),
+        "on-device engines list their models"
+    );
     let (body, sha) = fake_model(600_000);
-    let file = File { url: stand_in(body.clone(), true), sha256: sha, bytes: body.len() as u64, dest: dest.clone(), executable: false };
+    let file = File {
+        url: stand_in(body.clone(), true),
+        sha256: sha,
+        bytes: body.len() as u64,
+        dest: dest.clone(),
+        executable: false,
+    };
     rt.update(|s, _| s.download = Some(engine::Download::spawn("whispercpp", MODEL, vec![file])));
     rt.frame(1.0 / 60.0);
     // While it runs, its row has a progress bar and a cancel.
@@ -950,11 +1238,19 @@ fn a_model_downloads_with_progress_and_is_then_in_use() {
     assert!(rt.state.note.contains("ready"), "{}", rt.state.note);
     rt.frame(1.0 / 60.0);
     assert!(rt.find("in-use").is_some());
-    assert_eq!(Config::load().models.get("whispercpp").map(String::as_str), Some(MODEL), "the choice is saved");
+    assert_eq!(
+        Config::load().models.get("whispercpp").map(String::as_str),
+        Some(MODEL),
+        "the choice is saved"
+    );
     // Deleted, it is a download again.
     rt.state.delete_model("whispercpp", MODEL);
     assert!(!dest.exists());
-    assert!(library::list("whispercpp").iter().any(|m| m.id == MODEL && !m.ready()));
+    assert!(
+        library::list("whispercpp")
+            .iter()
+            .any(|m| m.id == MODEL && !m.ready())
+    );
 }
 
 #[test]
@@ -964,7 +1260,13 @@ fn a_bad_download_is_one_line_with_a_retry_and_nothing_to_select() {
     let _ = std::fs::remove_file(&dest);
     let (body, _) = fake_model(100_000);
     let (_, wrong) = fake_model(10);
-    let file = File { url: stand_in(body.clone(), false), sha256: wrong, bytes: body.len() as u64, dest: dest.clone(), executable: false };
+    let file = File {
+        url: stand_in(body.clone(), false),
+        sha256: wrong,
+        bytes: body.len() as u64,
+        dest: dest.clone(),
+        executable: false,
+    };
     rt.update(|s, _| s.download = Some(engine::Download::spawn("whispercpp", MODEL, vec![file])));
     until_downloaded(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -981,9 +1283,22 @@ fn cancel_midway_leaves_nothing_selectable() {
     let dest = library::whisper_cpp_path(MODEL);
     let _ = std::fs::remove_file(&dest);
     let (body, sha) = fake_model(3_000_000);
-    let file = File { url: stand_in(body.clone(), true), sha256: sha, bytes: body.len() as u64, dest: dest.clone(), executable: false };
+    let file = File {
+        url: stand_in(body.clone(), true),
+        sha256: sha,
+        bytes: body.len() as u64,
+        dest: dest.clone(),
+        executable: false,
+    };
     rt.update(|s, _| s.download = Some(engine::Download::spawn("whispercpp", MODEL, vec![file])));
-    while rt.state.download.as_ref().and_then(|d| d.progress()).unwrap_or(0.0) < 0.05 {
+    while rt
+        .state
+        .download
+        .as_ref()
+        .and_then(|d| d.progress())
+        .unwrap_or(0.0)
+        < 0.05
+    {
         rt.frame(1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -991,16 +1306,28 @@ fn cancel_midway_leaves_nothing_selectable() {
     until_downloaded(&mut rt);
     assert!(rt.state.lib.failed.is_none(), "a cancel is not a failure");
     assert!(!dest.exists());
-    let left: Vec<_> = std::fs::read_dir(library::root()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains(MODEL)).collect();
+    let left: Vec<_> = std::fs::read_dir(library::root())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().contains(MODEL))
+        .collect();
     assert!(left.is_empty(), "left behind: {left:?}");
     assert_ne!(rt.state.cfg.model_for("whispercpp"), MODEL);
-    assert!(library::list("whispercpp").iter().any(|m| m.id == MODEL && !m.ready()));
+    assert!(
+        library::list("whispercpp")
+            .iter()
+            .any(|m| m.id == MODEL && !m.ready())
+    );
 }
 
 #[test]
 fn a_cloud_engine_takes_a_key_with_a_way_to_get_one() {
     let mut rt = speech_page("groq");
-    assert!(rt.find("library").is_none(), "cloud engines have no downloads");
+    assert!(
+        rt.find("library").is_none(),
+        "cloud engines have no downloads"
+    );
     assert!(rt.find("key-row").is_some() && rt.find("get-key").is_some());
     rt.update(|s, _| drop(s.cfg.api_keys.insert("groq".into(), "test-key".into())));
     rt.frame(1.0 / 60.0);
@@ -1014,7 +1341,11 @@ fn the_first_run_setup_walks_four_steps_and_can_be_skipped() {
     rt.state.cfg.engine = String::new();
     rt.update(|s, _| s.open_setup());
     rt.frame(1.0 / 60.0);
-    assert!(rt.find("setup-step0").is_some() && rt.find("mic").is_some() && rt.find("sidebar").is_none());
+    assert!(
+        rt.find("setup-step0").is_some()
+            && rt.find("mic").is_some()
+            && rt.find("sidebar").is_none()
+    );
     click(&mut rt, "next");
     assert_eq!(rt.state.setup, Some(1));
     // The recommended model is first, and nothing to continue with yet.
@@ -1044,7 +1375,10 @@ fn the_first_run_setup_walks_four_steps_and_can_be_skipped() {
     assert!(rt.find("transcript").is_some());
     click(&mut rt, "finish");
     assert_eq!(rt.state.setup, None);
-    assert_eq!(rt.state.cfg.engine, engine, "the engine of the model is the one in use");
+    assert_eq!(
+        rt.state.cfg.engine, engine,
+        "the engine of the model is the one in use"
+    );
     assert!(Config::load().setup_done);
     let _ = std::fs::remove_file(&dest);
 
@@ -1087,7 +1421,10 @@ fn every_setup_step_fits_the_window() {
             rt.update(|s, _| s.setup = Some(step));
             rt.frame(1.0 / 60.0);
             let (page, _) = rt.presented(&format!("setup-step{step}")).expect("step");
-            assert!(page[0] >= 0.0 && page[0] + page[2] <= size.0 + 0.5, "step {step} at {size:?}: {page:?}");
+            assert!(
+                page[0] >= 0.0 && page[0] + page[2] <= size.0 + 0.5,
+                "step {step} at {size:?}: {page:?}"
+            );
             let (footer, _) = reveal_rect(&mut rt, "setup-footer");
             assert!(footer[0] + footer[2] <= size.0 + 0.5);
         }
@@ -1110,14 +1447,21 @@ fn the_dictionary_is_a_list_to_add_to_import_and_export() {
     type_text(&mut rt, "Supabase");
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(rt.state.cfg.polish.dictionary, ["Supabase"]);
-    assert!(rt.state.word.text.is_empty() && rt.state.word.focused, "ready for the next one");
+    assert!(
+        rt.state.word.text.is_empty() && rt.state.word.focused,
+        "ready for the next one"
+    );
     type_text(&mut rt, "ratatui");
     click(&mut rt, "add-word");
     type_text(&mut rt, "SUPABASE");
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(rt.state.cfg.polish.dictionary, ["Supabase", "ratatui"]);
     assert_eq!(rt.state.note, "SUPABASE is already in the dictionary");
-    assert_eq!(Config::load().polish.dictionary, ["Supabase", "ratatui"], "written to the settings file");
+    assert_eq!(
+        Config::load().polish.dictionary,
+        ["Supabase", "ratatui"],
+        "written to the settings file"
+    );
     click(&mut rt, "dictionary/list/word0/remove");
     assert_eq!(rt.state.cfg.polish.dictionary, ["ratatui"]);
     // In from a text file, one per line; out to one.
@@ -1126,17 +1470,29 @@ fn the_dictionary_is_a_list_to_add_to_import_and_export() {
     let mine = dir.join("mine.txt");
     std::fs::write(&mine, "# names\nEge Seçgin\nratatui\nKubernetes\n").unwrap();
     click(&mut rt, "import-words");
-    assert_eq!(rt.file_dialog().map(|(kind, _)| kind), Some(rune::FileDialogKind::Open));
+    assert_eq!(
+        rt.file_dialog().map(|(kind, _)| kind),
+        Some(rune::FileDialogKind::Open)
+    );
     rt.resolve_file_dialog(Some(mine)).unwrap();
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.cfg.polish.dictionary, ["ratatui", "Ege Seçgin", "Kubernetes"]);
+    assert_eq!(
+        rt.state.cfg.polish.dictionary,
+        ["ratatui", "Ege Seçgin", "Kubernetes"]
+    );
     assert_eq!(rt.state.note, "2 words added");
     let out = dir.join("out.txt");
     click(&mut rt, "export-words");
-    assert_eq!(rt.file_dialog().map(|(kind, _)| kind), Some(rune::FileDialogKind::Save));
+    assert_eq!(
+        rt.file_dialog().map(|(kind, _)| kind),
+        Some(rune::FileDialogKind::Save)
+    );
     rt.resolve_file_dialog(Some(out.clone())).unwrap();
     rt.frame(1.0 / 60.0);
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), "ratatui\nEge Seçgin\nKubernetes\n");
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        "ratatui\nEge Seçgin\nKubernetes\n"
+    );
     let _ = std::fs::remove_dir_all(dir);
     rt.state.cfg.polish.dictionary.clear();
     rt.state.changed();
@@ -1154,8 +1510,19 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
     click(&mut rt, "says-input");
     type_text(&mut rt, "ege@example.com");
     click(&mut rt, "add-replacement");
-    let saved = |rt: &Runtime<Studio>| rt.state.cfg.polish.replacements.iter().map(|r| (r.say.clone(), r.text.clone())).collect::<Vec<_>>();
-    assert_eq!(saved(&rt), [("my email".to_string(), "ege@example.com".to_string())]);
+    let saved = |rt: &Runtime<Studio>| {
+        rt.state
+            .cfg
+            .polish
+            .replacements
+            .iter()
+            .map(|r| (r.say.clone(), r.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        saved(&rt),
+        [("my email".to_string(), "ege@example.com".to_string())]
+    );
     assert!(rt.state.say.text.is_empty() && rt.state.says.text.is_empty());
     // Several lines.
     click(&mut rt, "say-input");
@@ -1164,8 +1531,14 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
     rt.paste("Thanks,\nEge");
     rt.frame(1.0 / 60.0);
     click(&mut rt, "add-replacement");
-    assert_eq!(saved(&rt)[1], ("sign off".to_string(), "Thanks,\nEge".to_string()));
-    assert!(rt.find("replacements/card/replacements-block/list/rep1/text").is_some());
+    assert_eq!(
+        saved(&rt)[1],
+        ("sign off".to_string(), "Thanks,\nEge".to_string())
+    );
+    assert!(
+        rt.find("replacements/card/replacements-block/list/rep1/text")
+            .is_some()
+    );
     // A click brings one back to change it; the button says Save.
     click(&mut rt, "rep0");
     assert_eq!(rt.state.say.text, "my email");
@@ -1173,9 +1546,16 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
     type_text(&mut rt, "!");
     assert!(rt.find("add-replacement").is_some());
     click(&mut rt, "add-replacement");
-    assert_eq!(saved(&rt)[0], ("my email".to_string(), "ege@example.com!".to_string()));
+    assert_eq!(
+        saved(&rt)[0],
+        ("my email".to_string(), "ege@example.com!".to_string())
+    );
     assert_eq!(saved(&rt).len(), 2);
-    assert_eq!(Config::load().polish.replacements, rt.state.cfg.polish.replacements, "written to the settings file");
+    assert_eq!(
+        Config::load().polish.replacements,
+        rt.state.cfg.polish.replacements,
+        "written to the settings file"
+    );
     click(&mut rt, "rep0/remove");
     assert_eq!(saved(&rt).len(), 1);
     // Out to a file and back in.
@@ -1185,8 +1565,15 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
     click(&mut rt, "export-replacements");
     rt.resolve_file_dialog(Some(out.clone())).unwrap();
     rt.frame(1.0 / 60.0);
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), "sign off => Thanks,\\nEge\n");
-    std::fs::write(&out, "my link => https://cal.com/ege\nsign off => Thanks,\\nEge\n").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        "sign off => Thanks,\\nEge\n"
+    );
+    std::fs::write(
+        &out,
+        "my link => https://cal.com/ege\nsign off => Thanks,\\nEge\n",
+    )
+    .unwrap();
     click(&mut rt, "import-replacements");
     rt.resolve_file_dialog(Some(out)).unwrap();
     rt.frame(1.0 / 60.0);
@@ -1203,30 +1590,55 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
 fn apps_get_a_style_language_and_instructions_of_their_own() {
     let mut rt = window();
     rt.state.cfg.polish.apps.clear();
-    rt.state.list_apps = || vec![("Mail".into(), "com.apple.mail".into()), ("wrat".into(), crate::session::BUNDLE_ID.into())];
+    rt.state.list_apps = || {
+        vec![
+            ("Mail".into(), "com.apple.mail".into()),
+            ("wrat".into(), crate::session::BUNDLE_ID.into()),
+        ]
+    };
     click(&mut rt, "cleanup");
     click(&mut rt, "add-app");
     let menu = opened(&rt, "add-app");
     assert!(menu.find("com.apple.mail").is_some());
-    assert!(menu.find(crate::session::BUNDLE_ID).is_none(), "not wrat itself");
+    assert!(
+        menu.find(crate::session::BUNDLE_ID).is_none(),
+        "not wrat itself"
+    );
     pick(&mut rt, "com.apple.mail");
     let rule = |rt: &Runtime<Studio>| rt.state.cfg.polish.apps[0].clone();
-    assert_eq!((rule(&rt).app.as_str(), rule(&rt).name.as_str(), rule(&rt).style.as_str()), ("com.apple.mail", "Mail", ""));
+    assert_eq!(
+        (
+            rule(&rt).app.as_str(),
+            rule(&rt).name.as_str(),
+            rule(&rt).style.as_str()
+        ),
+        ("com.apple.mail", "Mail", "")
+    );
     click(&mut rt, "app0/top/style-pick");
     opened(&rt, "style-pick");
     pick(&mut rt, "email");
     click(&mut rt, "app0/top/lang-pick");
     opened(&rt, "lang-pick");
     pick(&mut rt, super::apps::NONE);
-    assert_eq!((rule(&rt).style.as_str(), rule(&rt).translate.as_str()), ("email", "off"));
+    assert_eq!(
+        (rule(&rt).style.as_str(), rule(&rt).translate.as_str()),
+        ("email", "off")
+    );
     click(&mut rt, "app0/bottom/notes-box");
     type_text(&mut rt, "Sign as Ege.");
     click(&mut rt, "app0/bottom/save-notes");
     assert_eq!(rule(&rt).instructions, "Sign as Ege.");
-    assert_eq!(Config::load().polish.apps, rt.state.cfg.polish.apps, "written to the settings file");
+    assert_eq!(
+        Config::load().polish.apps,
+        rt.state.cfg.polish.apps,
+        "written to the settings file"
+    );
     // What a take into Mail gets.
     let setup = polish::Setup::from_cfg(&rt.state.cfg, Some("com.apple.mail"));
-    assert_eq!((setup.style.as_str(), setup.translate.as_str()), ("email", ""));
+    assert_eq!(
+        (setup.style.as_str(), setup.translate.as_str()),
+        ("email", "")
+    );
     assert!(setup.instructions.ends_with("Sign as Ege."));
     // Back to the default style from the menu; every open app has a rule now.
     click(&mut rt, "app0/top/style-pick");
@@ -1253,18 +1665,39 @@ fn the_sidebar_and_the_busiest_pages_fit_together() {
         let (nav, _) = rt.presented("nav").expect("nav");
         let (about, _) = rt.presented("about").expect("about");
         let (state, _) = rt.presented("state").expect("state");
-        assert!(nav[1] + nav[3] <= about[1], "pages run into About at {size:?}: {nav:?} {about:?}");
-        assert!(about[1] + about[3] <= state[1] && state[1] + state[3] <= size.1, "About and the state at {size:?}: {about:?} {state:?}");
+        assert!(
+            nav[1] + nav[3] <= about[1],
+            "pages run into About at {size:?}: {nav:?} {about:?}"
+        );
+        assert!(
+            about[1] + about[3] <= state[1] && state[1] + state[3] <= size.1,
+            "About and the state at {size:?}: {about:?} {state:?}"
+        );
         for (tab, cards) in [
             ("engine", &["speech-top", "library", "input"][..]),
-            ("cleanup", &["rewrite", "voice", "apps", "words", "dictionary", "replacements"][..]),
+            (
+                "cleanup",
+                &[
+                    "rewrite",
+                    "voice",
+                    "apps",
+                    "words",
+                    "dictionary",
+                    "replacements",
+                ][..],
+            ),
             ("about", &["updates", "links"][..]),
         ] {
             click(&mut rt, tab);
-            let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
+            let (page, _) = rt
+                .presented(&format!("content-{:?}", rt.state.tab))
+                .expect("page");
             for key in cards {
                 let (r, _) = reveal_rect(&mut rt, key);
-                assert!(r[0] >= page[0] - 0.5 && r[0] + r[2] <= page[0] + page[2] + 0.5, "{key} at {size:?}: {r:?} in {page:?}");
+                assert!(
+                    r[0] >= page[0] - 0.5 && r[0] + r[2] <= page[0] + page[2] + 0.5,
+                    "{key} at {size:?}: {r:?} in {page:?}"
+                );
             }
         }
     }
@@ -1276,16 +1709,33 @@ fn the_sidebar_and_the_busiest_pages_fit_together() {
 fn every_control_on_every_page_has_a_name() {
     fn walk(v: &serde_json::Value, page: &str, bad: &mut Vec<String>) {
         let role = v["role"].as_str().unwrap_or("");
-        let acts = v["actions"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+        let acts = v["actions"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>())
+            .unwrap_or_default();
         let control = acts.contains(&"click")
-            || ["button", "switch", "checkBox", "radioButton", "tab", "comboBox", "slider", "textInput", "multilineTextInput"].contains(&role);
+            || [
+                "button",
+                "switch",
+                "checkBox",
+                "radioButton",
+                "tab",
+                "comboBox",
+                "slider",
+                "textInput",
+                "multilineTextInput",
+            ]
+            .contains(&role);
         let name = v["name"].as_str().unwrap_or("").trim();
         let what = format!("{page}: {role} {}", v["key"].as_str().unwrap_or("?"));
         if control && name.is_empty() && v["placeholder"].as_str().unwrap_or("").is_empty() {
             bad.push(format!("{what} has no name"));
         }
         if role == "switch" {
-            let states = v["states"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+            let states = v["states"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>())
+                .unwrap_or_default();
             if !states.iter().any(|s| *s == "checked" || *s == "unchecked") {
                 bad.push(format!("{what} ({name}) says neither on nor off"));
             }
@@ -1296,7 +1746,16 @@ fn every_control_on_every_page_has_a_name() {
     }
     let mut rt = window();
     let mut bad = Vec::new();
-    let tabs = [Tab::Home, Tab::History, Tab::Look, Tab::Engine, Tab::Shortcuts, Tab::Cleanup, Tab::Access, Tab::About];
+    let tabs = [
+        Tab::Home,
+        Tab::History,
+        Tab::Look,
+        Tab::Engine,
+        Tab::Shortcuts,
+        Tab::Cleanup,
+        Tab::Access,
+        Tab::About,
+    ];
     for tab in tabs {
         rt.update(|s, _| s.tab = tab);
         rt.frame(1.0 / 60.0);
@@ -1305,7 +1764,11 @@ fn every_control_on_every_page_has_a_name() {
     for step in 0..super::setup::STEPS.len() {
         rt.update(|s, _| s.setup = Some(step));
         rt.frame(1.0 / 60.0);
-        walk(&rt.accessibility_json(), &format!("setup step {step}"), &mut bad);
+        walk(
+            &rt.accessibility_json(),
+            &format!("setup step {step}"),
+            &mut bad,
+        );
     }
     rt.update(|s, _| s.setup = None);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -1318,35 +1781,74 @@ fn every_control_on_every_page_has_a_name() {
 fn during_a_take_shortcuts_are_set_like_the_others() {
     let mut rt = window();
     click(&mut rt, "shortcuts");
-    let clean = TAKE + hotkeys::TAKE_KEYS.iter().position(|(k, ..)| *k == hotkeys::TakeKey::Clean).unwrap();
-    let stop = TAKE + hotkeys::TAKE_KEYS.iter().position(|(k, ..)| *k == hotkeys::TakeKey::Stop).unwrap();
+    let clean = TAKE
+        + hotkeys::TAKE_KEYS
+            .iter()
+            .position(|(k, ..)| *k == hotkeys::TakeKey::Clean)
+            .unwrap();
+    let stop = TAKE
+        + hotkeys::TAKE_KEYS
+            .iter()
+            .position(|(k, ..)| *k == hotkeys::TakeKey::Stop)
+            .unwrap();
     assert!(rt.find("during").is_some() && rt.find("during-hint").is_some());
-    assert_eq!(rt.state.cfg.take_keys.clean.as_deref(), Some("ctrl+c"), "clean starts on ⌃C");
+    assert_eq!(
+        rt.state.cfg.take_keys.clean.as_deref(),
+        Some("ctrl+c"),
+        "clean starts on ⌃C"
+    );
     for (j, (key, ..)) in hotkeys::TAKE_KEYS.iter().enumerate() {
         assert!(rt.find(&format!("recorder{}", TAKE + j)).is_some());
         if *key != hotkeys::TakeKey::Clean {
-            assert!(rt.state.cfg.take_keys.get(*key).is_none(), "{key:?} starts empty");
+            assert!(
+                rt.state.cfg.take_keys.get(*key).is_none(),
+                "{key:?} starts empty"
+            );
         }
     }
     // Set one, as any other.
     click(&mut rt, &format!("recorder{stop}"));
-    press(&mut rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
+    press(
+        &mut rt,
+        Key::Enter,
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
     assert_eq!(rt.state.cfg.take_keys.stop.as_deref(), Some("ctrl+enter"));
     // A bare modifier can't be registered: refused, nothing changes.
     rt.state.capturing = Some(clean);
-    rt.state.set_slot(clean, Some(Combo { ctrl: true, shift: true, ..Combo::default() }));
+    rt.state.set_slot(
+        clean,
+        Some(Combo {
+            ctrl: true,
+            shift: true,
+            ..Combo::default()
+        }),
+    );
     assert_eq!(rt.state.cfg.take_keys.clean.as_deref(), Some("ctrl+c"));
     assert!(rt.state.note.contains("needs a key"), "{}", rt.state.note);
     assert_eq!(rt.state.capturing, None);
     // Taken by a global shortcut: it leaves the take's.
     click(&mut rt, "recorder1");
-    press(&mut rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
+    press(
+        &mut rt,
+        Key::Enter,
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
     assert_eq!(rt.state.cfg.hotkey_desktop.as_deref(), Some("ctrl+enter"));
     assert_eq!(rt.state.cfg.take_keys.stop, None, "one combo, one job");
     // Clean can be removed, and it says when it means nothing.
     click(&mut rt, &format!("clear{clean}"));
     assert_eq!(rt.state.cfg.take_keys.clean, None);
-    assert!(super::shortcuts::take_about(&rt.state, hotkeys::TakeKey::Clean).contains("needs an AI rewrite"));
+    assert!(
+        super::shortcuts::take_about(&rt.state, hotkeys::TakeKey::Clean)
+            .contains("needs an AI rewrite")
+    );
     rt.state.cfg.polish.backend = "ollama".into();
     assert!(super::shortcuts::take_about(&rt.state, hotkeys::TakeKey::Clean).contains("On a key"));
     // Saved: a fresh read has them.
@@ -1356,7 +1858,12 @@ fn during_a_take_shortcuts_are_set_like_the_others() {
     assert_eq!(slot_title(5), "Show shortcuts");
     click(&mut rt, "recorder5");
     press(&mut rt, Key::Function(19), Mods::default());
-    assert!(rt.state.cfg.hotkeys().contains(&("f19".to_string(), Some(hotkeys::SHEET))));
+    assert!(
+        rt.state
+            .cfg
+            .hotkeys()
+            .contains(&("f19".to_string(), Some(hotkeys::SHEET)))
+    );
 }
 
 /// Where a during-a-take key goes: the take's own to the session; Open,
@@ -1365,11 +1872,21 @@ fn during_a_take_shortcuts_are_set_like_the_others() {
 fn take_keys_and_the_sheet_are_routed_where_they_belong() {
     use hotkeys::{Fired, TakeKey};
     let (tx, rx) = std::sync::mpsc::channel();
-    for key in [TakeKey::Clean, TakeKey::Stop, TakeKey::Cancel, TakeKey::View, TakeKey::Colors] {
+    for key in [
+        TakeKey::Clean,
+        TakeKey::Stop,
+        TakeKey::Cancel,
+        TakeKey::View,
+        TakeKey::Colors,
+    ] {
         assert!(route(Fired::Take(key), &tx, None));
         assert!(matches!(rx.try_recv(), Ok(Cmd::Fired(Fired::Take(k))) if k == key));
     }
-    for fired in [Fired::Take(TakeKey::Open), Fired::Take(TakeKey::History), Fired::Press(Some(hotkeys::SHEET))] {
+    for fired in [
+        Fired::Take(TakeKey::Open),
+        Fired::Take(TakeKey::History),
+        Fired::Press(Some(hotkeys::SHEET)),
+    ] {
         assert!(route(fired, &tx, None));
         assert!(rx.try_recv().is_err(), "{fired:?}");
     }
@@ -1383,15 +1900,31 @@ fn question_mark_and_show_all_open_the_sheet() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ASKED: AtomicUsize = AtomicUsize::new(0);
     let mut rt = window();
-    rt.state.sheet = Some(Arc::new(|| { ASKED.fetch_add(1, Ordering::SeqCst); }));
-    press(&mut rt, Key::Text("?".into()), Mods { shift: true, ..Mods::default() });
+    rt.state.sheet = Some(Arc::new(|| {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+    }));
+    press(
+        &mut rt,
+        Key::Text("?".into()),
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
     assert_eq!(ASKED.load(Ordering::SeqCst), 1);
     click(&mut rt, "shortcuts");
     click(&mut rt, "show-sheet");
     assert_eq!(ASKED.load(Ordering::SeqCst), 2);
     click(&mut rt, "cleanup");
     click(&mut rt, "instructions-field");
-    press(&mut rt, Key::Text("?".into()), Mods { shift: true, ..Mods::default() });
+    press(
+        &mut rt,
+        Key::Text("?".into()),
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
     assert_eq!(ASKED.load(Ordering::SeqCst), 2, "typed, not a shortcut");
     assert!(rt.state.instructions.text.ends_with('?'));
 }
@@ -1404,15 +1937,32 @@ fn clean_mode_is_set_at_the_top_of_the_rewrite_card() {
     let mut rt = window();
     rt.state.cfg.polish.backend = "ollama".into();
     click(&mut rt, "cleanup");
-    let paths: Vec<String> = rt.elements().into_iter().map(|e| e.path).filter(|p| p.ends_with("clean-mode") || p.ends_with("/backend")).collect();
-    let (mode, _) = rt.presented("clean-mode").unwrap_or_else(|| panic!("clean mode row in {paths:?}"));
+    let paths: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .map(|e| e.path)
+        .filter(|p| p.ends_with("clean-mode") || p.ends_with("/backend"))
+        .collect();
+    let (mode, _) = rt
+        .presented("clean-mode")
+        .unwrap_or_else(|| panic!("clean mode row in {paths:?}"));
     let (backend, _) = rt.presented("backend").expect("backend row");
     assert!(mode[1] < backend[1], "at the top");
     assert_eq!(rt.state.cfg.polish.clean, CleanMode::Always);
     click(&mut rt, "clean-control/segments/key");
     assert_eq!(rt.state.cfg.polish.clean, CleanMode::Key);
-    let about = |rt: &Runtime<Studio>| rt.elements().into_iter().find(|e| e.path.contains("clean-mode/words/about")).and_then(|e| e.text).unwrap_or_default();
-    assert!(about(&rt).contains("only takes you press"), "{}", about(&rt));
+    let about = |rt: &Runtime<Studio>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.path.contains("clean-mode/words/about"))
+            .and_then(|e| e.text)
+            .unwrap_or_default()
+    };
+    assert!(
+        about(&rt).contains("only takes you press"),
+        "{}",
+        about(&rt)
+    );
     click(&mut rt, "clean-control/segments/off");
     assert_eq!(Config::load().polish.clean, CleanMode::Off);
     assert_eq!(about(&rt), "takes are pasted as said");
@@ -1428,10 +1978,20 @@ fn clean_mode_is_set_at_the_top_of_the_rewrite_card() {
 fn the_capsule_goes_to_a_preset_or_where_it_was_dragged() {
     let mut rt = window();
     click(&mut rt, "look");
-    assert!(rt.find("place-chips/place-custom").is_none(), "nothing dragged yet");
+    assert!(
+        rt.find("place-chips/place-custom").is_none(),
+        "nothing dragged yet"
+    );
     for (id, _, edge, align) in crate::place::PRESETS {
         click(&mut rt, &format!("place-chips/place-{id}"));
-        assert_eq!((rt.state.cfg.desk.edge.as_str(), rt.state.cfg.desk.align.as_str()), (edge, align), "{id}");
+        assert_eq!(
+            (
+                rt.state.cfg.desk.edge.as_str(),
+                rt.state.cfg.desk.align.as_str()
+            ),
+            (edge, align),
+            "{id}"
+        );
         assert!(!rt.state.cfg.desk.custom);
     }
     // Dragged: Custom, and where it went is kept.
@@ -1445,7 +2005,14 @@ fn the_capsule_goes_to_a_preset_or_where_it_was_dragged() {
     assert_eq!((disk.desk.spots[0].x, disk.desk.spots[0].w), (300.0, 320.0));
     // A preset size while dragged: the spot takes it where it is.
     click(&mut rt, "size-control/segments/large");
-    assert_eq!((rt.state.cfg.desk.spots[0].x, rt.state.cfg.desk.spots[0].w, rt.state.cfg.desk.spots[0].h), (300.0, 348.0, 52.0));
+    assert_eq!(
+        (
+            rt.state.cfg.desk.spots[0].x,
+            rt.state.cfg.desk.spots[0].w,
+            rt.state.cfg.desk.spots[0].h
+        ),
+        (300.0, 348.0, 52.0)
+    );
     // A preset again, then Custom again: it goes back where it was.
     click(&mut rt, "place-chips/place-bottom");
     assert!(!rt.state.cfg.desk.custom);
@@ -1455,7 +2022,10 @@ fn the_capsule_goes_to_a_preset_or_where_it_was_dragged() {
     click(&mut rt, "reset-place");
     let d = &rt.state.cfg.desk;
     assert!(!d.custom && d.spots.is_empty());
-    assert_eq!((d.edge.as_str(), d.align.as_str(), d.size.as_str()), ("top", "center", "medium"));
+    assert_eq!(
+        (d.edge.as_str(), d.align.as_str(), d.size.as_str()),
+        ("top", "center", "medium")
+    );
 }
 
 /// The new cards fit beside the others, at both window sizes.
@@ -1464,12 +2034,24 @@ fn the_shortcuts_and_look_cards_fit_the_page() {
     for size in [REAL, SMALLEST] {
         let mut rt = window_sized(size);
         rt.state.cfg.desk.custom = true;
-        for (tab, cards) in [("shortcuts", &["hotkeys", "during", "behaviour", "show-sheet"][..]), ("look", &["on-screen", "position", "reset-place"][..]), ("cleanup", &["clean-mode"][..])] {
+        for (tab, cards) in [
+            (
+                "shortcuts",
+                &["hotkeys", "during", "behaviour", "show-sheet"][..],
+            ),
+            ("look", &["on-screen", "position", "reset-place"][..]),
+            ("cleanup", &["clean-mode"][..]),
+        ] {
             click(&mut rt, tab);
-            let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
+            let (page, _) = rt
+                .presented(&format!("content-{:?}", rt.state.tab))
+                .expect("page");
             for key in cards {
                 let (r, _) = reveal_rect(&mut rt, key);
-                assert!(r[0] >= page[0] - 0.5 && r[0] + r[2] <= page[0] + page[2] + 0.5, "{key} at {size:?}: {r:?} in {page:?}");
+                assert!(
+                    r[0] >= page[0] - 0.5 && r[0] + r[2] <= page[0] + page[2] + 0.5,
+                    "{key} at {size:?}: {r:?} in {page:?}"
+                );
             }
         }
     }

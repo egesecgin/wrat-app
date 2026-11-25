@@ -72,10 +72,16 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.listen();
         return true;
     }
-    let Some(name) = key_name(ev, tx) else { return true };
+    let Some(name) = key_name(ev, tx) else {
+        return true;
+    };
     let m = ev.mods;
     let combo = Combo {
-        cmd: if cfg!(target_os = "macos") { m.cmd } else { m.logo },
+        cmd: if cfg!(target_os = "macos") {
+            m.cmd
+        } else {
+            m.logo
+        },
         ctrl: m.ctrl,
         alt: m.alt,
         shift: m.shift,
@@ -110,7 +116,9 @@ pub fn poll(s: &mut Studio, _now: f64, tx: &mut Tx) -> bool {
     }
 
     const DIRTY: u64 = 1 << 63;
-    let Some(slot) = s.capturing else { return changed };
+    let Some(slot) = s.capturing else {
+        return changed;
+    };
     tx.wake_after(Duration::from_millis(30));
     let held = hotkeys::held_modifiers().unwrap_or(0);
     let keys = hotkeys::sided_keys_held();
@@ -133,7 +141,10 @@ pub fn poll(s: &mut Studio, _now: f64, tx: &mut Tx) -> bool {
     }
     // One modifier key held and let go is that key; several are a chord.
     let combo = if keys.len() == 1 && seen.count_ones() <= 1 {
-        Combo { key: keys[0].to_string(), ..Combo::default() }
+        Combo {
+            key: keys[0].to_string(),
+            ..Combo::default()
+        }
     } else {
         hotkeys::combo_from_mask(seen)
     };

@@ -1,78 +1,193 @@
 //! Look: the graph, what a take shows and where, and the window itself.
 
-use super::*;
 use super::controls::*;
+use super::*;
 
 pub(super) fn look(s: &Studio, p: Ink) -> El {
     let d = &s.cfg.desk;
     // Twelve views don't fit a segmented control: a block of chips instead.
-    let mut views = row().key("views").role("radiogroup").flex_wrap().gaps(6.0, 6.0);
+    let mut views = row()
+        .key("views")
+        .role("radiogroup")
+        .flex_wrap()
+        .gaps(6.0, 6.0);
     for (id, title) in viz::VIEWS {
-        views = views.child(chip(p, id, title, d.viz == id, false).on_press(move |s: &mut Studio| {
-            s.cfg.desk.viz = id.to_string();
-            s.cfg.randomize = false;
-            s.changed();
-        }));
+        views = views.child(chip(p, id, title, d.viz == id, false).on_press(
+            move |s: &mut Studio| {
+                s.cfg.desk.viz = id.to_string();
+                s.cfg.randomize = false;
+                s.changed();
+            },
+        ));
     }
     let done_title = match d.done.as_str() {
         "off" => "Off".to_string(),
-        id => viz::DONE_FX.iter().find(|(fx, _)| *fx == id).map(|(_, name)| name.to_string()).unwrap_or_else(|| "Random".into()),
+        id => viz::DONE_FX
+            .iter()
+            .find(|(fx, _)| *fx == id)
+            .map(|(_, name)| name.to_string())
+            .unwrap_or_else(|| "Random".into()),
     };
     let mut rows = vec![
-        col().key("view").px(space::S3).py(10.0).gap(8.0).child(text("View").font(type_::BODY).color(p.t.text)).child(views),
-        col().key("colors").px(space::S3).py(10.0).gap(10.0).child(text("Colors").font(type_::BODY).color(p.t.text)).child(super::colors::swatches(s, p)),
+        col()
+            .key("view")
+            .px(space::S3)
+            .py(10.0)
+            .gap(8.0)
+            .child(text("View").font(type_::BODY).color(p.t.text))
+            .child(views),
+        col()
+            .key("colors")
+            .px(space::S3)
+            .py(10.0)
+            .gap(10.0)
+            .child(text("Colors").font(type_::BODY).color(p.t.text))
+            .child(super::colors::swatches(s, p)),
     ];
     if s.cfg.theme == wrat_core::palette::CUSTOM {
         rows.extend(super::colors::editor(s, p));
     }
     rows.extend([
-            setting(p, "split", "Mic and system audio", "when both are recorded", segmented(p, "split", &[("one", "One graph"), ("two", "Side by side")], if s.cfg.desk.split { "two" } else { "one" }, |s, v| {
-                s.cfg.desk.split = v == "two";
-                s.changed();
-            }), None),
-            setting(p, "surprise", "Surprise me", "a different view and colors for every take", toggle(p, s.cfg.randomize), Some(|s: &mut Studio| {
+        setting(
+            p,
+            "split",
+            "Mic and system audio",
+            "when both are recorded",
+            segmented(
+                p,
+                "split",
+                &[("one", "One graph"), ("two", "Side by side")],
+                if s.cfg.desk.split { "two" } else { "one" },
+                |s, v| {
+                    s.cfg.desk.split = v == "two";
+                    s.changed();
+                },
+            ),
+            None,
+        ),
+        setting(
+            p,
+            "surprise",
+            "Surprise me",
+            "a different view and colors for every take",
+            toggle(p, s.cfg.randomize),
+            Some(|s: &mut Studio| {
                 s.cfg.randomize = !s.cfg.randomize;
                 s.changed();
-            })),
-            setting(p, "done", "When a take lands", "", picker(p, "done-pick", &done_title, |s: &mut Studio, tx: &mut Tx| {
-                let mut options = vec![("random".to_string(), "Random".to_string()), ("off".to_string(), "Off".to_string())];
-                options.extend(viz::DONE_FX.iter().map(|(id, name)| (id.to_string(), name.to_string())));
-                let current = s.cfg.desk.done.clone();
-                tx.popup_menu(PopupMenu::picker(options, &current), "done-pick", |s: &mut Studio, picked, _| {
-                    if let Some(id) = picked {
-                        s.cfg.desk.done = id.to_string();
-                        s.changed();
-                    }
-                });
-            }), None),
+            }),
+        ),
+        setting(
+            p,
+            "done",
+            "When a take lands",
+            "",
+            picker(
+                p,
+                "done-pick",
+                &done_title,
+                |s: &mut Studio, tx: &mut Tx| {
+                    let mut options = vec![
+                        ("random".to_string(), "Random".to_string()),
+                        ("off".to_string(), "Off".to_string()),
+                    ];
+                    options.extend(
+                        viz::DONE_FX
+                            .iter()
+                            .map(|(id, name)| (id.to_string(), name.to_string())),
+                    );
+                    let current = s.cfg.desk.done.clone();
+                    tx.popup_menu(
+                        PopupMenu::picker(options, &current),
+                        "done-pick",
+                        |s: &mut Studio, picked, _| {
+                            if let Some(id) = picked {
+                                s.cfg.desk.done = id.to_string();
+                                s.changed();
+                            }
+                        },
+                    );
+                },
+            ),
+            None,
+        ),
     ]);
     let graph = section(p, "graph", "Graph", rows);
 
     // What a take shows, and where: one card, whichever shape it is.
     let display = d.mode == "stage";
-    let mut place = vec![setting(p, "mode", "Shown as", "", segmented(p, "mode", &[("pill", "Capsule"), ("stage", "Display")], &d.mode, |s, v| {
-        s.cfg.desk.mode = v.to_string();
-        s.changed();
-    }), None)];
+    let mut place = vec![setting(
+        p,
+        "mode",
+        "Shown as",
+        "",
+        segmented(
+            p,
+            "mode",
+            &[("pill", "Capsule"), ("stage", "Display")],
+            &d.mode,
+            |s, v| {
+                s.cfg.desk.mode = v.to_string();
+                s.changed();
+            },
+        ),
+        None,
+    )];
     place.push(if display {
-        setting(p, "display-size", "Size", "", segmented(p, "display-size", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], display_id(d.stage), |s, v| {
-            s.cfg.desk.stage = DISPLAYS.iter().find(|(id, _)| *id == v).map(|(_, size)| *size).unwrap_or(DISPLAYS[1].1);
-            s.resize_spot(s.cfg.desk.stage);
-            s.changed();
-        }), None)
+        setting(
+            p,
+            "display-size",
+            "Size",
+            "",
+            segmented(
+                p,
+                "display-size",
+                &[("small", "Small"), ("medium", "Medium"), ("large", "Large")],
+                display_id(d.stage),
+                |s, v| {
+                    s.cfg.desk.stage = DISPLAYS
+                        .iter()
+                        .find(|(id, _)| *id == v)
+                        .map(|(_, size)| *size)
+                        .unwrap_or(DISPLAYS[1].1);
+                    s.resize_spot(s.cfg.desk.stage);
+                    s.changed();
+                },
+            ),
+            None,
+        )
     } else {
-        setting(p, "size", "Size", "", segmented(p, "size", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], &d.size, |s, v| {
-            s.cfg.desk.size = v.to_string();
-            s.resize_spot(crate::session::capsule_size(v));
-            s.changed();
-        }), None)
+        setting(
+            p,
+            "size",
+            "Size",
+            "",
+            segmented(
+                p,
+                "size",
+                &[("small", "Small"), ("medium", "Medium"), ("large", "Large")],
+                &d.size,
+                |s, v| {
+                    s.cfg.desk.size = v.to_string();
+                    s.resize_spot(crate::session::capsule_size(v));
+                    s.changed();
+                },
+            ),
+            None,
+        )
     });
     // One click to a preset; dragging it anywhere makes it Custom.
-    let mut spots: Vec<(&'static str, &'static str)> = crate::place::PRESETS.iter().map(|(id, name, ..)| (*id, *name)).collect();
+    let mut spots: Vec<(&'static str, &'static str)> = crate::place::PRESETS
+        .iter()
+        .map(|(id, name, ..)| (*id, *name))
+        .collect();
     if d.custom || !d.spots.is_empty() {
         spots.push(("custom", "Custom"));
     }
-    let current = if d.custom { "custom" } else { crate::place::preset_id(d) };
+    let current = if d.custom {
+        "custom"
+    } else {
+        crate::place::preset_id(d)
+    };
     place.push(
         col()
             .key("position")
@@ -91,50 +206,112 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .child(text("Position").font(type_::BODY).color(p.t.text))
-                            .child(text("drag it anywhere, or by an edge or corner to resize it").key("about").font(TextStyle::new(11.5, 400.0)).color(p.t.text_secondary).truncate()),
+                            .child(
+                                text("drag it anywhere, or by an edge or corner to resize it")
+                                    .key("about")
+                                    .font(TextStyle::new(11.5, 400.0))
+                                    .color(p.t.text_secondary)
+                                    .truncate(),
+                            ),
                     )
-                    .child(button(p, "reset-place", "Reset", |s: &mut Studio| s.reset_place())),
+                    .child(button(p, "reset-place", "Reset", |s: &mut Studio| {
+                        s.reset_place()
+                    })),
             )
-            .child(chips(p, "place", &spots, current, false, |s: &mut Studio, id| {
-                if id == "custom" {
-                    s.cfg.desk.custom = true;
-                } else if let Some((_, _, edge, align)) = crate::place::PRESETS.iter().find(|(p, ..)| *p == id) {
-                    s.cfg.desk.custom = false;
-                    s.cfg.desk.edge = edge.to_string();
-                    s.cfg.desk.align = align.to_string();
-                }
-                s.changed();
-            })),
+            .child(chips(
+                p,
+                "place",
+                &spots,
+                current,
+                false,
+                |s: &mut Studio, id| {
+                    if id == "custom" {
+                        s.cfg.desk.custom = true;
+                    } else if let Some((_, _, edge, align)) =
+                        crate::place::PRESETS.iter().find(|(p, ..)| *p == id)
+                    {
+                        s.cfg.desk.custom = false;
+                        s.cfg.desk.edge = edge.to_string();
+                        s.cfg.desk.align = align.to_string();
+                    }
+                    s.changed();
+                },
+            )),
     );
     if !display {
-        place.push(setting(p, "show", "Visible", "", segmented(p, "show", &[("recording", "While recording"), ("always", "Always")], &d.show, |s, v| {
-            s.cfg.desk.show = v.to_string();
-            s.changed();
-        }), None));
+        place.push(setting(
+            p,
+            "show",
+            "Visible",
+            "",
+            segmented(
+                p,
+                "show",
+                &[("recording", "While recording"), ("always", "Always")],
+                &d.show,
+                |s, v| {
+                    s.cfg.desk.show = v.to_string();
+                    s.changed();
+                },
+            ),
+            None,
+        ));
     }
 
-    let mut app = vec![setting(p, "appearance", "Window theme", "", segmented(p, "appearance", &[("system", "System"), ("light", "Light"), ("dark", "Dark")], &d.appearance, |s, v| {
-        s.cfg.desk.appearance = v.to_string();
-        s.changed();
-    }), None)];
+    let mut app = vec![setting(
+        p,
+        "appearance",
+        "Window theme",
+        "",
+        segmented(
+            p,
+            "appearance",
+            &[("system", "System"), ("light", "Light"), ("dark", "Dark")],
+            &d.appearance,
+            |s, v| {
+                s.cfg.desk.appearance = v.to_string();
+                s.changed();
+            },
+        ),
+        None,
+    )];
     if cfg!(target_os = "macos") {
-        app.push(setting(p, "login", "Open at login", "", toggle(p, s.at_login), Some(|s: &mut Studio| {
-            match login::set(!s.at_login) {
+        app.push(setting(
+            p,
+            "login",
+            "Open at login",
+            "",
+            toggle(p, s.at_login),
+            Some(|s: &mut Studio| match login::set(!s.at_login) {
                 Ok(()) => s.at_login = !s.at_login,
                 Err(why) => s.note = why,
-            }
-        })));
+            }),
+        ));
     }
     if cfg!(target_os = "macos") {
-        app.push(setting(p, "tray-color", "Menu-bar icon in color", "", toggle(p, d.tray_color), Some(|s: &mut Studio| {
-            s.cfg.desk.tray_color = !s.cfg.desk.tray_color;
-            s.changed();
-        })));
+        app.push(setting(
+            p,
+            "tray-color",
+            "Menu-bar icon in color",
+            "",
+            toggle(p, d.tray_color),
+            Some(|s: &mut Studio| {
+                s.cfg.desk.tray_color = !s.cfg.desk.tray_color;
+                s.changed();
+            }),
+        ));
     }
-    app.push(setting(p, "private", "Hide from screen sharing", "keeps it out of recordings and shared screens", toggle(p, d.private), Some(|s: &mut Studio| {
-        s.cfg.desk.private = !s.cfg.desk.private;
-        s.changed();
-    })));
+    app.push(setting(
+        p,
+        "private",
+        "Hide from screen sharing",
+        "keeps it out of recordings and shared screens",
+        toggle(p, d.private),
+        Some(|s: &mut Studio| {
+            s.cfg.desk.private = !s.cfg.desk.private;
+            s.changed();
+        }),
+    ));
 
     col()
         .key("look")
@@ -153,7 +330,13 @@ impl Studio {
     pub(super) fn resize_spot(&mut self, size: (f32, f32)) {
         let screens = crate::place::arrangement(&crate::place::displays());
         let mode = self.cfg.desk.mode.clone();
-        if let Some(spot) = self.cfg.desk.spots.iter_mut().find(|s| s.screens == screens && s.mode == mode) {
+        if let Some(spot) = self
+            .cfg
+            .desk
+            .spots
+            .iter_mut()
+            .find(|s| s.screens == screens && s.mode == mode)
+        {
             (spot.w, spot.h) = size;
         }
     }
@@ -163,14 +346,19 @@ impl Studio {
     pub(super) fn reset_place(&mut self) {
         let fresh = wrat_core::config::Desk::default();
         let d = &mut self.cfg.desk;
-        (d.edge, d.align, d.size, d.stage, d.custom) = (fresh.edge, fresh.align, fresh.size, fresh.stage, false);
+        (d.edge, d.align, d.size, d.stage, d.custom) =
+            (fresh.edge, fresh.align, fresh.size, fresh.stage, false);
         d.spots.clear();
         self.changed();
     }
 }
 
 /// The display's sizes, in points.
-pub(super) const DISPLAYS: [(&str, (f32, f32)); 3] = [("small", (280.0, 210.0)), ("medium", (380.0, 290.0)), ("large", (540.0, 400.0))];
+pub(super) const DISPLAYS: [(&str, (f32, f32)); 3] = [
+    ("small", (280.0, 210.0)),
+    ("medium", (380.0, 290.0)),
+    ("large", (540.0, 400.0)),
+];
 
 pub(super) fn display_id(size: (f32, f32)) -> &'static str {
     match size.0 {

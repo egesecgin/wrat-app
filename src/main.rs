@@ -13,8 +13,11 @@ mod update;
 mod viz;
 
 use capsule::{Capsule, Moved};
-use rune::{App, AppSpec, ConfiguredOverlay, DisplayTarget, KeyPolicy, LiveText, OverlayHandle, OverlayInput, OverlayPlacement, Pixels};
-use session::{capsule_size, Cmd, Outputs, Phase, Status};
+use rune::{
+    App, AppSpec, ConfiguredOverlay, DisplayTarget, KeyPolicy, LiveText, OverlayHandle,
+    OverlayInput, OverlayPlacement, Pixels,
+};
+use session::{Cmd, Outputs, Phase, Status, capsule_size};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,11 +33,28 @@ fn whereabouts(desk: &Desk) -> (OverlayPlacement, DisplayTarget, (f32, f32)) {
         let (min, max) = place::limits(&desk.mode);
         let size = (spot.w.clamp(min.0, max.0), spot.h.clamp(min.1, max.1));
         let r = place::kept_on_screen([spot.x, spot.y, size.0, size.1], &displays);
-        return (OverlayPlacement::Rect { x: r[0], y: r[1], width: r[2], height: r[3] }, DisplayTarget::Primary, (r[2], r[3]));
+        return (
+            OverlayPlacement::Rect {
+                x: r[0],
+                y: r[1],
+                width: r[2],
+                height: r[3],
+            },
+            DisplayTarget::Primary,
+            (r[2], r[3]),
+        );
     }
     let size = overlay_size(desk);
-    let under = if desk.edge == "middle" { place::display_under_pointer(&displays) } else { None };
-    (place::preset(desk, size, under), DisplayTarget::UnderPointer, size)
+    let under = if desk.edge == "middle" {
+        place::display_under_pointer(&displays)
+    } else {
+        None
+    };
+    (
+        place::preset(desk, size, under),
+        DisplayTarget::UnderPointer,
+        size,
+    )
 }
 
 /// Put what a take shows where `desk` says, at its size, and tell the
@@ -42,7 +62,11 @@ fn whereabouts(desk: &Desk) -> (OverlayPlacement, DisplayTarget, (f32, f32)) {
 fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk) {
     let (placement, display, size) = whereabouts(desk);
     if session::stand_in_words().is_some() {
-        eprintln!("placed: {placement:?} on {display:?}; displays {:?}, pointer {:?}", place::displays(), place::pointer().map(|(x, y)| (x.round(), y.round())));
+        eprintln!(
+            "placed: {placement:?} on {display:?}; displays {:?}, pointer {:?}",
+            place::displays(),
+            place::pointer().map(|(x, y)| (x.round(), y.round()))
+        );
     }
     overlay.set_display(display);
     overlay.resize(size);
@@ -61,7 +85,11 @@ fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk)
 }
 
 fn hint(cfg: &Config) -> String {
-    cfg.hotkey.as_deref().and_then(Combo::parse).map(|c| capsule::pretty(&c)).unwrap_or_default()
+    cfg.hotkey
+        .as_deref()
+        .and_then(Combo::parse)
+        .map(|c| capsule::pretty(&c))
+        .unwrap_or_default()
 }
 
 /// What the pieces that decide what is on screen all need to know.
@@ -87,9 +115,15 @@ fn overlay_size(desk: &Desk) -> (f32, f32) {
 
 fn run() {
     let cfg = Config::load();
-    let first_run = Config::path().map(|p| !p.exists()).unwrap_or(false) || cfg.hotkeys().is_empty();
+    let first_run =
+        Config::path().map(|p| !p.exists()).unwrap_or(false) || cfg.hotkeys().is_empty();
     let (tx, rx) = mpsc::channel::<Cmd>();
-    let (preview, graph, display_pixels, clock) = (Pixels::new(), Pixels::new(), Pixels::new(), LiveText::new("0:00"));
+    let (preview, graph, display_pixels, clock) = (
+        Pixels::new(),
+        Pixels::new(),
+        Pixels::new(),
+        LiveText::new("0:00"),
+    );
     // Open at login points at the app where it was when it was switched on:
     // follow it if it has moved since.
     studio::login::follow();
@@ -98,7 +132,12 @@ fn run() {
         min_size: Some((720.0, 520.0)),
         on_key: Some(studio::on_key),
         poll: Some(studio::poll),
-        ..AppSpec::new("wrat", (800.0, 620.0), || unreachable!("the app supplies its own first state"), studio::view)
+        ..AppSpec::new(
+            "wrat",
+            (800.0, 620.0),
+            || unreachable!("the app supplies its own first state"),
+            studio::view,
+        )
     };
     let (init_cfg, init_preview, init_clock) = (cfg.clone(), preview.clone(), clock.clone());
     let mut app = App::new(spec)
@@ -134,15 +173,17 @@ fn run() {
 
     let (first_place, first_display, _) = whereabouts(&cfg.desk);
     let mut overlay_spec: ConfiguredOverlay<Capsule> =
-        rune::OverlaySpec::new("wrat", overlay_size(&cfg.desk), capsule::view).options(rune::OverlayOptions {
-            placement: Some(first_place),
-            // Wherever you are looking: the display the pointer is on; or
-            // where it was dragged to.
-            display: first_display,
-            input: OverlayInput::All,
-            exclude_from_capture: cfg.desk.private,
-            ..Default::default()
-        });
+        rune::OverlaySpec::new("wrat", overlay_size(&cfg.desk), capsule::view).options(
+            rune::OverlayOptions {
+                placement: Some(first_place),
+                // Wherever you are looking: the display the pointer is on; or
+                // where it was dragged to.
+                display: first_display,
+                input: OverlayInput::All,
+                exclude_from_capture: cfg.desk.private,
+                ..Default::default()
+            },
+        );
     overlay_spec.spec.interactive = true;
     let overlay = app.overlay(
         overlay_spec,
@@ -175,19 +216,32 @@ fn run() {
     // The shortcut sheet: hidden until asked for, then over everything, with
     // the keys (for Esc) but never taking them from the app in front.
     let sheet_cfg = sheet::groups(&cfg);
-    let mut sheet_spec: ConfiguredOverlay<sheet::Sheet> = rune::OverlaySpec::new("wrat shortcuts", sheet::size(&sheet_cfg), sheet::view)
-        .options(rune::OverlayOptions {
-            placement: Some(OverlayPlacement::Edge { edge: rune::ScreenEdge::Top, margin: 140.0, align: rune::Align::Center, inset: 0.0 }),
-            display: DisplayTarget::UnderPointer,
-            input: OverlayInput::All,
-            keys: KeyPolicy::OnDemand,
-            level: rune::OverlayLevel::AboveOverlays,
-            ..Default::default()
-        })
-        .on_key(sheet::on_key)
-        .on_focus(sheet::on_focus);
+    let mut sheet_spec: ConfiguredOverlay<sheet::Sheet> =
+        rune::OverlaySpec::new("wrat shortcuts", sheet::size(&sheet_cfg), sheet::view)
+            .options(rune::OverlayOptions {
+                placement: Some(OverlayPlacement::Edge {
+                    edge: rune::ScreenEdge::Top,
+                    margin: 140.0,
+                    align: rune::Align::Center,
+                    inset: 0.0,
+                }),
+                display: DisplayTarget::UnderPointer,
+                input: OverlayInput::All,
+                keys: KeyPolicy::OnDemand,
+                level: rune::OverlayLevel::AboveOverlays,
+                ..Default::default()
+            })
+            .on_key(sheet::on_key)
+            .on_focus(sheet::on_focus);
     sheet_spec.spec.interactive = true;
-    let sheet_overlay = app.overlay(sheet_spec, sheet::Sheet { groups: sheet_cfg, appearance: cfg.desk.appearance.clone(), close: None });
+    let sheet_overlay = app.overlay(
+        sheet_spec,
+        sheet::Sheet {
+            groups: sheet_cfg,
+            appearance: cfg.desk.appearance.clone(),
+            close: None,
+        },
+    );
     let sheet_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Open it (with the settings as they are now), or put it away.
     let show_sheet: Arc<dyn Fn(bool) + Send + Sync> = {
@@ -207,7 +261,10 @@ fn run() {
             let cfg = Config::load();
             let groups = sheet::groups(&cfg);
             if said {
-                let rows: Vec<String> = groups.iter().map(|g| format!("{} {}", g.title, g.rows.len())).collect();
+                let rows: Vec<String> = groups
+                    .iter()
+                    .map(|g| format!("{} {}", g.title, g.rows.len()))
+                    .collect();
                 eprintln!("sheet: open, {}", rows.join(", "));
             }
             let size = sheet::size(&groups);
@@ -215,7 +272,11 @@ fn run() {
             let mut middle = cfg.desk.clone();
             middle.edge = "middle".into();
             overlay.resize(size);
-            overlay.set_placement(Some(place::preset(&middle, size, place::display_under_pointer(&displays))));
+            overlay.set_placement(Some(place::preset(
+                &middle,
+                size,
+                place::display_under_pointer(&displays),
+            )));
             overlay.set_exclude_from_capture(cfg.desk.private);
             overlay.update(move |s: &mut sheet::Sheet, _| {
                 s.groups = groups;
@@ -232,17 +293,25 @@ fn run() {
     };
     {
         let show = show_sheet.clone();
-        sheet_overlay.update(move |s: &mut sheet::Sheet, _| s.close = Some(Arc::new(move || show(false))));
+        sheet_overlay
+            .update(move |s: &mut sheet::Sheet, _| s.close = Some(Arc::new(move || show(false))));
     }
 
-    let shown = Arc::new(Mutex::new(Shown { desk: cfg.desk.clone(), active: false, visible: false, peek: None }));
+    let shown = Arc::new(Mutex::new(Shown {
+        desk: cfg.desk.clone(),
+        active: false,
+        visible: false,
+        peek: None,
+    }));
     // One place decides whether the capsule is on screen: while a take is in
     // any state but idle, or always if you asked for the idle pill.
     let sync = {
         let (shown, overlay, tx) = (shown.clone(), overlay.clone(), tx.clone());
         move || {
             let Ok(mut s) = shown.lock() else { return };
-            let peeking = s.peek.is_some_and(|until| std::time::Instant::now() < until);
+            let peeking = s
+                .peek
+                .is_some_and(|until| std::time::Instant::now() < until);
             // The display is there for a take and gone after it; only the
             // capsule can be asked to stay.
             let want = s.active || peeking || (s.desk.mode != "stage" && s.desk.show == "always");
@@ -296,12 +365,24 @@ fn run() {
     // The look changed (in the window, from the menu, by surprise): restyle,
     // resize and re-place what a take shows.
     let apply: Arc<dyn Fn(&Config) + Send + Sync> = {
-        let (shown, overlay, sync, tx, main) = (shown.clone(), overlay.clone(), sync.clone(), tx.clone(), main.clone());
+        let (shown, overlay, sync, tx, main) = (
+            shown.clone(),
+            overlay.clone(),
+            sync.clone(),
+            tx.clone(),
+            main.clone(),
+        );
         Arc::new(move |cfg: &Config| {
             let moved = match shown.lock() {
                 Ok(mut s) => {
                     let (a, b) = (&s.desk, &cfg.desk);
-                    let moved = a.edge != b.edge || a.align != b.align || a.size != b.size || a.mode != b.mode || a.stage != b.stage || a.custom != b.custom || a.spots != b.spots;
+                    let moved = a.edge != b.edge
+                        || a.align != b.align
+                        || a.size != b.size
+                        || a.mode != b.mode
+                        || a.stage != b.stage
+                        || a.custom != b.custom
+                        || a.spots != b.spots;
                     s.desk = cfg.desk.clone();
                     if moved {
                         s.peek = Some(std::time::Instant::now() + Duration::from_millis(1800));
@@ -315,7 +396,10 @@ fn run() {
             let (desk, theme, hint_text) = (cfg.desk.clone(), cfg.theme.clone(), hint(cfg));
             // The menu-bar item names the main shortcut too.
             let menu_hint = hint_text.clone();
-            let tray_colors = cfg.desk.tray_color.then(|| wrat_core::palette::of(cfg).marks());
+            let tray_colors = cfg
+                .desk
+                .tray_color
+                .then(|| wrat_core::palette::of(cfg).marks());
             main.update(move |s: &mut Studio, _| {
                 if let Some(tray) = &s.tray {
                     tray.set_hint(&menu_hint);
@@ -350,7 +434,11 @@ fn run() {
         Arc::new(move |mode| {
             main.update(move |s: &mut Studio, _| {
                 s.cfg.refresh();
-                let next = mode.unwrap_or(if s.cfg.desk.mode == "stage" { "pill" } else { "stage" });
+                let next = mode.unwrap_or(if s.cfg.desk.mode == "stage" {
+                    "pill"
+                } else {
+                    "stage"
+                });
                 s.cfg.desk.mode = next.to_string();
                 s.changed();
             });
@@ -364,9 +452,21 @@ fn run() {
         Arc::new(move |m: Moved| match m {
             Moved::To(r) => {
                 overlay.set_display(DisplayTarget::Primary);
-                overlay.set_placement(Some(OverlayPlacement::Rect { x: r[0], y: r[1], width: r[2], height: r[3] }));
-                let stage = shown.lock().map(|s| s.desk.mode == "stage").unwrap_or(false);
-                let _ = tx.send(if stage { Cmd::Display(Some(session::display_graph((r[2], r[3])))) } else { Cmd::CapsuleSize(Some((r[2], r[3]))) });
+                overlay.set_placement(Some(OverlayPlacement::Rect {
+                    x: r[0],
+                    y: r[1],
+                    width: r[2],
+                    height: r[3],
+                }));
+                let stage = shown
+                    .lock()
+                    .map(|s| s.desk.mode == "stage")
+                    .unwrap_or(false);
+                let _ = tx.send(if stage {
+                    Cmd::Display(Some(session::display_graph((r[2], r[3]))))
+                } else {
+                    Cmd::CapsuleSize(Some((r[2], r[3])))
+                });
             }
             Moved::Done(Some(r)) => main.update(move |s: &mut Studio, _| s.dragged_to(r)),
             Moved::Done(None) => {
@@ -381,11 +481,15 @@ fn run() {
         rx,
         Outputs {
             publish: {
-                let (main, overlay, shown, sync) = (main.clone(), overlay.clone(), shown.clone(), sync.clone());
+                let (main, overlay, shown, sync) =
+                    (main.clone(), overlay.clone(), shown.clone(), sync.clone());
                 let said = session::stand_in_words().is_some();
                 Box::new(move |status: Status| {
                     if said {
-                        eprintln!("stand-in: {:?}, style {:?}, marked {}, last {:?}", status.phase, status.style, status.marked, status.last);
+                        eprintln!(
+                            "stand-in: {:?}, style {:?}, marked {}, last {:?}",
+                            status.phase, status.style, status.marked, status.last
+                        );
                     }
                     if let Ok(mut s) = shown.lock() {
                         s.active = status.phase != Phase::Idle;
@@ -420,10 +524,12 @@ fn run() {
     // Everything that has to happen on the main thread once the loop runs:
     // the menu-bar item and the global hotkeys.
     {
-        let (tx, open_main, apply, main_quit) = (tx.clone(), open_main.clone(), apply.clone(), main.clone());
+        let (tx, open_main, apply, main_quit) =
+            (tx.clone(), open_main.clone(), apply.clone(), main.clone());
         let hint = hint(&cfg);
         overlay.update({
-            let (open_main, set_mode, transcribe) = (open_main.clone(), set_mode.clone(), transcribe.clone());
+            let (open_main, set_mode, transcribe) =
+                (open_main.clone(), set_mode.clone(), transcribe.clone());
             move |c: &mut Capsule, _| {
                 c.open_main = Some(open_main);
                 c.set_mode = Some(set_mode);
@@ -456,27 +562,31 @@ fn run() {
             let menu_tx = tx.clone();
             // `WRAT_NO_TRAY=1`: a scripted run that leaves the menu bar alone.
             let tray_wanted = std::env::var_os("WRAT_NO_TRAY").is_none();
-            let installed = if !tray_wanted { Err("left out by WRAT_NO_TRAY".to_string()) } else { tray::install(&hint, move |pick| match pick {
-                tray::Pick::Toggle => drop(menu_tx.send(Cmd::Toggle(None))),
-                tray::Pick::System => drop(menu_tx.send(Cmd::Toggle(Some("desktop")))),
-                tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
-                tray::Pick::Open => open_main(),
-                tray::Pick::Search => studio::search_from_anywhere(&files_main),
-                tray::Pick::Shortcuts => sheet(),
-                tray::Pick::File => {
-                    // The picker is a sheet on the main window: it comes first.
-                    open_main();
-                    files_main.update(|_: &mut Studio, tx| studio::pick_file(tx));
-                }
-                tray::Pick::Recordings => studio::open_recordings(),
-                tray::Pick::Display => set_mode(None),
-                tray::Pick::Update => update::from_menu(&files_main, &open_main),
-                tray::Pick::Quit => {
-                    wrat_core::daemon::clear_app();
-                    let _ = menu_tx.send(Cmd::Quit);
-                    main_quit.quit();
-                }
-            }) };
+            let installed = if !tray_wanted {
+                Err("left out by WRAT_NO_TRAY".to_string())
+            } else {
+                tray::install(&hint, move |pick| match pick {
+                    tray::Pick::Toggle => drop(menu_tx.send(Cmd::Toggle(None))),
+                    tray::Pick::System => drop(menu_tx.send(Cmd::Toggle(Some("desktop")))),
+                    tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
+                    tray::Pick::Open => open_main(),
+                    tray::Pick::Search => studio::search_from_anywhere(&files_main),
+                    tray::Pick::Shortcuts => sheet(),
+                    tray::Pick::File => {
+                        // The picker is a sheet on the main window: it comes first.
+                        open_main();
+                        files_main.update(|_: &mut Studio, tx| studio::pick_file(tx));
+                    }
+                    tray::Pick::Recordings => studio::open_recordings(),
+                    tray::Pick::Display => set_mode(None),
+                    tray::Pick::Update => update::from_menu(&files_main, &open_main),
+                    tray::Pick::Quit => {
+                        wrat_core::daemon::clear_app();
+                        let _ = menu_tx.send(Cmd::Quit);
+                        main_quit.quit();
+                    }
+                })
+            };
             match installed {
                 Ok(tray) => {
                     if s.cfg.desk.tray_color {
@@ -542,13 +652,19 @@ fn run() {
     // take records, these during-a-take shortcuts arrive at these seconds
     // into it, by the road the registered keys take. Every change of state
     // is said on stderr.
-    if let (Some(_), Ok(plan)) = (session::stand_in_words(), std::env::var("WRAT_STAND_IN_KEYS")) {
+    if let (Some(_), Ok(plan)) = (
+        session::stand_in_words(),
+        std::env::var("WRAT_STAND_IN_KEYS"),
+    ) {
         let (tx, shown, main) = (tx.clone(), shown.clone(), main.clone());
         let plan: Vec<(f32, wrat_core::hotkeys::TakeKey)> = plan
             .split(',')
             .filter_map(|step| {
                 let (at, id) = step.split_once(':')?;
-                let key = wrat_core::hotkeys::TAKE_KEYS.iter().find(|(_, k, _)| *k == id.trim())?.0;
+                let key = wrat_core::hotkeys::TAKE_KEYS
+                    .iter()
+                    .find(|(_, k, _)| *k == id.trim())?
+                    .0;
                 Some((at.trim().parse().ok()?, key))
             })
             .collect();
@@ -567,10 +683,13 @@ fn run() {
 
     // `WRAT_STAND_IN_DRAG="x,y,w,h"`, with `WRAT_STAND_IN`: a second into a
     // take, what it shows is dragged there, by the road a drag on it takes.
-    if let (Some(_), Some(to)) = (session::stand_in_words(), std::env::var("WRAT_STAND_IN_DRAG").ok().and_then(|v| {
-        let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-        (n.len() == 4).then(|| [n[0], n[1], n[2], n[3]])
-    })) {
+    if let (Some(_), Some(to)) = (
+        session::stand_in_words(),
+        std::env::var("WRAT_STAND_IN_DRAG").ok().and_then(|v| {
+            let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (n.len() == 4).then(|| [n[0], n[1], n[2], n[3]])
+        }),
+    ) {
         let (shown, overlay) = (shown.clone(), overlay.clone());
         std::thread::spawn(move || {
             while !shown.lock().map(|s| s.active).unwrap_or(false) {
@@ -591,14 +710,21 @@ fn run() {
     // `WRAT_DEMO_TAKE=6`: the real app, with its windows and menu-bar item,
     // records system audio for that many seconds by itself, says on stderr
     // what happened, and quits. For checking a build without touching a key.
-    if let Some(seconds) = std::env::var("WRAT_DEMO_TAKE").ok().and_then(|s| s.parse::<u64>().ok()) {
+    if let Some(seconds) = std::env::var("WRAT_DEMO_TAKE")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
         let (tx, shown, overlay, main) = (tx.clone(), shown.clone(), overlay.clone(), main.clone());
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
             let _ = tx.send(Cmd::Toggle(Some("desktop")));
             std::thread::sleep(Duration::from_secs(seconds));
             let visible = shown.lock().map(|s| s.visible).unwrap_or(false);
-            eprintln!("demo: capsule {:?}, shown {visible}, failure {:?}", overlay.availability(), overlay.failure());
+            eprintln!(
+                "demo: capsule {:?}, shown {visible}, failure {:?}",
+                overlay.availability(),
+                overlay.failure()
+            );
             let _ = tx.send(Cmd::Toggle(None));
             for _ in 0..600 {
                 std::thread::sleep(Duration::from_millis(100));
@@ -608,10 +734,18 @@ fn run() {
             }
             let (said_tx, said) = mpsc::channel();
             main.update(move |s: &mut Studio, _| {
-                let _ = said_tx.send((s.status.last.clone(), s.status.warning.clone(), s.note.clone(), s.tray.is_some()));
+                let _ = said_tx.send((
+                    s.status.last.clone(),
+                    s.status.warning.clone(),
+                    s.note.clone(),
+                    s.tray.is_some(),
+                ));
             });
             if let Ok((last, warning, note, kept)) = said.recv_timeout(Duration::from_secs(5)) {
-                eprintln!("demo: transcript {last:?}, warning {warning:?}, note {note:?}, menu-bar item {}", if kept { "installed" } else { "missing" });
+                eprintln!(
+                    "demo: transcript {last:?}, warning {warning:?}, note {note:?}, menu-bar item {}",
+                    if kept { "installed" } else { "missing" }
+                );
             }
             let _ = tx.send(Cmd::Quit);
             main.quit();
@@ -659,14 +793,30 @@ fn check(seconds: u64) -> i32 {
         };
         match &status.phase {
             Phase::Recording if status.notice.is_none() => {
-                println!("recording from {} ({}), {} ms after the press", status.device, status.source, started.elapsed().as_millis())
+                println!(
+                    "recording from {} ({}), {} ms after the press",
+                    status.device,
+                    status.source,
+                    started.elapsed().as_millis()
+                )
             }
             Phase::Recording => {}
-            Phase::Transcribing { polishing } => println!("{}", if *polishing { "cleaning up" } else { "transcribing" }),
+            Phase::Transcribing { polishing } => println!(
+                "{}",
+                if *polishing {
+                    "cleaning up"
+                } else {
+                    "transcribing"
+                }
+            ),
             Phase::Done { pasted } => {
                 println!(
                     "done{} {} ms after stopping: {}",
-                    if *pasted { ", pasted" } else { ", on the clipboard" },
+                    if *pasted {
+                        ", pasted"
+                    } else {
+                        ", on the clipboard"
+                    },
                     stopped_at.elapsed().as_millis(),
                     status.last.clone().unwrap_or_default()
                 );
@@ -703,23 +853,47 @@ fn preview(what: &str) -> bool {
         Some("capsule") => {
             let size = preview_capsule().shape();
             // Room to be dragged wider in a scripted run.
-            let room = if std::env::var_os("WRAT_PREVIEW_ROOM").is_some() { 140.0 } else { 0.0 };
-            rune::run(AppSpec::new("capsule", (size.0 + 28.0 + room, size.1 + 28.0 + room / 4.0), preview_capsule, capsule::view));
+            let room = if std::env::var_os("WRAT_PREVIEW_ROOM").is_some() {
+                140.0
+            } else {
+                0.0
+            };
+            rune::run(AppSpec::new(
+                "capsule",
+                (size.0 + 28.0 + room, size.1 + 28.0 + room / 4.0),
+                preview_capsule,
+                capsule::view,
+            ));
             true
         }
         Some("display") => {
             let size = session::display_size(preview_display_size(&parts));
-            rune::run(AppSpec::new("capsule", (size.0 + 28.0, size.1 + 28.0), preview_display, capsule::view));
+            rune::run(AppSpec::new(
+                "capsule",
+                (size.0 + 28.0, size.1 + 28.0),
+                preview_display,
+                capsule::view,
+            ));
             true
         }
         Some("studio") => {
-            rune::run(AppSpec::new("wrat", (800.0, 620.0), preview_studio, studio::view));
+            rune::run(AppSpec::new(
+                "wrat",
+                (800.0, 620.0),
+                preview_studio,
+                studio::view,
+            ));
             true
         }
         Some("sheet") => {
             let s = preview_sheet();
             let size = sheet::size(&s.groups);
-            rune::run(AppSpec::new("shortcuts", (size.0 + 28.0, size.1 + 28.0), preview_sheet, sheet::view));
+            rune::run(AppSpec::new(
+                "shortcuts",
+                (size.0 + 28.0, size.1 + 28.0),
+                preview_sheet,
+                sheet::view,
+            ));
             true
         }
         _ => false,
@@ -742,13 +916,31 @@ fn preview_capsule() -> Capsule {
     let view = parts.next().unwrap_or("wave").to_string();
     let theme = parts.next().unwrap_or("magma").to_string();
     // A size as `300x48`: where it was dragged to.
-    let fit = size.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)));
-    let mut c = capsule::demo(phase, if fit.is_some() { "medium" } else { &size }, &theme, &view);
+    let fit = size
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)));
+    let mut c = capsule::demo(
+        phase,
+        if fit.is_some() { "medium" } else { &size },
+        &theme,
+        &view,
+    );
     c.fit = fit;
     if let Some(fit) = fit {
         let (gw, gh) = session::graph_of(fit);
         let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
-        c.graph.set((gw * 2.0) as u32, (gh * 2.0) as u32, viz::render(&view, &viz::demo_signal(2.6), &pal, (gw * 2.0) as usize, (gh * 2.0) as usize, 2.0));
+        c.graph.set(
+            (gw * 2.0) as u32,
+            (gh * 2.0) as u32,
+            viz::render(
+                &view,
+                &viz::demo_signal(2.6),
+                &pal,
+                (gw * 2.0) as usize,
+                (gh * 2.0) as usize,
+                2.0,
+            ),
+        );
     }
     // `capsule:<phase>:<size>:<view>:<theme>:<style>:locked:marked`: the
     // style a take is written in, a take locked on hands-free, one the clean
@@ -776,14 +968,22 @@ fn preview_sheet() -> sheet::Sheet {
     cfg.hotkey_command = Some("alt+e".into());
     cfg.hotkey_sheet = Some("f19".into());
     cfg.polish.backend = "ollama".into();
-    cfg.polish.clean = wrat_core::config::CleanMode::from_id(parts.get(2).copied().unwrap_or("key"));
+    cfg.polish.clean =
+        wrat_core::config::CleanMode::from_id(parts.get(2).copied().unwrap_or("key"));
     cfg.take_keys.stop = Some("ctrl+enter".into());
     cfg.take_keys.view = Some("ctrl+v".into());
-    sheet::Sheet { groups: sheet::groups(&cfg), appearance: parts.get(1).copied().unwrap_or("dark").to_string(), close: None }
+    sheet::Sheet {
+        groups: sheet::groups(&cfg),
+        appearance: parts.get(1).copied().unwrap_or("dark").to_string(),
+        close: None,
+    }
 }
 
 fn preview_display_size(parts: &[&str]) -> (f32, f32) {
-    (parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(380.0), parts.get(5).and_then(|v| v.parse().ok()).unwrap_or(290.0))
+    (
+        parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(380.0),
+        parts.get(5).and_then(|v| v.parse().ok()).unwrap_or(290.0),
+    )
 }
 
 /// `display:<phase>:<view>:<theme>:<width>:<height>:<style>:<destination>`
@@ -796,8 +996,16 @@ fn preview_display() -> Capsule {
         "idle" => Phase::Idle,
         _ => Phase::Recording,
     };
-    let mut c = capsule::demo_display(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), preview_display_size(&parts));
-    c.status.style = parts.get(6).filter(|s| !s.is_empty()).map(|s| s.to_string());
+    let mut c = capsule::demo_display(
+        phase,
+        parts.get(2).copied().unwrap_or("rings"),
+        parts.get(3).copied().unwrap_or("magma"),
+        preview_display_size(&parts),
+    );
+    c.status.style = parts
+        .get(6)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
     c.status.destination = parts.get(7).map(|s| s.to_string()).unwrap_or_default();
     // `…:<destination>:locked:marked`: locked on hands-free, marked by the clean key.
     c.status.locked = parts.iter().skip(8).any(|p| *p == "locked");
@@ -811,7 +1019,14 @@ fn preview_display() -> Capsule {
 fn preview_studio() -> Studio {
     let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
     let parts: Vec<&str> = spec.split(':').collect();
-    let get = |i: usize, default: &'static str| parts.get(i).copied().filter(|p| !p.is_empty()).unwrap_or(default).to_string();
+    let get = |i: usize, default: &'static str| {
+        parts
+            .get(i)
+            .copied()
+            .filter(|p| !p.is_empty())
+            .unwrap_or(default)
+            .to_string()
+    };
     let mut cfg = Config::default();
     cfg.engine = "parakeet".into();
     cfg.hotkey = Some("ctrl+shift".into());
@@ -822,9 +1037,23 @@ fn preview_studio() -> Studio {
     cfg.keep_recordings = true;
     cfg.auto_paste = true;
     let preview = Pixels::new();
-    let (w, h) = ((session::PREVIEW.0 * 2.0) as usize, (session::PREVIEW.1 * 2.0) as usize);
+    let (w, h) = (
+        (session::PREVIEW.0 * 2.0) as usize,
+        (session::PREVIEW.1 * 2.0) as usize,
+    );
     let signal = viz::demo_signal(2.6);
-    preview.set(w as u32, h as u32, viz::render(&cfg.desk.viz, &signal, &wrat_core::palette::of(&cfg), w, h, 2.0));
+    preview.set(
+        w as u32,
+        h as u32,
+        viz::render(
+            &cfg.desk.viz,
+            &signal,
+            &wrat_core::palette::of(&cfg),
+            w,
+            h,
+            2.0,
+        ),
+    );
     let mut s = Studio::new(cfg, preview, LiveText::new("0:07"));
     s.tab = match get(1, "home").as_str() {
         "history" => studio::Tab::History,
@@ -848,40 +1077,70 @@ fn preview_studio() -> Studio {
         && let Some(engine) = parts.get(5).filter(|e| !e.is_empty())
     {
         // "none": no engine chosen, as on a fresh install.
-        s.cfg.engine = if *engine == "none" { String::new() } else { engine.to_string() };
+        s.cfg.engine = if *engine == "none" {
+            String::new()
+        } else {
+            engine.to_string()
+        };
         s.models = wrat_core::engine::models(&s.engine_id());
         // A made-up key, half typed: shows how the field hides it.
         s.api_key = rune::TextEdit::new("not-a-real-key");
     }
     if s.tab == studio::Tab::Cleanup {
         s.cfg.polish.backend = "ollama".into();
-        s.cfg.polish.models.insert("ollama".into(), "gemma3:4b".into());
+        s.cfg
+            .polish
+            .models
+            .insert("ollama".into(), "gemma3:4b".into());
         s.cfg.polish.style = "email".into();
         s.polish_models = vec!["gemma3:4b".into(), "qwen3:8b".into()];
         s.instructions = rune::TextEdit::new("British spelling. Sign off as Ege.");
         s.cfg.polish.instructions = s.instructions.text.clone();
         if let Some(backend) = parts.get(5).filter(|b| !b.is_empty()) {
             // "off": the rewrite switched off.
-            s.cfg.polish.backend = if *backend == "off" { String::new() } else { backend.to_string() };
-            s.polish_models = wrat_core::polish::fallback_models(backend).iter().map(|m| m.to_string()).collect();
+            s.cfg.polish.backend = if *backend == "off" {
+                String::new()
+            } else {
+                backend.to_string()
+            };
+            s.polish_models = wrat_core::polish::fallback_models(backend)
+                .iter()
+                .map(|m| m.to_string())
+                .collect();
         }
         s.trial = Some(Ok("The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.".into()));
-        s.cfg.polish.dictionary = ["Supabase", "Ege Seçgin", "ratatui", "PostgreSQL"].map(String::from).to_vec();
-        let say = |say: &str, text: &str| wrat_core::config::Replacement { say: say.into(), text: text.into() };
-        s.cfg.polish.replacements = vec![say("my email", "ege@example.com"), say("my link", "https://cal.com/ege"), say("sign off", "Thanks,\nEge")];
-        let app = |app: &str, name: &str, style: &str, translate: &str, instructions: &str| wrat_core::config::AppStyle {
-            app: app.into(),
-            name: name.into(),
-            style: style.into(),
-            translate: translate.into(),
-            instructions: instructions.into(),
+        s.cfg.polish.dictionary = ["Supabase", "Ege Seçgin", "ratatui", "PostgreSQL"]
+            .map(String::from)
+            .to_vec();
+        let say = |say: &str, text: &str| wrat_core::config::Replacement {
+            say: say.into(),
+            text: text.into(),
+        };
+        s.cfg.polish.replacements = vec![
+            say("my email", "ege@example.com"),
+            say("my link", "https://cal.com/ege"),
+            say("sign off", "Thanks,\nEge"),
+        ];
+        let app = |app: &str, name: &str, style: &str, translate: &str, instructions: &str| {
+            wrat_core::config::AppStyle {
+                app: app.into(),
+                name: name.into(),
+                style: style.into(),
+                translate: translate.into(),
+                instructions: instructions.into(),
+            }
         };
         s.cfg.polish.apps = vec![
             app("com.apple.mail", "Mail", "email", "", "Sign off as Ege."),
             app("com.tinyspeck.slackmacgap", "Slack", "casual", "off", ""),
             app("com.microsoft.VSCode", "Visual Studio Code", "code", "", ""),
         ];
-        s.list_apps = || vec![("Notes".into(), "com.apple.Notes".into()), ("Safari".into(), "com.apple.Safari".into())];
+        s.list_apps = || {
+            vec![
+                ("Notes".into(), "com.apple.Notes".into()),
+                ("Safari".into(), "com.apple.Safari".into()),
+            ]
+        };
         // `studio:cleanup:…:<backend>:<clean mode>`
         if let Some(mode) = parts.get(6) {
             s.cfg.polish.clean = wrat_core::config::CleanMode::from_id(mode);
@@ -897,10 +1156,20 @@ fn preview_studio() -> Studio {
     // `studio:look:…:custom`: it was dragged somewhere.
     if s.tab == studio::Tab::Look && parts.get(5) == Some(&"custom") {
         s.cfg.desk.custom = true;
-        s.cfg.desk.set_spot(wrat_core::config::Spot { screens: String::new(), mode: "pill".into(), x: 600.0, y: 500.0, w: 320.0, h: 48.0 });
+        s.cfg.desk.set_spot(wrat_core::config::Spot {
+            screens: String::new(),
+            mode: "pill".into(),
+            x: 600.0,
+            y: 500.0,
+            w: 320.0,
+            h: 48.0,
+        });
     }
     // Never the real history in a picture: a few lines that show the shape.
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let sample = |ago: u64, text: &str| wrat_core::history::Entry {
         text: text.to_string(),
         timestamp: now - ago,
@@ -909,9 +1178,18 @@ fn preview_studio() -> Studio {
         audio: None,
     };
     s.index = wrat_core::search::Index::build(vec![
-        sample(7200, "Note to self: the capsule should follow the display the pointer is on."),
-        sample(900, "Can you push the release to Thursday? I want one more day on the audio tap before it goes out."),
-        sample(40, "The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract."),
+        sample(
+            7200,
+            "Note to self: the capsule should follow the display the pointer is on.",
+        ),
+        sample(
+            900,
+            "Can you push the release to Thursday? I want one more day on the audio tap before it goes out.",
+        ),
+        sample(
+            40,
+            "The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.",
+        ),
     ]);
     s.research();
     s.usage = (523 << 20, 685);
@@ -929,9 +1207,23 @@ pub fn test_home() {
     );
     let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
     let home = home.canonicalize().unwrap_or(home);
-    let mut temps = vec![std::env::temp_dir(), "/tmp".into(), "/private/tmp".into(), "/var/folders".into(), "/private/var/folders".into()];
-    temps.extend(temps.clone().into_iter().filter_map(|t| t.canonicalize().ok()));
-    assert!(temps.iter().any(|t| home.starts_with(t)), "HOME {home:?} is not under a temporary folder");
+    let mut temps = vec![
+        std::env::temp_dir(),
+        "/tmp".into(),
+        "/private/tmp".into(),
+        "/var/folders".into(),
+        "/private/var/folders".into(),
+    ];
+    temps.extend(
+        temps
+            .clone()
+            .into_iter()
+            .filter_map(|t| t.canonicalize().ok()),
+    );
+    assert!(
+        temps.iter().any(|t| home.starts_with(t)),
+        "HOME {home:?} is not under a temporary folder"
+    );
 }
 
 fn main() {
@@ -955,11 +1247,16 @@ fn main() {
     // Used by bundle.sh: the app icon is drawn by wrat-core, not shipped.
     #[cfg(target_os = "macos")]
     if let Some(i) = args.iter().position(|a| a == "--write-icon") {
-        let out = args.get(i + 1).cloned().unwrap_or_else(|| "AppIcon.icns".into());
+        let out = args
+            .get(i + 1)
+            .cloned()
+            .unwrap_or_else(|| "AppIcon.icns".into());
         if out.ends_with(".png") {
             // One size as a PNG, for looking at it.
             let size = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(512);
-            if let Err(e) = wrat_core::icon::write_png(std::path::Path::new(&out), size, &icon::render(size)) {
+            if let Err(e) =
+                wrat_core::icon::write_png(std::path::Path::new(&out), size, &icon::render(size))
+            {
                 eprintln!("wrat-app: {e}");
                 std::process::exit(1);
             }

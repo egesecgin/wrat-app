@@ -5,12 +5,18 @@
 //! became of your words.
 
 use crate::place::{self, Grip, Rect};
-use crate::session::{capsule_graph, capsule_size, display_graph, display_size, graph_of, Cmd, Phase, Status, DISPLAY_BAR, DISPLAY_PAD};
-use rune::tok::{type_, TextStyle};
-use rune::{col, el, row, text, Color, Cursor, Cx, Drag, El, LiveText, LoopSpec, Pixels, PopupItem, PopupMenu, Tx};
+use crate::session::{
+    Cmd, DISPLAY_BAR, DISPLAY_PAD, Phase, Status, capsule_graph, capsule_size, display_graph,
+    display_size, graph_of,
+};
+use rune::tok::{TextStyle, type_};
+use rune::{
+    Color, Cursor, Cx, Drag, El, LiveText, LoopSpec, Pixels, PopupItem, PopupMenu, Tx, col, el,
+    row, text,
+};
 
-use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 
 pub struct Capsule {
     pub status: Status,
@@ -107,7 +113,12 @@ impl Capsule {
     /// A step of a drag on it: `drag` from Rune, `pointer` where the pointer
     /// is on the desktop now (the window moves under it, so Rune's own
     /// points can't say how far it went).
-    pub fn drag(&mut self, drag: &Drag, pointer: Option<(f32, f32)>, displays: impl FnOnce() -> Vec<Rect>) {
+    pub fn drag(
+        &mut self,
+        drag: &Drag,
+        pointer: Option<(f32, f32)>,
+        displays: impl FnOnce() -> Vec<Rect>,
+    ) {
         match drag.phase {
             rune::Phase::Down => {
                 self.dragged = false;
@@ -119,11 +130,24 @@ impl Capsule {
                 let start = [p.0 - wx, p.1 - wy, w, h];
                 // Between takes the pill is smaller than its window: it moves, never resizes.
                 let idle = self.mode != "stage" && self.status.phase == Phase::Idle;
-                let grip = if idle { Grip::default() } else { place::grip_at(drag.x, drag.y, drag.w, drag.h) };
-                self.held = Some(Held { grip, pointer: p, start, now: start, displays: displays(), moved: false });
+                let grip = if idle {
+                    Grip::default()
+                } else {
+                    place::grip_at(drag.x, drag.y, drag.w, drag.h)
+                };
+                self.held = Some(Held {
+                    grip,
+                    pointer: p,
+                    start,
+                    now: start,
+                    displays: displays(),
+                    moved: false,
+                });
             }
             rune::Phase::Move => {
-                let Some(held) = self.held.as_mut() else { return };
+                let Some(held) = self.held.as_mut() else {
+                    return;
+                };
                 let [wx, wy] = drag.window_point();
                 let p = pointer.unwrap_or((wx, wy));
                 let (dx, dy) = (p.0 - held.pointer.0, p.1 - held.pointer.1);
@@ -131,7 +155,14 @@ impl Capsule {
                     return;
                 }
                 held.moved = true;
-                let to = place::dragged(held.start, held.grip, dx, dy, place::limits(&self.mode), &held.displays);
+                let to = place::dragged(
+                    held.start,
+                    held.grip,
+                    dx,
+                    dy,
+                    place::limits(&self.mode),
+                    &held.displays,
+                );
                 if to == held.now {
                     return;
                 }
@@ -173,7 +204,12 @@ pub fn pretty(combo: &wrat_core::onboard::Combo) -> String {
         return combo.human();
     }
     let mut out = String::new();
-    for (held, glyph) in [(combo.ctrl, '⌃'), (combo.alt, '⌥'), (combo.shift, '⇧'), (combo.cmd, '⌘')] {
+    for (held, glyph) in [
+        (combo.ctrl, '⌃'),
+        (combo.alt, '⌥'),
+        (combo.shift, '⇧'),
+        (combo.cmd, '⌘'),
+    ] {
         if held {
             out.push(glyph);
         }
@@ -201,31 +237,58 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
     let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
     let accent = srgb(pal.rgb(0.85));
     if c.mode == "stage" {
-        return droppable(col().key("capsule").w_full().h_full().center().child(display(c, accent)));
+        return droppable(
+            col()
+                .key("capsule")
+                .w_full()
+                .h_full()
+                .center()
+                .child(display(c, accent)),
+        );
     }
     let big = h >= 48.0;
     let words = if big { type_::BODY } else { type_::LABEL };
     let body = state(c, accent, words, || {
         let (gw, gh) = graph_of((w, h));
         // The style the words will be written in takes its room from the graph.
-        let tag = c.status.style.as_deref().map(|name| style_tag(name, accent, c.status.marked));
-        let gw = gw - c.status.style.as_deref().map_or(0.0, |n| tag_width(n) + 9.0);
+        let tag = c
+            .status
+            .style
+            .as_deref()
+            .map(|name| style_tag(name, accent, c.status.marked));
+        let gw = gw
+            - c.status
+                .style
+                .as_deref()
+                .map_or(0.0, |n| tag_width(n) + 9.0);
         // Locked on hands-free: the dot gets a ring, and says so in words
         // where the graph can spare the room.
         let spare = c.status.locked && gw - (tag_width(LOCKED) + 9.0) >= 60.0;
         let lock = spare.then(|| lock_tag(accent));
-        let gw = if spare { gw - (tag_width(LOCKED) + 9.0) } else { gw };
+        let gw = if spare {
+            gw - (tag_width(LOCKED) + 9.0)
+        } else {
+            gw
+        };
         row()
             .key("recording")
             .center_y()
             .gap(9.0)
-            .child(if c.status.locked { locked_dot(accent) } else { recording_dot() })
+            .child(if c.status.locked {
+                locked_dot(accent)
+            } else {
+                recording_dot()
+            })
             .child(el().key("graph").size(gw, gh).pixels(&c.graph))
             .children(lock)
             .children(tag)
             .child(
                 row().key("clock-box").w(34.0).justify_end().child(
-                    text("0:00").key("clock").live_text(&c.clock).font(TABULAR).color(INK.alpha(0.92)),
+                    text("0:00")
+                        .key("clock")
+                        .live_text(&c.clock)
+                        .font(TABULAR)
+                        .color(INK.alpha(0.92)),
                 ),
             )
     })
@@ -234,7 +297,11 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
 
     // Between takes the pill is smaller: present, not in the way.
     let idle = c.status.phase == Phase::Idle;
-    let (pw, ph) = if idle { ((w * 0.52).max(118.0), (h - 8.0).max(28.0)) } else { (w, h) };
+    let (pw, ph) = if idle {
+        ((w * 0.52).max(118.0), (h - 8.0).max(28.0))
+    } else {
+        (w, h)
+    };
     let pill = row()
         .key("pill")
         .role("button")
@@ -250,7 +317,14 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
         .motion(rune::tok::motion::SNAPPY)
         .child(body);
-    droppable(col().key("capsule").w_full().h_full().center().child(interactive(pill.cursor(grip_cursor(c.hover)))))
+    droppable(
+        col()
+            .key("capsule")
+            .w_full()
+            .h_full()
+            .center()
+            .child(interactive(pill.cursor(grip_cursor(c.hover)))),
+    )
 }
 
 /// What a take is doing, as one centred row: the same on the capsule and the
@@ -259,32 +333,61 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
 fn state(c: &Capsule, accent: Color, words: TextStyle, recording: impl FnOnce() -> El) -> El {
     match &c.status.phase {
         Phase::Recording => recording(),
-        Phase::Transcribing { polishing } => row()
-            .key("working")
-            .gap(10.0)
-            .child(dots(accent))
-            .child(text(if *polishing { "Cleaning up" } else { "Transcribing" }).key("label").font(words).color(INK.alpha(0.92))),
+        Phase::Transcribing { polishing } => {
+            row().key("working").gap(10.0).child(dots(accent)).child(
+                text(if *polishing {
+                    "Cleaning up"
+                } else {
+                    "Transcribing"
+                })
+                .key("label")
+                .font(words)
+                .color(INK.alpha(0.92)),
+            )
+        }
         Phase::Done { pasted } => row()
             .key("done")
             .gap(8.0)
             .child(badge("✓", rune::oklch(0.74, 0.17, 150.0)))
-            .child(text(if *pasted { "Pasted" } else { "Copied" }).key("label").font(words).color(INK.alpha(0.95)))
+            .child(
+                text(if *pasted { "Pasted" } else { "Copied" })
+                    .key("label")
+                    .font(words)
+                    .color(INK.alpha(0.95)),
+            )
             .children(c.status.warning.as_ref().map(|_| {
                 // Something minor went wrong (could not paste): the main
                 // window has the sentence, this is just the flag.
-                el().key("flag").size(6.0, 6.0).radius(3.0).fill(rune::oklch(0.8, 0.15, 80.0))
+                el().key("flag")
+                    .size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(rune::oklch(0.8, 0.15, 80.0))
             })),
         Phase::Failed(why) => row()
             .key("failed")
             .gap(8.0)
             .child(badge("!", rune::oklch(0.8, 0.15, 80.0)))
-            .child(text(short(why)).key("label").font(words).color(INK.alpha(0.92)).truncate()),
+            .child(
+                text(short(why))
+                    .key("label")
+                    .font(words)
+                    .color(INK.alpha(0.92))
+                    .truncate(),
+            ),
         Phase::Idle => row()
             .key("idle")
             .gap(8.0)
-            .child(mark(marks(&wrat_core::palette::resolve(&c.theme, &c.colors), true), 13.0))
+            .child(mark(
+                marks(&wrat_core::palette::resolve(&c.theme, &c.colors), true),
+                13.0,
+            ))
             .child(text("wrat").key("label").font(words).color(INK.alpha(0.9)))
-            .children((!c.hint.is_empty()).then(|| text(c.hint.clone()).key("hint").font(words).color(INK.alpha(0.5)))),
+            .children((!c.hint.is_empty()).then(|| {
+                text(c.hint.clone())
+                    .key("hint")
+                    .font(words)
+                    .color(INK.alpha(0.5))
+            })),
     }
     .center()
 }
@@ -299,13 +402,21 @@ fn tag_width(name: &str) -> f32 {
 fn style_tag(name: &str, accent: Color, marked: bool) -> El {
     row()
         .key("style")
-        .label(if marked { format!("Will be cleaned, written as {name}") } else { format!("Written as {name}") })
+        .label(if marked {
+            format!("Will be cleaned, written as {name}")
+        } else {
+            format!("Written as {name}")
+        })
         .w(tag_width(name))
         .h(18.0)
         .center()
         .radius(9.0)
         .fill(accent.alpha(0.22))
-        .child(text(name.to_string()).font(TextStyle::new(10.5, 650.0)).color(INK.alpha(0.92)))
+        .child(
+            text(name.to_string())
+                .font(TextStyle::new(10.5, 650.0))
+                .color(INK.alpha(0.92)),
+        )
 }
 
 /// What a take locked on hands-free says.
@@ -321,7 +432,11 @@ fn lock_tag(accent: Color) -> El {
         .center()
         .radius(9.0)
         .border(1.0, accent.alpha(0.6))
-        .child(text(LOCKED).font(TextStyle::new(10.5, 650.0)).color(INK.alpha(0.92)))
+        .child(
+            text(LOCKED)
+                .font(TextStyle::new(10.5, 650.0))
+                .color(INK.alpha(0.92)),
+        )
 }
 
 /// The recording dot of a take locked on hands-free: steady, in a ring.
@@ -332,11 +447,20 @@ fn locked_dot(accent: Color) -> El {
         .radius(7.0)
         .border(1.5, accent)
         .center()
-        .child(el().key("dot").size(7.0, 7.0).radius(3.5).fill(rune::oklch(0.66, 0.22, 25.0)))
+        .child(
+            el().key("dot")
+                .size(7.0, 7.0)
+                .radius(3.5)
+                .fill(rune::oklch(0.66, 0.22, 25.0)),
+        )
 }
 
 fn recording_dot() -> El {
-    el().key("dot").size(8.0, 8.0).radius(4.0).fill(rune::oklch(0.66, 0.22, 25.0)).looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0))
+    el().key("dot")
+        .size(8.0, 8.0)
+        .radius(4.0)
+        .fill(rune::oklch(0.66, 0.22, 25.0))
+        .looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0))
 }
 
 /// Points. The display's words, larger as the display is.
@@ -356,27 +480,60 @@ fn display(c: &Capsule, accent: Color) -> El {
     let (w, h) = display_size(c.display);
     let (gw, gh) = display_graph(c.display);
     let px = display_words(w);
-    let (words, figures) = (TextStyle::new(px, 500.0), TextStyle::new(px, 550.0).features("'tnum' 1"));
+    let (words, figures) = (
+        TextStyle::new(px, 500.0),
+        TextStyle::new(px, 550.0).features("'tnum' 1"),
+    );
     // The row never runs past the card: the dot, the clock and the tags keep
     // their size, where the take goes has what is left, cut short, and goes
     // when what is left could not say anything.
     let room = w - 28.0;
-    let tags = 12.0 + 8.0 + px * 2.6
-        + if c.status.locked { tag_width(LOCKED) + 8.0 } else { 0.0 }
-        + c.status.style.as_deref().map_or(0.0, |n| tag_width(n) + 8.0);
-    let destination = (!c.status.destination.is_empty() && room - tags - 8.0 >= DESTINATION_MIN).then(|| {
-        text(c.status.destination.clone()).key("destination").font(TextStyle::new(px - 2.0, 500.0)).color(INK.alpha(0.6)).truncate().shrink()
-    });
+    let tags = 12.0
+        + 8.0
+        + px * 2.6
+        + if c.status.locked {
+            tag_width(LOCKED) + 8.0
+        } else {
+            0.0
+        }
+        + c.status
+            .style
+            .as_deref()
+            .map_or(0.0, |n| tag_width(n) + 8.0);
+    let destination = (!c.status.destination.is_empty() && room - tags - 8.0 >= DESTINATION_MIN)
+        .then(|| {
+            text(c.status.destination.clone())
+                .key("destination")
+                .font(TextStyle::new(px - 2.0, 500.0))
+                .color(INK.alpha(0.6))
+                .truncate()
+                .shrink()
+        });
     let state = state(c, accent, words, || {
         row()
             .key("recording")
             .gap(8.0)
             .center()
             .max_w(room)
-            .child(if c.status.locked { locked_dot(accent) } else { recording_dot() })
-            .child(text("0:00").key("clock").live_text(&c.clock).font(figures).color(INK.alpha(0.92)))
+            .child(if c.status.locked {
+                locked_dot(accent)
+            } else {
+                recording_dot()
+            })
+            .child(
+                text("0:00")
+                    .key("clock")
+                    .live_text(&c.clock)
+                    .font(figures)
+                    .color(INK.alpha(0.92)),
+            )
             .children(c.status.locked.then(|| lock_tag(accent)))
-            .children(c.status.style.as_deref().map(|name| style_tag(name, accent, c.status.marked)))
+            .children(
+                c.status
+                    .style
+                    .as_deref()
+                    .map(|name| style_tag(name, accent, c.status.marked)),
+            )
             .children(destination)
     });
     let card = col()
@@ -394,7 +551,15 @@ fn display(c: &Capsule, accent: Color) -> El {
         .items_center()
         .child(el().key("top").h(DISPLAY_PAD).w_full())
         .child(el().key("graph").size(gw, gh).pixels(&c.display_pixels))
-        .child(row().key("bar").h(DISPLAY_BAR).w_full().px(14.0).center().child(state))
+        .child(
+            row()
+                .key("bar")
+                .h(DISPLAY_BAR)
+                .w_full()
+                .px(14.0)
+                .center()
+                .child(state),
+        )
         .cursor(grip_cursor(c.hover));
     interactive(card)
 }
@@ -407,7 +572,11 @@ fn interactive(el: El) -> El {
         .on_pointer_move_local(|c: &mut Capsule, p: rune::PointerEvent, _: &mut Tx| {
             let (w, h) = c.shape();
             let idle = c.mode != "stage" && c.status.phase == Phase::Idle;
-            c.hover = if idle { Grip::default() } else { place::grip_at(p.x, p.y, w, h) };
+            c.hover = if idle {
+                Grip::default()
+            } else {
+                place::grip_at(p.x, p.y, w, h)
+            };
         })
         .on_press(|c: &mut Capsule| {
             if std::mem::take(&mut c.dragged) {
@@ -416,33 +585,40 @@ fn interactive(el: El) -> El {
             c.send(Cmd::Toggle(None))
         })
         .on_secondary_press(|c: &mut Capsule, press, tx: &mut Tx| {
-        let recording = c.status.phase == Phase::Recording;
-        let display = c.mode == "stage";
-        let menu = PopupMenu::new()
-            .item(PopupItem::new("cancel", "Discard this take").enabled(recording))
-            .separator()
-            .item(PopupItem::new("view", "Next view"))
-            .item(PopupItem::new("colors", "Next colors"))
-            .item(PopupItem::new("mode", if display { "Show as a capsule" } else { "Show as a display" }))
-            .separator()
-            .item(PopupItem::new("open", "Open wrat"));
-        tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked {
-            Some("cancel") => c.send(Cmd::Cancel),
-            Some("view") => c.send(Cmd::NextView),
-            Some("colors") => c.send(Cmd::NextColors),
-            Some("mode") => {
-                if let Some(set_mode) = &c.set_mode {
-                    set_mode(None);
+            let recording = c.status.phase == Phase::Recording;
+            let display = c.mode == "stage";
+            let menu = PopupMenu::new()
+                .item(PopupItem::new("cancel", "Discard this take").enabled(recording))
+                .separator()
+                .item(PopupItem::new("view", "Next view"))
+                .item(PopupItem::new("colors", "Next colors"))
+                .item(PopupItem::new(
+                    "mode",
+                    if display {
+                        "Show as a capsule"
+                    } else {
+                        "Show as a display"
+                    },
+                ))
+                .separator()
+                .item(PopupItem::new("open", "Open wrat"));
+            tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked {
+                Some("cancel") => c.send(Cmd::Cancel),
+                Some("view") => c.send(Cmd::NextView),
+                Some("colors") => c.send(Cmd::NextColors),
+                Some("mode") => {
+                    if let Some(set_mode) = &c.set_mode {
+                        set_mode(None);
+                    }
                 }
-            }
-            Some("open") => {
-                if let Some(open) = &c.open_main {
-                    open();
+                Some("open") => {
+                    if let Some(open) = &c.open_main {
+                        open();
+                    }
                 }
-            }
-            _ => {}
-        });
-    })
+                _ => {}
+            });
+        })
 }
 
 /// Three dots taking turns, the universal "working on it".
@@ -475,7 +651,12 @@ pub fn mark(colors: [Color; 4], tall: f32) -> El {
     let wide = (tall / 4.5).max(2.0);
     let mut r = row().key("mark").gap(wide / 2.0).center_y().h(tall);
     for (i, share) in crate::icon::BARS.into_iter().enumerate() {
-        r = r.child(el().key(format!("bar{i}")).size(wide, (tall * share).max(wide)).radius(wide / 2.0).fill(colors[i]));
+        r = r.child(
+            el().key(format!("bar{i}"))
+                .size(wide, (tall * share).max(wide))
+                .radius(wide / 2.0)
+                .fill(colors[i]),
+        );
     }
     r
 }
@@ -496,7 +677,12 @@ pub fn marks(pal: &wrat_core::palette::Palette, dark: bool) -> [Color; 4] {
 /// is a palette's name.
 pub fn preview_theme(spec: &str) -> (String, Vec<String>) {
     match spec.strip_prefix("custom=") {
-        Some(list) => (wrat_core::palette::CUSTOM.to_string(), list.split(',').map(|c| format!("#{}", c.trim_start_matches('#'))).collect()),
+        Some(list) => (
+            wrat_core::palette::CUSTOM.to_string(),
+            list.split(',')
+                .map(|c| format!("#{}", c.trim_start_matches('#')))
+                .collect(),
+        ),
         None => (spec.to_string(), Vec::new()),
     }
 }
@@ -517,7 +703,9 @@ fn short(why: &str) -> String {
 fn droppable(root: El) -> El {
     // A scripted run (`WRAT_STAND_IN`) says where on the desktop it is.
     let root = if crate::session::stand_in_words().is_some() {
-        root.on_screen_layout(|c: &mut Capsule, r| eprintln!("capsule: on screen at {:?}, {}", r.map(f32::round), c.mode))
+        root.on_screen_layout(|c: &mut Capsule, r| {
+            eprintln!("capsule: on screen at {:?}, {}", r.map(f32::round), c.mode)
+        })
     } else {
         root
     };
@@ -550,7 +738,10 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         crate::viz::render(view, &signal, &pal, pw, ph, 2.0),
     );
     Capsule {
-        status: Status { phase, ..Status::default() },
+        status: Status {
+            phase,
+            ..Status::default()
+        },
         graph,
         clock: LiveText::new("0:07"),
         size: size.to_string(),
@@ -582,7 +773,11 @@ pub fn demo_display(phase: Phase, view: &str, theme: &str, size: (f32, f32)) -> 
     let (pw, ph) = ((gw * 2.0) as usize, (gh * 2.0) as usize);
     let signal = crate::viz::demo_signal(2.6);
     let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
-    c.display_pixels.set(pw as u32, ph as u32, crate::viz::render(view, &signal, &pal, pw, ph, 2.0));
+    c.display_pixels.set(
+        pw as u32,
+        ph as u32,
+        crate::viz::render(view, &signal, &pal, pw, ph, 2.0),
+    );
     c.mode = "stage".to_string();
     c.display = size;
     c
@@ -611,8 +806,14 @@ mod tests {
             if mode == "pill" {
                 let (pill, _) = rt.presented("pill").unwrap();
                 let (tag, _) = rt.presented("style").unwrap();
-                assert!(rt.presented("graph").map(|(r, _)| r[2]) < wide, "the graph makes room");
-                assert!(tag[0] + tag[2] <= pill[0] + pill[2], "inside the capsule: {tag:?} {pill:?}");
+                assert!(
+                    rt.presented("graph").map(|(r, _)| r[2]) < wide,
+                    "the graph makes room"
+                );
+                assert!(
+                    tag[0] + tag[2] <= pill[0] + pill[2],
+                    "inside the capsule: {tag:?} {pill:?}"
+                );
             }
             // Locked on hands-free: it says so too, in words where there is room.
             assert!(rt.find("dot-locked").is_none());
@@ -628,8 +829,14 @@ mod tests {
                     let (pill, _) = rt.presented("pill").unwrap();
                     let (graph, _) = rt.presented("graph").unwrap();
                     let (tag, _) = rt.presented("style").unwrap();
-                    assert!(graph[2] >= 40.0, "{size}: the graph keeps some room: {graph:?}");
-                    assert!(tag[0] + tag[2] <= pill[0] + pill[2], "{size}: the tags fit: {tag:?} {pill:?}");
+                    assert!(
+                        graph[2] >= 40.0,
+                        "{size}: the graph keeps some room: {graph:?}"
+                    );
+                    assert!(
+                        tag[0] + tag[2] <= pill[0] + pill[2],
+                        "{size}: the tags fit: {tag:?} {pill:?}"
+                    );
                     assert_eq!(rt.find("locked").is_some(), size == "large", "{size}");
                 }
             }
@@ -641,30 +848,53 @@ mod tests {
     /// or left off when nothing of it would fit.
     #[test]
     fn the_display_row_fits_with_everything_on() {
-        for (w, h) in [(220.0, 160.0), (300.0, 230.0), (380.0, 290.0), (520.0, 360.0)] {
+        for (w, h) in [
+            (220.0, 160.0),
+            (300.0, 230.0),
+            (380.0, 290.0),
+            (520.0, 360.0),
+        ] {
             let mut c = demo_display(Phase::Recording, "rings", "magma", (w, h));
             c.mode = "stage".into();
             c.display = (w, h);
             c.status.destination = "audio → Groq · text → OpenRouter".into();
-            let mut rt = rune::Runtime::new(c, view, (w + 28.0, h + 28.0), rune::Env::new(true, 2.0));
-            for (locked, style) in [(false, None), (true, None), (false, Some("Email")), (true, Some("Email"))] {
+            let mut rt =
+                rune::Runtime::new(c, view, (w + 28.0, h + 28.0), rune::Env::new(true, 2.0));
+            for (locked, style) in [
+                (false, None),
+                (true, None),
+                (false, Some("Email")),
+                (true, Some("Email")),
+            ] {
                 rt.state.status.locked = locked;
                 rt.state.status.style = style.map(str::to_string);
                 rt.invalidate();
                 rt.frame(1.0 / 60.0);
                 let (card, _) = rt.presented("display").unwrap();
                 let (row, _) = rt.presented("recording").unwrap();
-                assert!(row[0] >= card[0] && row[0] + row[2] <= card[0] + card[2], "{w}x{h} {locked} {style:?}: {row:?} in {card:?}");
+                assert!(
+                    row[0] >= card[0] && row[0] + row[2] <= card[0] + card[2],
+                    "{w}x{h} {locked} {style:?}: {row:?} in {card:?}"
+                );
                 if let Some((d, _)) = rt.presented("destination") {
-                    assert!(d[0] + d[2] <= card[0] + card[2] && d[2] >= 60.0, "{w}x{h} {locked} {style:?}: {d:?}");
+                    assert!(
+                        d[0] + d[2] <= card[0] + card[2] && d[2] >= 60.0,
+                        "{w}x{h} {locked} {style:?}: {d:?}"
+                    );
                 }
                 for key in ["clock", "locked", "style"] {
                     if let Some((r, _)) = rt.presented(key) {
-                        assert!(r[0] >= card[0] && r[0] + r[2] <= card[0] + card[2], "{w}x{h} {key}: {r:?} in {card:?}");
+                        assert!(
+                            r[0] >= card[0] && r[0] + r[2] <= card[0] + card[2],
+                            "{w}x{h} {key}: {r:?} in {card:?}"
+                        );
                     }
                 }
             }
-            assert!(rt.find("destination").is_some() || w < 330.0, "{w}: room enough to say where it goes");
+            assert!(
+                rt.find("destination").is_some() || w < 330.0,
+                "{w}: room enough to say where it goes"
+            );
         }
     }
 
@@ -704,7 +934,14 @@ mod tests {
             rt.pointer_up(w / 2.0 + 1.0, h / 2.0 + 1.0);
             step(&mut rt);
             let moved = MOVED.lock().unwrap().clone();
-            assert_eq!(moved, vec![Moved::To([540.0, 330.0, w, h]), Moved::Done(Some([540.0, 330.0, w, h]))], "{mode}");
+            assert_eq!(
+                moved,
+                vec![
+                    Moved::To([540.0, 330.0, w, h]),
+                    Moved::Done(Some([540.0, 330.0, w, h]))
+                ],
+                "{mode}"
+            );
             assert!(rx.try_recv().is_err(), "{mode}: a drag is not a click");
             // Resized from the right edge: wider, the left edge stays.
             MOVED.lock().unwrap().clear();
@@ -716,8 +953,16 @@ mod tests {
             step(&mut rt);
             rt.pointer_up(w - 1.0, h / 2.0);
             step(&mut rt);
-            assert_eq!(MOVED.lock().unwrap().last(), Some(&Moved::Done(Some([500.0, 300.0, w + 60.0, h]))), "{mode}");
-            assert_eq!(rt.state.shape(), (w + 60.0, h), "{mode}: drawn at the new size");
+            assert_eq!(
+                MOVED.lock().unwrap().last(),
+                Some(&Moved::Done(Some([500.0, 300.0, w + 60.0, h]))),
+                "{mode}"
+            );
+            assert_eq!(
+                rt.state.shape(),
+                (w + 60.0, h),
+                "{mode}: drawn at the new size"
+            );
             assert!(rx.try_recv().is_err());
             // A click that doesn't move: a click, as ever.
             rt.invalidate();
@@ -736,7 +981,13 @@ mod tests {
     #[test]
     fn the_capsule_keeps_its_layout_at_any_size() {
         let ((min_w, min_h), (max_w, max_h)) = crate::place::limits("pill");
-        for (w, h) in [(min_w, min_h), (min_w, max_h), (max_w, min_h), (max_w, max_h), (300.0, 48.0)] {
+        for (w, h) in [
+            (min_w, min_h),
+            (min_w, max_h),
+            (max_w, min_h),
+            (max_w, max_h),
+            (300.0, 48.0),
+        ] {
             let mut c = demo(Phase::Recording, "medium", "magma", "wave");
             c.fit = Some((w, h));
             c.status.style = Some("Email".into());
@@ -750,7 +1001,13 @@ mod tests {
             assert_eq!((pill[2], pill[3]), (w, h));
             assert!(graph[2] >= 40.0, "{w}x{h}: {graph:?}");
             for r in [tag, clock] {
-                assert!(r[0] >= pill[0] && r[0] + r[2] <= pill[0] + pill[2] + 0.5 && r[1] >= pill[1] && r[1] + r[3] <= pill[1] + pill[3] + 0.5, "{w}x{h}: {r:?} in {pill:?}");
+                assert!(
+                    r[0] >= pill[0]
+                        && r[0] + r[2] <= pill[0] + pill[2] + 0.5
+                        && r[1] >= pill[1]
+                        && r[1] + r[3] <= pill[1] + pill[3] + 0.5,
+                    "{w}x{h}: {r:?} in {pill:?}"
+                );
             }
         }
     }
@@ -767,7 +1024,11 @@ mod tests {
             rt.frame(0.0);
             rt.drop_files(vec!["/tmp/x.wav".into()], Some((150.0, 100.0)));
             rt.frame(1.0 / 60.0);
-            assert_eq!(GOT.lock().unwrap().drain(..).collect::<Vec<_>>(), vec![std::path::PathBuf::from("/tmp/x.wav")], "{mode}");
+            assert_eq!(
+                GOT.lock().unwrap().drain(..).collect::<Vec<_>>(),
+                vec![std::path::PathBuf::from("/tmp/x.wav")],
+                "{mode}"
+            );
         }
     }
 }

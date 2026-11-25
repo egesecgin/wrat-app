@@ -59,7 +59,11 @@ impl Update {
 
     /// The line under the version on the About page.
     pub fn line(&self) -> String {
-        let newer = self.release.as_ref().map(|r| r.version.as_str()).unwrap_or("");
+        let newer = self
+            .release
+            .as_ref()
+            .map(|r| r.version.as_str())
+            .unwrap_or("");
         match &self.stage {
             Stage::Unchecked => format!("Version {VERSION}"),
             Stage::Checking => "Checking…".into(),
@@ -68,7 +72,9 @@ impl Update {
                 Some(os) => format!("{newer} available · needs macOS {os}"),
                 None => format!("{newer} available"),
             },
-            Stage::Downloading(done, total) if *total > 0 => format!("Downloading {newer} · {}%", done * 100 / total),
+            Stage::Downloading(done, total) if *total > 0 => {
+                format!("Downloading {newer} · {}%", done * 100 / total)
+            }
             Stage::Downloading(..) => format!("Downloading {newer}…"),
             Stage::Ready => format!("{newer} ready to install"),
             Stage::Installing => format!("Installing {newer}…"),
@@ -79,7 +85,10 @@ impl Update {
 
     /// Working on it: no second check or install meanwhile.
     pub fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Checking | Stage::Downloading(..) | Stage::Installing)
+        matches!(
+            self.stage,
+            Stage::Checking | Stage::Downloading(..) | Stage::Installing
+        )
     }
 
     /// There is a newer version and this copy can put it in place.
@@ -113,23 +122,40 @@ pub fn check_now(s: &mut Studio, by_hand: bool) {
                     s.update.release = None;
                 }
                 Ok(Found::Newer(release)) => {
-                    let same = s.update.release.as_ref().is_some_and(|r| r.version == release.version);
+                    let same = s
+                        .update
+                        .release
+                        .as_ref()
+                        .is_some_and(|r| r.version == release.version);
                     if !same {
                         s.update.archive = None;
                     }
                     s.update.release = Some(release);
                     s.update.blocker = blocker;
-                    s.update.stage = if same && s.update.archive.is_some() { Stage::Ready } else { Stage::Available };
+                    s.update.stage = if same && s.update.archive.is_some() {
+                        Stage::Ready
+                    } else {
+                        Stage::Available
+                    };
                     if let Some(tray) = &s.tray {
                         tray.set_update(s.update.release.as_ref().map(|r| r.version.as_str()));
                     }
                     // Fetched ahead, so the install itself is quick.
-                    if s.update.stage == Stage::Available && s.update.installable() && s.cfg.updates.install {
+                    if s.update.stage == Stage::Available
+                        && s.update.installable()
+                        && s.cfg.updates.install
+                    {
                         download(s);
                     }
                 }
                 Err(why) if by_hand => s.update.stage = Stage::Failed(capitalized(&why)),
-                Err(_) => s.update.stage = if before == Stage::Checking { Stage::Unchecked } else { before },
+                Err(_) => {
+                    s.update.stage = if before == Stage::Checking {
+                        Stage::Unchecked
+                    } else {
+                        before
+                    }
+                }
             }
         });
     });
@@ -149,12 +175,19 @@ pub fn install_now(s: &mut Studio) {
 
 /// "Open download page".
 pub fn open_page(s: &Studio) {
-    let page = s.update.release.as_ref().map(|r| r.page.clone()).unwrap_or_else(|| Product::App.releases_page());
+    let page = s
+        .update
+        .release
+        .as_ref()
+        .map(|r| r.page.clone())
+        .unwrap_or_else(|| Product::App.releases_page());
     update::open_page(&page);
 }
 
 fn download(s: &mut Studio) {
-    let (Some(me), Some(release)) = (s.me.clone(), s.update.release.clone()) else { return };
+    let (Some(me), Some(release)) = (s.me.clone(), s.update.release.clone()) else {
+        return;
+    };
     s.update.stage = Stage::Downloading(0, release.size);
     std::thread::spawn(move || {
         let mut shown = u64::MAX;
@@ -190,7 +223,12 @@ fn download(s: &mut Studio) {
 }
 
 fn install(s: &mut Studio) {
-    let (Some(me), Some(release), Some(archive), Some(bundle)) = (s.me.clone(), s.update.release.clone(), s.update.archive.clone(), crate::studio::login::bundle()) else {
+    let (Some(me), Some(release), Some(archive), Some(bundle)) = (
+        s.me.clone(),
+        s.update.release.clone(),
+        s.update.archive.clone(),
+        crate::studio::login::bundle(),
+    ) else {
         s.update.stage = Stage::Failed("Not running as an app".into());
         return;
     };
@@ -247,9 +285,17 @@ pub fn tick(s: &mut Studio) {
     // says (a broken feed writes none).
     let due = match s.update.tried {
         None => true,
-        Some(at) => at.elapsed() >= Duration::from_secs(3600) && update::due(update::read_stamp(Product::App).as_ref(), now()),
+        Some(at) => {
+            at.elapsed() >= Duration::from_secs(3600)
+                && update::due(update::read_stamp(Product::App).as_ref(), now())
+        }
     };
-    if due && matches!(s.update.stage, Stage::Unchecked | Stage::UpToDate | Stage::Failed(_)) {
+    if due
+        && matches!(
+            s.update.stage,
+            Stage::Unchecked | Stage::UpToDate | Stage::Failed(_)
+        )
+    {
         check_now(s, false);
         return;
     }
@@ -258,13 +304,17 @@ pub fn tick(s: &mut Studio) {
         download(s);
         return;
     }
-    if s.update.stage == Stage::Ready && s.cfg.updates.install && s.update.installable() && idle(s) {
+    if s.update.stage == Stage::Ready && s.cfg.updates.install && s.update.installable() && idle(s)
+    {
         install(s);
     }
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Start the clock: a first look a few seconds after launch, then `tick`
@@ -300,7 +350,10 @@ pub fn demo(stage: &str) -> Update {
         size: 9_400_000,
         needs_os: None,
     };
-    let mut u = Update { tried: Some(std::time::Instant::now()), ..Update::default() };
+    let mut u = Update {
+        tried: Some(std::time::Instant::now()),
+        ..Update::default()
+    };
     match stage {
         "uptodate" => u.stage = Stage::UpToDate,
         "available" | "manual" => {
@@ -315,7 +368,9 @@ pub fn demo(stage: &str) -> Update {
             u.release = Some(release);
         }
         "failed" => {
-            u.stage = Stage::Failed("The update was refused: it is not signed by the developer of this copy".into());
+            u.stage = Stage::Failed(
+                "The update was refused: it is not signed by the developer of this copy".into(),
+            );
             u.release = Some(release);
         }
         _ => {}

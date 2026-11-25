@@ -7,9 +7,9 @@ use crate::viz::{self, Signal};
 use rune::{LiveText, Pixels};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wrat_core::audio::{self, Capture, SystemState};
 use wrat_core::config::Config;
@@ -208,7 +208,12 @@ pub fn spawn(rx: Receiver<Cmd>, out: Outputs) {
 type Open = fn(&Config, &std::path::Path, &str) -> Result<Capture, String>;
 
 fn open_devices(cfg: &Config, path: &std::path::Path, source: &str) -> Result<Capture, String> {
-    Capture::start_with(cfg.device.as_deref(), path, audio::Source::from_name(source), cfg.desktop_device.as_deref())
+    Capture::start_with(
+        cfg.device.as_deref(),
+        path,
+        audio::Source::from_name(source),
+        cfg.desktop_device.as_deref(),
+    )
 }
 
 /// Copies the selection in the app in front: the selection and the
@@ -228,7 +233,8 @@ fn grab_selection() -> Result<Option<(String, Option<String>)>, String> {
 }
 
 /// What Edit selection says when nothing can rewrite.
-pub const EDIT_NEEDS_REWRITE: &str = "Edit selection needs an AI rewrite: choose one under Post-processing";
+pub const EDIT_NEEDS_REWRITE: &str =
+    "Edit selection needs an AI rewrite: choose one under Post-processing";
 
 /// How long the edited text stays on the clipboard for the paste to land
 /// before what was there comes back.
@@ -373,7 +379,10 @@ fn seed() -> u32 {
     use std::sync::atomic::AtomicU32;
     static CALLS: AtomicU32 = AtomicU32::new(0);
     let n = CALLS.fetch_add(1, Ordering::Relaxed);
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0);
     let mut h = (t as u32) ^ ((t >> 32) as u32) ^ n.wrapping_mul(0x9E37_79B9);
     h ^= h >> 16;
     h = h.wrapping_mul(0x7FEB_352D);
@@ -385,7 +394,11 @@ fn seed() -> u32 {
 /// Any entry of `names` but `current`.
 fn another<'a>(names: &[&'a str], current: &str, seed: u32) -> &'a str {
     let others: Vec<&str> = names.iter().copied().filter(|n| *n != current).collect();
-    if others.is_empty() { names[0] } else { others[seed as usize % others.len()] }
+    if others.is_empty() {
+        names[0]
+    } else {
+        others[seed as usize % others.len()]
+    }
 }
 
 impl Session {
@@ -458,7 +471,11 @@ impl Session {
         self.copy = |text| {
             use std::io::Write;
             let home = std::env::var_os("HOME").ok_or_else(|| "no HOME".to_string())?;
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(PathBuf::from(home).join("stand-in-clipboard.txt")).map_err(|e| e.to_string())?;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(PathBuf::from(home).join("stand-in-clipboard.txt"))
+                .map_err(|e| e.to_string())?;
             writeln!(f, "{text}").map_err(|e| e.to_string())
         };
         self.paste = |_| Ok(());
@@ -470,7 +487,8 @@ impl Session {
         let mut last = Instant::now();
         loop {
             // Asleep unless something moves: an idle wrat costs nothing.
-            let display_moving = self.display_px.is_some() && (self.done_fx.is_some() || self.settle_display.is_some());
+            let display_moving = self.display_px.is_some()
+                && (self.done_fx.is_some() || self.settle_display.is_some());
             let wait = if self.capture.is_some() || display_moving {
                 Some(Duration::from_millis(16))
             } else if self.preview && !self.preview_still {
@@ -521,7 +539,9 @@ impl Session {
             // Push-to-talk let go: only ever ends a take, never starts one;
             // with the lock on, a tap may yet follow and keep it going.
             Cmd::Fired(Fired::Release) => {
-                if self.status.phase == Phase::Recording && self.latch.release(self.cfg.double_tap_lock, Instant::now()) {
+                if self.status.phase == Phase::Recording
+                    && self.latch.release(self.cfg.double_tap_lock, Instant::now())
+                {
                     self.stop();
                 }
             }
@@ -602,10 +622,16 @@ impl Session {
         self.cfg.refresh();
         if view {
             let ids: Vec<&str> = viz::VIEWS.iter().map(|(id, _)| *id).collect();
-            let at = ids.iter().position(|id| *id == self.cfg.desk.viz).unwrap_or(0);
+            let at = ids
+                .iter()
+                .position(|id| *id == self.cfg.desk.viz)
+                .unwrap_or(0);
             self.cfg.desk.viz = ids[(at + 1) % ids.len()].to_string();
         } else {
-            let names: Vec<&str> = wrat_core::palette::PALETTES.iter().map(|p| p.name).collect();
+            let names: Vec<&str> = wrat_core::palette::PALETTES
+                .iter()
+                .map(|p| p.name)
+                .collect();
             let at = names.iter().position(|n| *n == self.cfg.theme).unwrap_or(0);
             self.cfg.theme = names[(at + 1) % names.len()].to_string();
         }
@@ -680,7 +706,11 @@ impl Session {
         self.status.file_problem = match refused.len() {
             0 => None,
             1 => refused.pop(),
-            n => Some(format!("{} and {} more were not transcribed", refused[0], n - 1)),
+            n => Some(format!(
+                "{} and {} more were not transcribed",
+                refused[0],
+                n - 1
+            )),
         };
         if self.file.is_none() {
             self.next_file();
@@ -698,7 +728,10 @@ impl Session {
         // The engine chosen on the Speech page, as it is now.
         self.cfg.refresh();
         let job = FileJob::from_cfg(&self.cfg, path.clone());
-        let (stage, cancel) = (Arc::new(AtomicU8::new(take::STAGE_CONVERTING)), Arc::new(AtomicBool::new(false)));
+        let (stage, cancel) = (
+            Arc::new(AtomicU8::new(take::STAGE_CONVERTING)),
+            Arc::new(AtomicBool::new(false)),
+        );
         let (tx, rx) = mpsc::channel();
         let (run, st, ca) = (self.run_file, stage.clone(), cancel.clone());
         std::thread::Builder::new()
@@ -712,7 +745,13 @@ impl Session {
             index: self.files_done + 1,
             total: self.files_done + 1 + self.files.len(),
         });
-        self.file = Some(FileWork { path, name, rx, stage, cancel });
+        self.file = Some(FileWork {
+            path,
+            name,
+            rx,
+            stage,
+            cancel,
+        });
     }
 
     /// Follow the file in flight: its stage, and its words once they come.
@@ -724,7 +763,12 @@ impl Session {
             _ => FileStage::Transcribing,
         };
         let total = self.files_done + 1 + self.files.len();
-        if let Some(f) = self.status.file.as_mut().filter(|f| f.stage != stage || f.total != total) {
+        if let Some(f) = self
+            .status
+            .file
+            .as_mut()
+            .filter(|f| f.stage != stage || f.total != total)
+        {
             f.stage = stage;
             f.total = total;
             self.publish();
@@ -732,7 +776,9 @@ impl Session {
         let result = match work.rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("the transcription stopped unexpectedly".into()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("the transcription stopped unexpectedly".into())
+            }
         };
         let Some(work) = self.file.take() else { return };
         self.files_done += 1;
@@ -759,7 +805,10 @@ impl Session {
         let engine = wrat_core::engine::resolve(&self.cfg);
         history::append(&history::Entry {
             text: done.text.clone(),
-            timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
             model: self.cfg.model_for(&engine),
             engine,
             // The file itself: "Show in Finder" finds it, and the history
@@ -799,7 +848,10 @@ impl Session {
         // Surprise: a view and colours you did not have last time.
         if self.cfg.randomize {
             let ids: Vec<&str> = viz::VIEWS.iter().map(|(id, _)| *id).collect();
-            let names: Vec<&str> = wrat_core::palette::PALETTES.iter().map(|p| p.name).collect();
+            let names: Vec<&str> = wrat_core::palette::PALETTES
+                .iter()
+                .map(|p| p.name)
+                .collect();
             self.cfg.desk.viz = another(&ids, &self.cfg.desk.viz, seed()).to_string();
             self.cfg.theme = another(&names, &self.cfg.theme, seed()).to_string();
             self.cfg.save();
@@ -886,7 +938,9 @@ impl Session {
 
     /// Put back the clipboard Edit selection borrowed, after `wait`.
     fn give_back_clipboard(&mut self, wait: Duration) {
-        let Some(text) = self.give_back.take() else { return };
+        let Some(text) = self.give_back.take() else {
+            return;
+        };
         let copy = self.copy;
         if wait.is_zero() {
             let _ = copy(&text);
@@ -995,7 +1049,11 @@ impl Session {
                         // The two may run at different rates: line them up by
                         // their place in the window, which is all a graph needs.
                         self.mix.extend(x.iter().enumerate().map(|(i, v)| {
-                            let other = if m == 0 { 0.0 } else { y[(i * m / n).min(m - 1)] };
+                            let other = if m == 0 {
+                                0.0
+                            } else {
+                                y[(i * m / n).min(m - 1)]
+                            };
                             (v + other).clamp(-1.0, 1.0)
                         }));
                     }
@@ -1014,7 +1072,9 @@ impl Session {
             let whole = seconds as u32;
             if whole != self.last_clock {
                 self.last_clock = whole;
-                self.out.clock.set(format!("{}:{:02}", whole / 60, whole % 60));
+                self.out
+                    .clock
+                    .set(format!("{}:{:02}", whole / 60, whole % 60));
             }
             if self.last_checkpoint.elapsed() > Duration::from_secs(5) {
                 self.last_checkpoint = Instant::now();
@@ -1023,9 +1083,9 @@ impl Session {
             // The system side fails without errors; say what is going on.
             let waited = self.take_started.elapsed();
             let notice = match cap.system_state() {
-                SystemState::Waiting if waited > Duration::from_millis(1500) => {
-                    Some("Waiting for system audio. If macOS is asking, allow Wrat Audio.".to_string())
-                }
+                SystemState::Waiting if waited > Duration::from_millis(1500) => Some(
+                    "Waiting for system audio. If macOS is asking, allow Wrat Audio.".to_string(),
+                ),
                 SystemState::Silent if waited > Duration::from_secs(4) => {
                     Some("System audio is silent: nothing playing, or not allowed yet.".to_string())
                 }
@@ -1066,14 +1126,20 @@ impl Session {
             if quiet && (!moved || self.demo_t >= self.demo_quiet_t + PREVIEW_SETTLE) {
                 self.preview_still = true;
             }
-        } else if self.display_px.is_some() && (self.done_fx.is_some() || self.settle_display.is_some()) {
+        } else if self.display_px.is_some()
+            && (self.done_fx.is_some() || self.settle_display.is_some())
+        {
             // Nobody is talking: let the view come to rest, then stop drawing.
             for signal in self.signals.iter_mut().take(self.live) {
                 signal.feed(&self.silence, 0.0, dt);
             }
             self.draw_display();
         }
-        if self.done_fx.as_ref().is_some_and(|(_, _, at)| at.elapsed().as_secs_f32() >= DONE_SECS) {
+        if self
+            .done_fx
+            .as_ref()
+            .is_some_and(|(_, _, at)| at.elapsed().as_secs_f32() >= DONE_SECS)
+        {
             self.done_fx = None;
             self.settle_display = Some(Instant::now() + Duration::from_millis(400));
         }
@@ -1083,7 +1149,11 @@ impl Session {
 
         if let Some(rx) = &self.job {
             let polishing = self.progress.load(Ordering::Relaxed) == take::STAGE_POLISHING;
-            if self.status.phase == (Phase::Transcribing { polishing: !polishing }) {
+            if self.status.phase
+                == (Phase::Transcribing {
+                    polishing: !polishing,
+                })
+            {
                 self.status.phase = Phase::Transcribing { polishing };
                 self.publish();
             }
@@ -1095,7 +1165,9 @@ impl Session {
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.job = None;
-                    self.set_phase(Phase::Failed("the transcription stopped unexpectedly".into()));
+                    self.set_phase(Phase::Failed(
+                        "the transcription stopped unexpectedly".into(),
+                    ));
                 }
             }
         }
@@ -1132,7 +1204,11 @@ impl Session {
         }
         // On the clipboard only to be pasted: clipboard managers skip it.
         let passing = will_paste && self.give_back.is_some();
-        let copied = if passing { (self.copy_transient)(&done.text) } else { (self.copy)(&done.text) };
+        let copied = if passing {
+            (self.copy_transient)(&done.text)
+        } else {
+            (self.copy)(&done.text)
+        };
         if let Err(e) = copied {
             self.status.last = Some(done.text);
             self.give_back_clipboard(Duration::ZERO);
@@ -1177,7 +1253,11 @@ impl Session {
         if self.cfg.desk.done != "off" && !(self.reduced)() {
             let ids: Vec<&str> = viz::DONE_FX.iter().map(|(id, _)| *id).collect();
             let roll = seed();
-            let fx = if ids.contains(&self.cfg.desk.done.as_str()) { self.cfg.desk.done.clone() } else { ids[roll as usize % ids.len()].to_string() };
+            let fx = if ids.contains(&self.cfg.desk.done.as_str()) {
+                self.cfg.desk.done.clone()
+            } else {
+                ids[roll as usize % ids.len()].to_string()
+            };
             self.done_fx = Some((fx, roll, Instant::now()));
         }
         (self.out.history_changed)();
@@ -1219,7 +1299,10 @@ impl Session {
     }
 
     fn draw(&mut self) {
-        let (w, h) = self.capsule_fit.map(graph_of).unwrap_or_else(|| capsule_graph(&self.cfg.desk.size));
+        let (w, h) = self
+            .capsule_fit
+            .map(graph_of)
+            .unwrap_or_else(|| capsule_graph(&self.cfg.desk.size));
         let (w, h) = ((w * SCALE) as usize, (h * SCALE) as usize);
         let rgba = self.compose(CAPSULE, w, h, SCALE);
         self.out.capsule.set(w as u32, h as u32, rgba);
@@ -1231,12 +1314,22 @@ impl Session {
 
     /// The display's graph, at whatever size the display is.
     fn draw_display(&mut self) {
-        let Some((w, h)) = self.display_px else { return };
+        let Some((w, h)) = self.display_px else {
+            return;
+        };
         let pal = &wrat_core::palette::of(&self.cfg);
         let scale = SCALE.min(w as f32 / 180.0).max(1.0);
         let mut rgba = self.compose(DISPLAY, w, h, scale);
         if let Some((fx, roll, at)) = &self.done_fx {
-            let over = viz::render_done(fx, (at.elapsed().as_secs_f32() / DONE_SECS).min(1.0), *roll, pal, w, h, scale);
+            let over = viz::render_done(
+                fx,
+                (at.elapsed().as_secs_f32() / DONE_SECS).min(1.0),
+                *roll,
+                pal,
+                w,
+                h,
+                scale,
+            );
             composite(&mut rgba, &over);
         }
         self.out.display.set(w as u32, h as u32, rgba);
@@ -1247,7 +1340,10 @@ impl Session {
     /// moving; then an unchanged frame is not sent (the window has nothing
     /// to draw either), and this says whether it changed.
     fn draw_preview(&mut self, settling: bool) -> bool {
-        let (w, h) = ((self.preview_w * SCALE) as usize, (PREVIEW.1 * SCALE) as usize);
+        let (w, h) = (
+            (self.preview_w * SCALE) as usize,
+            (PREVIEW.1 * SCALE) as usize,
+        );
         let rgba = self.compose(PREVIEW_CANVAS, w, h, SCALE);
         if settling {
             let print = fingerprint(&rgba) ^ ((w as u64) << 32 | h as u64);
@@ -1293,7 +1389,11 @@ impl Session {
     /// The display can be on screen without a take: a done effect playing
     /// out, or a peek after it was changed.
     fn display_seen(&self) -> bool {
-        self.done_fx.is_some() || self.settle_display.is_some() || self.display_peek.is_some_and(|until| Instant::now() < until)
+        self.done_fx.is_some()
+            || self.settle_display.is_some()
+            || self
+                .display_peek
+                .is_some_and(|until| Instant::now() < until)
     }
 }
 
@@ -1308,14 +1408,21 @@ fn fingerprint(rgba: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for chunk in rgba.as_chunks::<8>().0 {
         let word = u64::from_le_bytes(*chunk);
-        h = (h ^ word).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
+        h = (h ^ word)
+            .wrapping_mul(0x0000_0100_0000_01b3)
+            .rotate_left(5);
     }
     h ^ rgba.len() as u64
 }
 
 /// `top` over `bottom`, both straight-alpha RGBA of the same size.
 fn composite(bottom: &mut [u8], top: &[u8]) {
-    for (b, t) in bottom.as_chunks_mut::<4>().0.iter_mut().zip(top.as_chunks::<4>().0) {
+    for (b, t) in bottom
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(top.as_chunks::<4>().0)
+    {
         let ta = t[3] as u32;
         if ta == 0 {
             continue;
@@ -1350,7 +1457,9 @@ fn paste_back(app: &str) -> Result<(), String> {
         // front and the key press goes straight to it. If you clicked away
         // meanwhile, switch back first.
         if paste::frontmost().as_deref() != Some(app) {
-            let _ = std::process::Command::new("open").args(["-b", app]).status();
+            let _ = std::process::Command::new("open")
+                .args(["-b", app])
+                .status();
             std::thread::sleep(Duration::from_millis(220));
         }
         paste::paste_here()
@@ -1409,7 +1518,11 @@ mod tests {
             ticks += 1;
             assert!(ticks < 2000, "the preview never came to rest");
         }
-        assert!(s.demo_t >= s.demo_quiet_t && s.demo_t > 5.0, "it talked first ({} s)", s.demo_t);
+        assert!(
+            s.demo_t >= s.demo_quiet_t && s.demo_t > 5.0,
+            "it talked first ({} s)",
+            s.demo_t
+        );
         let rested = sets(&s);
         for _ in 0..20 {
             s.tick(0.05);
@@ -1429,7 +1542,11 @@ mod tests {
         stage.store(take::STAGE_TRANSCRIBING, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(30));
         let name = wrat_core::media::file_name(&job.path);
-        Ok(TakeDone { text: format!("words of {name}"), raw: None, warning: None })
+        Ok(TakeDone {
+            text: format!("words of {name}"),
+            raw: None,
+            warning: None,
+        })
     }
 
     fn media(name: &str) -> PathBuf {
@@ -1458,20 +1575,39 @@ mod tests {
         s.run_file = words_of;
         let (a, b, pdf) = (media("talk.m4a"), media("meeting.mp4"), media("notes.pdf"));
         s.handle(Cmd::Files(vec![a.clone(), pdf, b.clone()]));
-        assert_eq!(s.status.file_problem.as_deref(), Some("notes.pdf is not an audio or video file"));
+        assert_eq!(
+            s.status.file_problem.as_deref(),
+            Some("notes.pdf is not an audio or video file")
+        );
         let shown = s.status.file.clone().expect("a file is in flight");
-        assert_eq!((shown.name.as_str(), shown.index, shown.total), ("talk.m4a", 1, 2));
+        assert_eq!(
+            (shown.name.as_str(), shown.index, shown.total),
+            ("talk.m4a", 1, 2)
+        );
         settle_files(&mut s);
         assert_eq!(s.status.last.as_deref(), Some("words of meeting.mp4"));
         assert_eq!(s.status.last_file.as_deref(), Some("meeting.mp4"));
-        assert_eq!(s.status.phase, Phase::Idle, "a file is not a take: nothing is pasted");
+        assert_eq!(
+            s.status.phase,
+            Phase::Idle,
+            "a file is not a take: nothing is pasted"
+        );
         let copied = COPIED.lock().unwrap().clone();
-        assert!(copied.ends_with(&["words of talk.m4a".to_string(), "words of meeting.mp4".to_string()]), "{copied:?}");
+        assert!(
+            copied.ends_with(&[
+                "words of talk.m4a".to_string(),
+                "words of meeting.mp4".to_string()
+            ]),
+            "{copied:?}"
+        );
         let history = history::load();
         assert_eq!(history[0].text, "words of meeting.mp4");
         assert_eq!(history[0].source_file().as_deref(), Some("meeting.mp4"));
         assert_eq!(history[1].source_file().as_deref(), Some("talk.m4a"));
-        assert!(a.exists() && b.exists(), "the files themselves are left alone");
+        assert!(
+            a.exists() && b.exists(),
+            "the files themselves are left alone"
+        );
     }
 
     /// The microphone the settings name is the one a take asks for: after a
@@ -1498,7 +1634,14 @@ mod tests {
         s.handle(Cmd::ConfigChanged);
         s.handle(Cmd::Toggle(None));
         let asked = ASKED.lock().unwrap().clone();
-        assert_eq!(asked, vec![Some("USB Mic".to_string()), Some("USB Mic".to_string()), None]);
+        assert_eq!(
+            asked,
+            vec![
+                Some("USB Mic".to_string()),
+                Some("USB Mic".to_string()),
+                None
+            ]
+        );
     }
 
     #[test]
@@ -1519,7 +1662,8 @@ mod tests {
 
     /// A file standing in for a take's recording.
     fn wav(name: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("wrat-test-{}-{name}.wav", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("wrat-test-{}-{name}.wav", std::process::id()));
         std::fs::write(&path, b"RIFF").unwrap();
         path
     }
@@ -1528,7 +1672,11 @@ mod tests {
     fn a_press_starts_a_take_when_idle() {
         let (mut s, seen) = session();
         s.handle(Cmd::Fired(Fired::Press(None)));
-        assert_eq!(s.status.phase, Phase::Failed("no devices under test".into()), "it tried to open the devices");
+        assert_eq!(
+            s.status.phase,
+            Phase::Failed("no devices under test".into()),
+            "it tried to open the devices"
+        );
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
@@ -1547,7 +1695,10 @@ mod tests {
         let (mut s, seen) = session();
         s.handle(Cmd::Fired(Fired::Release));
         assert_eq!(s.status.phase, Phase::Idle);
-        assert!(seen.lock().unwrap().is_empty(), "a release never starts a take");
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "a release never starts a take"
+        );
         s.status.phase = Phase::Recording;
         s.handle(Cmd::Fired(Fired::Release));
         assert_ne!(s.status.phase, Phase::Recording);
@@ -1591,7 +1742,10 @@ mod tests {
         s.handle(Cmd::Toggle(None));
         assert_eq!(s.status.phase, Phase::Idle);
         // Through the daemon the same: its lines are these presses and releases.
-        assert_eq!(wrat_core::daemon::parse_app_signals("release\npress\n"), vec![Fired::Release, Fired::Press(None)]);
+        assert_eq!(
+            wrat_core::daemon::parse_app_signals("release\npress\n"),
+            vec![Fired::Release, Fired::Press(None)]
+        );
     }
 
     /// What the stand-in paste was asked to paste into.
@@ -1608,17 +1762,28 @@ mod tests {
         // With one: copied before the microphone opens; a take that can't
         // start puts the clipboard straight back.
         s.cfg.polish.backend = "ollama".into();
-        s.grab = || Ok(Some(("the selected words".into(), Some("what was on the clipboard".into()))));
+        s.grab = || {
+            Ok(Some((
+                "the selected words".into(),
+                Some("what was on the clipboard".into()),
+            )))
+        };
         s.set_phase(Phase::Idle);
         COPIED.lock().unwrap().clear();
         s.handle(Cmd::Fired(Fired::Press(Some("command"))));
-        assert_eq!(s.status.phase, Phase::Failed("no devices under test".into()));
+        assert_eq!(
+            s.status.phase,
+            Phase::Failed("no devices under test".into())
+        );
         assert_eq!(*COPIED.lock().unwrap(), ["what was on the clipboard"]);
         // Nothing selected: said plainly, nothing recorded.
         s.grab = || Err("Select some text first".into());
         s.set_phase(Phase::Idle);
         s.handle(Cmd::Fired(Fired::Press(Some("command"))));
-        assert_eq!(s.status.phase, Phase::Failed("Select some text first".into()));
+        assert_eq!(
+            s.status.phase,
+            Phase::Failed("Select some text first".into())
+        );
         // The edit came back: on the clipboard, pasted into the app it came
         // from, then the clipboard as it was.
         s.paste = |app| {
@@ -1629,12 +1794,23 @@ mod tests {
         s.front = Some("com.apple.mail".into());
         s.give_back = Some("what was on the clipboard".into());
         COPIED.lock().unwrap().clear();
-        s.finished(Ok(TakeDone { text: "The shorter words.".into(), raw: None, warning: None }));
+        s.finished(Ok(TakeDone {
+            text: "The shorter words.".into(),
+            raw: None,
+            warning: None,
+        }));
         assert_eq!(s.status.phase, Phase::Done { pasted: true });
         assert_eq!(*PASTED.lock().unwrap(), ["com.apple.mail"]);
-        assert_eq!(*COPIED.lock().unwrap(), ["passing: The shorter words."], "the paste lands first");
+        assert_eq!(
+            *COPIED.lock().unwrap(),
+            ["passing: The shorter words."],
+            "the paste lands first"
+        );
         std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
-        assert_eq!(*COPIED.lock().unwrap(), ["passing: The shorter words.", "what was on the clipboard"]);
+        assert_eq!(
+            *COPIED.lock().unwrap(),
+            ["passing: The shorter words.", "what was on the clipboard"]
+        );
         assert!(s.give_back.is_none() && !s.command);
         // The made-up take is no one's history.
         if let Some(path) = history::file_path() {
@@ -1648,7 +1824,11 @@ mod tests {
 
     fn noted(job: TakeJob, _: &AtomicU8) -> Result<TakeDone, String> {
         CLEANED.lock().unwrap().push(job.clean);
-        Ok(TakeDone { text: "words".into(), raw: None, warning: None })
+        Ok(TakeDone {
+            text: "words".into(),
+            raw: None,
+            warning: None,
+        })
     }
 
     /// A take that really records (a stand-in voice, no device), stopped
@@ -1663,11 +1843,19 @@ mod tests {
             s.handle(Cmd::Fired(Fired::Take(*key)));
         }
         // Long enough to be a take, not a slipped finger.
-        while s.capture.as_ref().is_some_and(|c| c.seconds() < take::MIN_RECORDING_SECS + 0.1) {
+        while s
+            .capture
+            .as_ref()
+            .is_some_and(|c| c.seconds() < take::MIN_RECORDING_SECS + 0.1)
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
         s.handle(Cmd::Fired(Fired::Take(TakeKey::Stop)));
-        assert!(matches!(s.status.phase, Phase::Transcribing { .. }), "{:?}", s.status.phase);
+        assert!(
+            matches!(s.status.phase, Phase::Transcribing { .. }),
+            "{:?}",
+            s.status.phase
+        );
         for _ in 0..200 {
             s.tick(0.0);
             if matches!(s.status.phase, Phase::Done { .. }) {
@@ -1697,9 +1885,16 @@ mod tests {
         s.handle(Cmd::Toggle(None));
         assert_eq!((s.status.marked, s.status.style.as_deref()), (false, None));
         s.handle(Cmd::Fired(Fired::Take(TakeKey::Clean)));
-        assert_eq!((s.status.marked, s.status.style.as_deref()), (true, Some("Clean")));
+        assert_eq!(
+            (s.status.marked, s.status.style.as_deref()),
+            (true, Some("Clean"))
+        );
         s.handle(Cmd::Fired(Fired::Take(TakeKey::Clean)));
-        assert_eq!((s.status.marked, s.status.style.as_deref()), (false, None), "pressed again: unmarked");
+        assert_eq!(
+            (s.status.marked, s.status.style.as_deref()),
+            (false, None),
+            "pressed again: unmarked"
+        );
         s.handle(Cmd::Cancel);
         assert!(record(&mut s, &[TakeKey::Clean]));
         assert!(!record(&mut s, &[TakeKey::Clean, TakeKey::Clean]));
@@ -1777,7 +1972,10 @@ mod tests {
 
     #[test]
     fn done_and_failed_settle_back_to_idle() {
-        for phase in [Phase::Done { pasted: true }, Phase::Failed("No speech detected.".into())] {
+        for phase in [
+            Phase::Done { pasted: true },
+            Phase::Failed("No speech detected.".into()),
+        ] {
             let (mut s, seen) = session();
             s.set_phase(phase.clone());
             assert!(s.settle_at.is_some(), "{phase:?} settles by itself");
@@ -1800,24 +1998,46 @@ mod tests {
         s.cfg.auto_paste = true;
         s.front = Some("com.apple.mail".into());
         COPIED.lock().unwrap().clear();
-        s.finished(Ok(TakeDone { text: "Hello there.".into(), raw: None, warning: None }));
+        s.finished(Ok(TakeDone {
+            text: "Hello there.".into(),
+            raw: None,
+            warning: None,
+        }));
         std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
-        assert_eq!(*COPIED.lock().unwrap(), ["Hello there."], "off: the transcript stays");
+        assert_eq!(
+            *COPIED.lock().unwrap(),
+            ["Hello there."],
+            "off: the transcript stays"
+        );
 
         s.cfg.keep_clipboard = true;
         s.front = Some("com.apple.mail".into());
         COPIED.lock().unwrap().clear();
-        s.finished(Ok(TakeDone { text: "Hello again.".into(), raw: None, warning: None }));
+        s.finished(Ok(TakeDone {
+            text: "Hello again.".into(),
+            raw: None,
+            warning: None,
+        }));
         assert_eq!(s.status.phase, Phase::Done { pasted: true });
         std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
-        assert_eq!(*COPIED.lock().unwrap(), ["passing: Hello again.", "what was on the clipboard"]);
+        assert_eq!(
+            *COPIED.lock().unwrap(),
+            ["passing: Hello again.", "what was on the clipboard"]
+        );
 
         s.paste = |_| Err("no paste under test".into());
         s.front = Some("com.apple.mail".into());
         COPIED.lock().unwrap().clear();
-        s.finished(Ok(TakeDone { text: "Not pasted.".into(), raw: None, warning: None }));
+        s.finished(Ok(TakeDone {
+            text: "Not pasted.".into(),
+            raw: None,
+            warning: None,
+        }));
         std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
-        assert_eq!(*COPIED.lock().unwrap(), ["passing: Not pasted.", "Not pasted."]);
+        assert_eq!(
+            *COPIED.lock().unwrap(),
+            ["passing: Not pasted.", "Not pasted."]
+        );
         assert!(s.give_back.is_none());
         if let Some(path) = history::file_path() {
             let _ = std::fs::remove_file(path);
@@ -1840,10 +2060,18 @@ mod tests {
         assert_eq!(s.preview_frames, 1, "nothing more is drawn");
         s.paste = |_| Ok(());
         s.cfg.desk.done = "rings".into();
-        s.finished(Ok(TakeDone { text: "Still.".into(), raw: None, warning: None }));
+        s.finished(Ok(TakeDone {
+            text: "Still.".into(),
+            raw: None,
+            warning: None,
+        }));
         assert!(s.done_fx.is_none());
         s.reduced = || false;
-        s.finished(Ok(TakeDone { text: "Moving.".into(), raw: None, warning: None }));
+        s.finished(Ok(TakeDone {
+            text: "Moving.".into(),
+            raw: None,
+            warning: None,
+        }));
         assert!(s.done_fx.is_some());
         if let Some(path) = history::file_path() {
             let _ = std::fs::remove_file(path);

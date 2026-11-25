@@ -4,17 +4,20 @@
 //! click, a shortcut recorder that hears the keys a terminal never sees.
 
 use crate::capsule::srgb;
-use crate::session::{Cmd, FileStage, Phase, Status, PREVIEW};
+use crate::session::{Cmd, FileStage, PREVIEW, Phase, Status};
 use crate::viz;
-use rune::tok::{self, motion, radius, space, type_, TextStyle, Theme};
-use rune::{col, el, row, text, text_input, Color, Cx, El, Key, KeyEvent, Pixels, PopupMenu, ScrollSpec, TextEdit, Tx};
-use std::sync::mpsc::Sender;
+use rune::tok::{self, TextStyle, Theme, motion, radius, space, type_};
+use rune::{
+    Color, Cx, El, Key, KeyEvent, Pixels, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, row, text,
+    text_input,
+};
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
+use wrat_core::access::{self, Pane, State};
 use wrat_core::config::Config;
 use wrat_core::hotkeys::{self, Listener};
 use wrat_core::onboard::Combo;
-use wrat_core::access::{self, Pane, State};
 use wrat_core::search::{self, Hits, Index, Origin, Query};
 use wrat_core::{audio, engine, history, polish};
 
@@ -92,7 +95,11 @@ const ALL_SLOTS: usize = TAKE + hotkeys::TAKE_KEYS.len();
 
 /// What a slot is called.
 pub(super) fn slot_title(i: usize) -> &'static str {
-    if i < TAKE { SLOTS[i].0 } else { hotkeys::TAKE_KEYS[i - TAKE].2 }
+    if i < TAKE {
+        SLOTS[i].0
+    } else {
+        hotkeys::TAKE_KEYS[i - TAKE].2
+    }
 }
 
 pub struct Studio {
@@ -313,7 +320,13 @@ impl Studio {
             "30" => Some(search::day_start(now, 29)),
             _ => None,
         };
-        self.hits = self.index.search(&self.query, &search::Filter { since, origin: self.origin });
+        self.hits = self.index.search(
+            &self.query,
+            &search::Filter {
+                since,
+                origin: self.origin,
+            },
+        );
         self.selected = 0;
         self.show = PAGE;
     }
@@ -391,13 +404,14 @@ impl Studio {
     }
 
     pub fn copy_entry(&mut self, id: u32) {
-        let Some(entry) = self.index.get(id) else { return };
+        let Some(entry) = self.index.get(id) else {
+            return;
+        };
         match (self.copy)(&entry.text) {
             Ok(()) => self.copied = Some(id),
             Err(e) => self.note = e,
         }
     }
-
 
     /// The permissions this setup needs and does not have, by name.
     pub fn access_missing(&self) -> Vec<&'static str> {
@@ -429,7 +443,9 @@ impl Studio {
     /// Draw the preview only while someone can be looking at it: the window
     /// is open, on screen, in front, and on a page with the graph.
     pub fn sync_preview(&self) {
-        self.send(Cmd::Preview(self.open && self.shown && self.focused && self.shows_graph()));
+        self.send(Cmd::Preview(
+            self.open && self.shown && self.focused && self.shows_graph(),
+        ));
     }
 
     /// The preview was laid out this wide: draw it at that width.
@@ -505,7 +521,9 @@ impl Studio {
 
     /// A model was picked: use it, fetching it first if it isn't here.
     fn pick_model(&mut self, id: &str, tx: &mut Tx) {
-        let Some(model) = self.models.iter().find(|m| m.id == id).cloned() else { return };
+        let Some(model) = self.models.iter().find(|m| m.id == id).cloned() else {
+            return;
+        };
         let engine = self.engine_id();
         match model.status {
             engine::ModelStatus::NeedsDownload { url, dest } => {
@@ -603,12 +621,23 @@ impl Studio {
     /// shortcut is being recorded in the window); none otherwise.
     pub fn arm_take_keys(&mut self) {
         let recording = self.status.phase == Phase::Recording && self.capturing.is_none();
-        let keys = if recording { hotkeys::take_keys_for(&self.cfg) } else { Vec::new() };
+        let keys = if recording {
+            hotkeys::take_keys_for(&self.cfg)
+        } else {
+            Vec::new()
+        };
         if let Some(listener) = self.listener.as_mut() {
             let skipped = listener.set_take_keys(&keys);
             if crate::session::stand_in_words().is_some() {
-                let names: Vec<String> = keys.iter().map(|(c, k)| format!("{} {}", c.canonical(), k.id())).collect();
-                eprintln!("take keys: {} registered [{}], skipped {skipped:?}", listener.take_keys_registered(), names.join(", "));
+                let names: Vec<String> = keys
+                    .iter()
+                    .map(|(c, k)| format!("{} {}", c.canonical(), k.id()))
+                    .collect();
+                eprintln!(
+                    "take keys: {} registered [{}], skipped {skipped:?}",
+                    listener.take_keys_registered(),
+                    names.join(", ")
+                );
             }
             if let Some(skipped) = skipped.first() {
                 self.note = format!("Could not register {skipped}");
@@ -623,7 +652,14 @@ impl Studio {
         let screens = crate::place::arrangement(&crate::place::displays());
         let mode = self.cfg.desk.mode.clone();
         self.cfg.desk.custom = true;
-        self.cfg.desk.set_spot(wrat_core::config::Spot { screens, mode, x: r[0], y: r[1], w: r[2], h: r[3] });
+        self.cfg.desk.set_spot(wrat_core::config::Spot {
+            screens,
+            mode,
+            x: r[0],
+            y: r[1],
+            w: r[2],
+            h: r[3],
+        });
         self.changed();
     }
 
@@ -658,7 +694,10 @@ impl Studio {
             3 => &self.cfg.hotkey_command,
             4 => &self.cfg.hotkey_search,
             5 => &self.cfg.hotkey_sheet,
-            i if i >= TAKE => self.cfg.take_keys.get(hotkeys::TAKE_KEYS[(i - TAKE).min(hotkeys::TAKE_KEYS.len() - 1)].0),
+            i if i >= TAKE => self
+                .cfg
+                .take_keys
+                .get(hotkeys::TAKE_KEYS[(i - TAKE).min(hotkeys::TAKE_KEYS.len() - 1)].0),
             _ => &self.cfg.hotkey,
         }
     }
@@ -670,7 +709,10 @@ impl Studio {
             3 => &mut self.cfg.hotkey_command,
             4 => &mut self.cfg.hotkey_search,
             5 => &mut self.cfg.hotkey_sheet,
-            i if i >= TAKE => self.cfg.take_keys.get_mut(hotkeys::TAKE_KEYS[(i - TAKE).min(hotkeys::TAKE_KEYS.len() - 1)].0),
+            i if i >= TAKE => self
+                .cfg
+                .take_keys
+                .get_mut(hotkeys::TAKE_KEYS[(i - TAKE).min(hotkeys::TAKE_KEYS.len() - 1)].0),
             _ => &mut self.cfg.hotkey,
         }
     }
@@ -680,7 +722,15 @@ impl Studio {
         // a key with it.
         if i >= TAKE && combo.as_ref().is_some_and(Combo::is_modifier_only) {
             self.capturing = None;
-            self.note = format!("{} needs a key, like {}", slot_title(i), if cfg!(target_os = "macos") { "⌃C" } else { "Ctrl+C" });
+            self.note = format!(
+                "{} needs a key, like {}",
+                slot_title(i),
+                if cfg!(target_os = "macos") {
+                    "⌃C"
+                } else {
+                    "Ctrl+C"
+                }
+            );
             self.listen();
             return;
         }
@@ -716,7 +766,11 @@ impl Studio {
 /// Where a hotkey goes: "Search history" brings up the window on History,
 /// ready to type; the others are takes, for the session. False once the
 /// session is gone.
-pub fn route(fired: hotkeys::Fired, tx: &Sender<Cmd>, me: Option<&rune::AppHandle<Studio>>) -> bool {
+pub fn route(
+    fired: hotkeys::Fired,
+    tx: &Sender<Cmd>,
+    me: Option<&rune::AppHandle<Studio>>,
+) -> bool {
     use hotkeys::{Fired, TakeKey};
     match fired {
         Fired::Press(Some(hotkeys::SEARCH)) | Fired::Take(TakeKey::History) => {
@@ -758,7 +812,11 @@ pub fn search_from_anywhere(me: &rune::AppHandle<Studio>) {
 
 /// The native file picker, for one audio or video file to transcribe.
 pub fn pick_file(tx: &mut Tx) {
-    let options = rune::FileDialogOptions { title: "Transcribe a file".into(), ..Default::default() }.filter("Audio or video", &wrat_core::media::extensions());
+    let options = rune::FileDialogOptions {
+        title: "Transcribe a file".into(),
+        ..Default::default()
+    }
+    .filter("Audio or video", &wrat_core::media::extensions());
     tx.open_file(options, |s: &mut Studio, picked, _| match picked {
         Ok(Some(path)) => s.transcribe_files(&[path]),
         Ok(None) => {}
@@ -840,8 +898,18 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
                     .key("scroll")
                     .grow(1.0)
                     .min_h(0.0)
-                    .scroll(ScrollSpec { stick_bottom: false })
-                    .child(col().key(format!("content-{:?}", s.tab)).px(space::S6).pt(22.0).pb(space::S6).gap(18.0).child(page)),
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(
+                        col()
+                            .key(format!("content-{:?}", s.tab))
+                            .px(space::S6)
+                            .pt(22.0)
+                            .pb(space::S6)
+                            .gap(18.0)
+                            .child(page),
+                    ),
             ),
         )
 }
@@ -866,7 +934,11 @@ fn nav_item(s: &Studio, p: Ink, tab: Tab, key: &str, title: &'static str) -> El 
             s.go(tab);
             tx.color_motion(motion::SNAPPY);
         })
-        .child(text(title).font(if on { type_::TITLE } else { type_::BODY }).color(if on { t.text } else { t.text_secondary }))
+        .child(
+            text(title)
+                .font(if on { type_::TITLE } else { type_::BODY })
+                .color(if on { t.text } else { t.text_secondary }),
+        )
 }
 
 fn sidebar(s: &Studio, p: Ink) -> El {
@@ -878,7 +950,10 @@ fn sidebar(s: &Studio, p: Ink) -> El {
     let (dot, state) = match &s.status.phase {
         Phase::Recording => (rune::oklch(0.66, 0.22, 25.0), "Recording".to_string()),
         Phase::Transcribing { .. } => (p.accent, "Transcribing".to_string()),
-        Phase::Failed(_) => (rune::oklch(0.8, 0.15, 80.0), "Something went wrong".to_string()),
+        Phase::Failed(_) => (
+            rune::oklch(0.8, 0.15, 80.0),
+            "Something went wrong".to_string(),
+        ),
         _ if s.status.file.is_some() => (p.accent, "Transcribing a file".to_string()),
         _ => (rune::oklch(0.74, 0.17, 150.0), "Ready".to_string()),
     };
@@ -892,13 +967,23 @@ fn sidebar(s: &Studio, p: Ink) -> El {
         .gap(space::S3)
         .border_sides([0.0, p.hair, 0.0, 0.0], t.separator)
         .child(
-            row().key("brand").px(10.0).gap(8.0).center_y().child(crate::capsule::mark(p.marks, 18.0)).child(
-                text("wrat").font(TextStyle::new(15.0, 650.0)).color(t.text),
-            ),
+            row()
+                .key("brand")
+                .px(10.0)
+                .gap(8.0)
+                .center_y()
+                .child(crate::capsule::mark(p.marks, 18.0))
+                .child(text("wrat").font(TextStyle::new(15.0, 650.0)).color(t.text)),
         )
         .child(nav)
         .child(el().key("fill").grow(1.0))
-        .child(col().key("nav-end").role("list").child(nav_item(s, p, Tab::About, "about", "About")))
+        .child(col().key("nav-end").role("list").child(nav_item(
+            s,
+            p,
+            Tab::About,
+            "about",
+            "About",
+        )))
         .child(
             row()
                 .key("state")
@@ -906,7 +991,12 @@ fn sidebar(s: &Studio, p: Ink) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(el().key("state-dot").size(7.0, 7.0).radius(3.5).fill(dot))
-                .child(text(state).key("state-text").font(type_::LABEL).color(t.text_secondary)),
+                .child(
+                    text(state)
+                        .key("state-text")
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                ),
         )
 }
 
