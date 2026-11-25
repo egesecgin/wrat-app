@@ -690,3 +690,47 @@ fn search_history_is_a_shortcut_the_menu_and_never_a_take() {
     assert!(matches!(rx.try_recv(), Ok(Cmd::Fired(hotkeys::Fired::Press(None)))));
     assert!(rx.try_recv().is_err());
 }
+
+/// The dictionary: typed in a word at a time, taken out with its ✕, and in
+/// and out as plain text.
+#[test]
+fn the_dictionary_is_a_list_to_add_to_import_and_export() {
+    let mut rt = window();
+    rt.state.cfg.polish.dictionary.clear();
+    click(&mut rt, "cleanup");
+    click(&mut rt, "word-input");
+    type_text(&mut rt, "Supabase");
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.cfg.polish.dictionary, ["Supabase"]);
+    assert!(rt.state.word.text.is_empty() && rt.state.word.focused, "ready for the next one");
+    type_text(&mut rt, "ratatui");
+    click(&mut rt, "add-word");
+    type_text(&mut rt, "SUPABASE");
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.cfg.polish.dictionary, ["Supabase", "ratatui"]);
+    assert_eq!(rt.state.note, "SUPABASE is already in the dictionary");
+    assert_eq!(Config::load().polish.dictionary, ["Supabase", "ratatui"], "written to the settings file");
+    click(&mut rt, "dictionary/list/word0/remove");
+    assert_eq!(rt.state.cfg.polish.dictionary, ["ratatui"]);
+    // In from a text file, one per line; out to one.
+    let dir = std::env::temp_dir().join(format!("wrat-words-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mine = dir.join("mine.txt");
+    std::fs::write(&mine, "# names\nEge Seçgin\nratatui\nKubernetes\n").unwrap();
+    click(&mut rt, "import-words");
+    assert_eq!(rt.file_dialog().map(|(kind, _)| kind), Some(rune::FileDialogKind::Open));
+    rt.resolve_file_dialog(Some(mine)).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.cfg.polish.dictionary, ["ratatui", "Ege Seçgin", "Kubernetes"]);
+    assert_eq!(rt.state.note, "2 words added");
+    let out = dir.join("out.txt");
+    click(&mut rt, "export-words");
+    assert_eq!(rt.file_dialog().map(|(kind, _)| kind), Some(rune::FileDialogKind::Save));
+    rt.resolve_file_dialog(Some(out.clone())).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "ratatui\nEge Seçgin\nKubernetes\n");
+    let _ = std::fs::remove_dir_all(dir);
+    rt.state.cfg.polish.dictionary.clear();
+    rt.state.changed();
+}
+

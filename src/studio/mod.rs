@@ -30,6 +30,7 @@ mod shortcuts;
 mod speech;
 #[cfg(test)]
 mod tests;
+mod words;
 
 use cleanup::*;
 use history_page::*;
@@ -39,6 +40,7 @@ use permissions::*;
 pub use recorder::{on_key, poll};
 use shortcuts::*;
 use speech::*;
+use words::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -150,6 +152,8 @@ pub struct Studio {
     pub drop_over: bool,
     /// Puts text on the clipboard: the system's, except under test.
     pub copy: fn(&str) -> Result<(), String>,
+    /// What is being typed into the dictionary's add row.
+    pub word: TextEdit,
 }
 
 fn system_access() -> (State, bool) {
@@ -210,6 +214,7 @@ impl Studio {
             probe_access: system_access,
             drop_over: false,
             copy: wrat_core::clipboard::copy,
+            word: TextEdit::new(""),
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.reload();

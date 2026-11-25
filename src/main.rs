@@ -608,6 +608,7 @@ fn preview_studio() -> Studio {
             s.polish_models = wrat_core::polish::fallback_models(backend).iter().map(|m| m.to_string()).collect();
         }
         s.trial = Some(Ok("The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.".into()));
+        s.cfg.polish.dictionary = ["Supabase", "Ege Seçgin", "ratatui", "PostgreSQL"].map(String::from).to_vec();
     }
     // Never the real history in a picture: a few lines that show the shape.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
