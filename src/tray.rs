@@ -15,10 +15,11 @@ pub enum Pick {
     Search,
     Recordings,
     Display,
+    Update,
     Quit,
 }
 
-const ITEMS: [(&str, &str, Pick); 9] = [
+const ITEMS: [(&str, &str, Pick); 10] = [
     ("toggle", "Start or stop dictation", Pick::Toggle),
     ("system", "Record system audio", Pick::System),
     ("both", "Record mic + system audio", Pick::Both),
@@ -27,6 +28,7 @@ const ITEMS: [(&str, &str, Pick); 9] = [
     ("search", "Search history…", Pick::Search),
     ("recordings", "Open recordings folder", Pick::Recordings),
     ("display", "Switch capsule / display", Pick::Display),
+    ("update", "Check for updates…", Pick::Update),
     ("quit", "Quit wrat", Pick::Quit),
 ];
 
@@ -62,6 +64,16 @@ pub struct Tray {
     _item: Box<dyn std::any::Any>,
     #[cfg(target_os = "macos")]
     toggle: tray_icon::menu::MenuItem,
+    #[cfg(target_os = "macos")]
+    update: Option<tray_icon::menu::MenuItem>,
+}
+
+/// The updates item's title: the newer version, once there is one.
+fn update_title(newer: Option<&str>) -> String {
+    match newer {
+        Some(v) => format!("Update to {v}…"),
+        None => "Check for updates…".to_string(),
+    }
 }
 
 /// The first item's title, with the main shortcut beside it.
@@ -78,6 +90,16 @@ impl Tray {
         #[cfg(not(target_os = "macos"))]
         let _ = hint;
     }
+
+    /// A newer version was found (or not): the updates item says so.
+    pub fn set_update(&self, newer: Option<&str>) {
+        #[cfg(target_os = "macos")]
+        if let Some(item) = &self.update {
+            item.set_text(update_title(newer));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = update_title(newer);
+    }
 }
 
 /// Put the item in the menu bar. Call on the main thread, once the event loop
@@ -87,7 +109,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIconBuilder};
     let menu = Menu::new();
-    let mut toggle = None;
+    let (mut toggle, mut update) = (None, None);
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
         if SEPARATE.contains(&i) {
             menu.append(&PredefinedMenuItem::separator()).map_err(|e| e.to_string())?;
@@ -97,6 +119,8 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
         menu.append(&item).map_err(|e| e.to_string())?;
         if i == 0 {
             toggle = Some(item);
+        } else if *id == "update" {
+            update = Some(item);
         }
     }
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -112,7 +136,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
         .with_icon_as_template(true)
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Tray { _item: Box::new(tray), toggle: toggle.ok_or("the menu has no first item")? })
+    Ok(Tray { _item: Box::new(tray), toggle: toggle.ok_or("the menu has no first item")?, update })
 }
 
 /// Windows and Linux: Rune's own tray. A click opens wrat, the menu does the

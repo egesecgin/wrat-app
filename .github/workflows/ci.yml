@@ -1,0 +1,59 @@
+name: ci
+
+# Pull requests and by hand only: pushes to a private repository would spend
+# Actions minutes on every commit.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Fetch git dependencies (wrat-core) with the system git, so the token
+  # below is used.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      # wrat-core is a git dependency on egesecgin/wrat. While that repository
+      # is private, CORE_REPO_TOKEN (a fine-grained token with read access to
+      # its contents) lets git fetch it. Once it is public, nothing is needed.
+      - name: Access to wrat-core
+        env:
+          CORE_REPO_TOKEN: ${{ secrets.CORE_REPO_TOKEN }}
+        run: |
+          if [ -n "$CORE_REPO_TOKEN" ]; then
+            git config --global url."https://x-access-token:${CORE_REPO_TOKEN}@github.com/egesecgin/wrat".insteadOf "https://github.com/egesecgin/wrat"
+          fi
+      # rust-toolchain.toml pins the toolchain; rustup installs it on first use.
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup component add clippy rustfmt
+      - uses: Swatinem/rust-cache@v2
+      # Reported, not enforced, until the code base has had one `cargo fmt`
+      # (see RELEASING.md); then remove continue-on-error.
+      - name: fmt
+        run: cargo fmt --check
+        continue-on-error: true
+      # Reported, not enforced: the app has a few older warnings. Add
+      # `-- -D warnings` once they are fixed.
+      - name: clippy
+        run: cargo clippy --all-targets
+      - name: tests
+        run: |
+          # The UI tests write settings and refuse to run outside a scratch home.
+          HOME=$(mktemp -d) WRAT_TEST_HOME=1
+          export HOME WRAT_TEST_HOME
+          cargo test -- --test-threads=1
+      - name: scripts
+        run: sh -n bundle.sh && sh -n scripts/release.sh && plutil -lint packaging/macos/entitlements.plist
