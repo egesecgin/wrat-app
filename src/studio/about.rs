@@ -70,7 +70,7 @@ pub(super) fn about(s: &Studio, p: Ink) -> El {
     col()
         .key("about")
         .gap(16.0)
-        .child(heading(p, "About", ""))
+        .child(row().key("about-top").gap(12.0).center_y().child(crate::capsule::mark(p.marks, 24.0)).child(heading(p, "About", "")))
         .child(section(p, "updates", "Updates", rows))
         .child(section(p, "links", "Wrat", links))
 }

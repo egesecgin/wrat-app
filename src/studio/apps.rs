@@ -154,7 +154,7 @@ fn primary_button_at(p: Ink, i: usize) -> El {
         .radius(radius::SM)
         .fill(p.accent)
         .on_press(move |s: &mut Studio| s.save_app_notes(i))
-        .child(text("Save").font(type_::LABEL).color(rune::Color::WHITE))
+        .child(text("Save").font(type_::LABEL).color(p.on_accent))
 }
 
 pub(super) fn apps_block(s: &Studio, p: Ink) -> El {

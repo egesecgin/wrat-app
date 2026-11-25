@@ -163,6 +163,7 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
                 .key("setup-top")
                 .center_y()
                 .gap(space::S2)
+                .child(crate::capsule::mark(p.marks, 16.0))
                 .child(text(format!("Step {} of {} · {}", step + 1, STEPS.len(), STEPS[step])).key("step").font(type_::LABEL).color(t.text_secondary).grow(1.0))
                 .child(dots),
         )
@@ -200,6 +201,9 @@ fn try_card(s: &Studio, p: Ink) -> El {
         _ if s.status.file.is_some() => ("Record", "Transcribing the file…".into()),
         _ => ("Record", s.status.last.clone().unwrap_or_default()),
     };
+    // White on the red of a take; on the accent, whichever of black or
+    // white the palette reads best with.
+    let ink = if recording { Color::WHITE } else { p.on_accent };
     let record = row()
         .key("try-record")
         .role("button")
@@ -213,8 +217,8 @@ fn try_card(s: &Studio, p: Ink) -> El {
         .fill(if recording { rune::oklch(0.6, 0.21, 25.0) } else { p.accent })
         .press(Color::BLACK.alpha(0.12))
         .on_press(|s: &mut Studio| s.send(Cmd::Toggle(None)))
-        .child(el().key("dot").size(8.0, 8.0).radius(if recording { 2.0 } else { 4.0 }).fill(Color::WHITE))
-        .child(text(label).font(TextStyle::new(13.0, 600.0)).color(Color::WHITE));
+        .child(el().key("dot").size(8.0, 8.0).radius(if recording { 2.0 } else { 4.0 }).fill(ink))
+        .child(text(label).font(TextStyle::new(13.0, 600.0)).color(ink));
     let transcript = col()
         .key("try-text")
         .w_full()

@@ -97,7 +97,7 @@ fn the_sidebar_and_the_look_controls_do_what_they_say() {
 fn the_pages_fit_the_window() {
     for size in [REAL, SMALLEST] {
         let mut rt = window_sized(size);
-        for tab in ["home", "history", "look", "engine", "shortcuts", "cleanup", "access"] {
+        for tab in ["home", "history", "look", "engine", "shortcuts", "cleanup", "access", "about"] {
             click(&mut rt, tab);
             let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
             assert!(page[0] + page[2] <= size.0 + 0.5, "{tab} at {size:?}: {page:?}");
@@ -1215,4 +1215,34 @@ fn apps_get_a_style_language_and_instructions_of_their_own() {
     click(&mut rt, "app0/top/remove");
     assert!(rt.state.cfg.polish.apps.is_empty());
     rt.state.changed();
+}
+
+/// Everything at once: the sidebar holds every page, About and the state
+/// line without overlap, and every card of the busiest pages (Speech with
+/// its model library, Post-processing with its four, About) fits the page,
+/// down to the smallest window.
+#[test]
+fn the_sidebar_and_the_busiest_pages_fit_together() {
+    for size in [REAL, SMALLEST] {
+        let mut rt = window_sized(size);
+        rt.state.cfg.engine = "whispercpp".into();
+        click(&mut rt, "home");
+        let (nav, _) = rt.presented("nav").expect("nav");
+        let (about, _) = rt.presented("about").expect("about");
+        let (state, _) = rt.presented("state").expect("state");
+        assert!(nav[1] + nav[3] <= about[1], "pages run into About at {size:?}: {nav:?} {about:?}");
+        assert!(about[1] + about[3] <= state[1] && state[1] + state[3] <= size.1, "About and the state at {size:?}: {about:?} {state:?}");
+        for (tab, cards) in [
+            ("engine", &["speech-top", "library", "input"][..]),
+            ("cleanup", &["rewrite", "voice", "apps", "words", "dictionary", "replacements"][..]),
+            ("about", &["updates", "links"][..]),
+        ] {
+            click(&mut rt, tab);
+            let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
+            for key in cards {
+                let (r, _) = reveal_rect(&mut rt, key);
+                assert!(r[0] >= page[0] - 0.5 && r[0] + r[2] <= page[0] + page[2] + 0.5, "{key} at {size:?}: {r:?} in {page:?}");
+            }
+        }
+    }
 }
