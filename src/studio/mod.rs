@@ -81,6 +81,9 @@ const SLOTS: [(&str, &str); 5] = [
     ("Search history", "brings up History, ready to type"),
 ];
 
+/// Push the look to the capsule and the menu after a change.
+pub type Apply = Arc<dyn Fn(&Config) + Send + Sync>;
+
 pub struct Studio {
     pub cfg: Config,
     pub status: Status,
@@ -114,7 +117,7 @@ pub struct Studio {
     preview_w: f32,
     pub tx: Option<Sender<Cmd>>,
     /// Push the look to the capsule and the menu after a change.
-    pub apply: Option<Arc<dyn Fn(&Config) + Send + Sync>>,
+    pub apply: Option<Apply>,
     pub listener: Option<Listener>,
     pub devices: Vec<String>,
     pub models: Vec<engine::ModelInfo>,
@@ -451,11 +454,12 @@ impl Studio {
                 s.polish_asked = true;
                 // Nothing chosen yet for this backend: start with a quick one
                 // it really has, rather than a default it may not.
-                if !s.cfg.polish.models.contains_key(&backend) && !models.iter().any(|m| m == polish::default_model(&backend)) {
-                    if let Some(quick) = polish::pick_quick(&models) {
-                        s.cfg.polish.models.insert(backend, quick);
-                        s.changed();
-                    }
+                if !s.cfg.polish.models.contains_key(&backend)
+                    && !models.iter().any(|m| m == polish::default_model(&backend))
+                    && let Some(quick) = polish::pick_quick(&models)
+                {
+                    s.cfg.polish.models.insert(backend, quick);
+                    s.changed();
                 }
                 s.polish_models = models;
             });

@@ -13,6 +13,13 @@
 #   ./bundle.sh --dmg      build, then make target/bundle/Wrat.dmg: a window
 #                          with the app and Applications to drag it onto
 #
+# Signing: ad hoc unless you say otherwise.
+#   WRAT_SIGN_ID=<name or hash>  sign with that code-signing identity
+#   WRAT_SIGN_ID=auto            sign with the first identity in your keychain
+# A real identity keeps the app's permissions from build to build; ad hoc,
+# macOS asks again after every build.
+#
+# WRAT_CARGO_ARGS adds to the cargo build call (e.g. "--features tooling").
 # For the release workflow: WRAT_BINARY=<path> bundles a binary built
 # elsewhere (a universal one) instead of building, and WRAT_SIGN_FLAGS adds
 # to the codesign call (the hardened runtime and entitlements).
@@ -22,7 +29,8 @@ cd "$(dirname "$0")"
 if [ -n "${WRAT_BINARY:-}" ]; then
     BINARY=$WRAT_BINARY
 else
-    cargo build --release
+    # shellcheck disable=SC2086 # WRAT_CARGO_ARGS is a list of arguments.
+    cargo build --release ${WRAT_CARGO_ARGS:-}
     BINARY=target/release/wrat-app
 fi
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -77,24 +85,36 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Sign it. With a code-signing certificate in the keychain (WRAT_SIGN_ID, or
-# the first one there) the app keeps one identity from build to build, so
-# macOS remembers the permissions you gave it across updates. Without one the
-# signature is ad hoc: every build is a stranger and has to be allowed again.
-SIGN_ID=${WRAT_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/[0-9A-F]{40}/{print $2; exit}')}
 # The open-source licences of everything inside, for the About page.
 if command -v python3 >/dev/null 2>&1; then
     python3 scripts/third-party-licenses.py --target "$(rustc -vV | sed -n "s/^host: //p")" > "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt" 2>/dev/null \
-        || rm -f "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt"
+        || { rm -f "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt"; echo "note: could not list the open-source licences (scripts/third-party-licenses.py)"; }
+else
+    echo "note: no python3, so the bundle has no open-source licence list"
 fi
 
+# Sign it (see the top of this file for WRAT_SIGN_ID).
+SIGN_ID=${WRAT_SIGN_ID:-}
+[ "$SIGN_ID" != "-" ] || SIGN_ID=
+if [ "$SIGN_ID" = "auto" ]; then
+    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk '/[0-9A-F]{40}/{print $2; exit}')
+    [ -n "$SIGN_ID" ] || echo "note: WRAT_SIGN_ID=auto found no code-signing identity in the keychain"
+fi
+SIGN_NAME=
+if [ -n "$SIGN_ID" ]; then
+    SIGN_NAME=$(security find-identity -v -p codesigning 2>/dev/null | awk -v id="$SIGN_ID" '$2 == id { sub(/^[^"]*"/, ""); sub(/"[^"]*$/, ""); print; exit }')
+    SIGN_NAME=${SIGN_NAME:-$SIGN_ID}
+fi
 # shellcheck disable=SC2086 # WRAT_SIGN_FLAGS is a list of flags.
 if [ -n "$SIGN_ID" ] && codesign --force ${WRAT_SIGN_FLAGS:-} --sign "$SIGN_ID" "$APP" >/dev/null 2>&1; then
-    echo "signed with your certificate: permissions survive updates"
-elif codesign --force --sign - "$APP" >/dev/null 2>&1; then
-    echo "note: ad-hoc signature; macOS will ask for permissions again after each build"
+    echo "signed with \"$SIGN_NAME\": permissions survive updates"
 else
-    echo "note: could not sign the bundle; macOS may ask for permissions on every launch"
+    [ -z "$SIGN_ID" ] || echo "note: could not sign with \"$SIGN_NAME\"; signing ad hoc instead"
+    if codesign --force --sign - "$APP" >/dev/null 2>&1; then
+        echo "signed ad hoc: macOS asks for permissions again after each build (set WRAT_SIGN_ID to keep them)"
+    else
+        echo "note: could not sign the bundle; macOS may ask for permissions on every launch"
+    fi
 fi
 
 echo "built $APP ($(du -sh "$APP" | cut -f1))"

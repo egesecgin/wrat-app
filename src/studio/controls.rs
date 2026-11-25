@@ -28,6 +28,7 @@ pub(super) fn field_box(p: Ink, edit: &TextEdit, placeholder: &str, secure: bool
     }
     row()
         .key("field")
+        .label(placeholder.to_string())
         .grow(1.0)
         .min_w(0.0)
         .h(30.0)
@@ -42,6 +43,7 @@ pub(super) fn field_box(p: Ink, edit: &TextEdit, placeholder: &str, secure: bool
 
 /// A labelled text field and a Save button: the label on the left like every
 /// other row, the field taking the room between.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn field_row(p: Ink, key: &str, label: &str, edit: &TextEdit, placeholder: &str, secure: bool, field: fn(&mut Studio) -> &mut TextEdit, save: fn(&mut Studio)) -> El {
     let typed = !edit.text.trim().is_empty();
     row()
@@ -146,11 +148,23 @@ pub(super) fn setting(p: Ink, key: &str, label: &str, about: &str, control: El, 
     if !about.is_empty() {
         words = words.child(text(about.to_string()).key("about").font(TextStyle::new(11.5, 400.0)).color(p.t.text_secondary).truncate());
     }
+    // The switch drawn as `control`, if it is one: its state goes on the row,
+    // which is what VoiceOver reads ("Keep my clipboard, switch, off").
+    let on = TOGGLE_STATE.take();
     let mut r = row().key(key).min_h(if about.is_empty() { 44.0 } else { 52.0 }).px(space::S3).gap(space::S3).center_y().radius(radius::MD).label(label).child(words).child(control);
     if let Some(f) = flip {
         r = r.role("switch").hover(p.t.hover).press(p.t.press).focusable(true).on_press(f);
+        if let Some(on) = on {
+            r = r.checked(on);
+        }
     }
     r
+}
+
+thread_local! {
+    /// The state of the switch `toggle` drew last, for the `setting` row it
+    /// is handed to (the row, not the drawing, is the accessible control).
+    static TOGGLE_STATE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) fn hint_row(p: Ink, key: &str, words: &str) -> El {
@@ -233,6 +247,7 @@ pub(super) fn engine_missing(p: Ink, key: &str, m: &engine::Missing, link: &str,
 }
 
 pub(super) fn toggle(p: Ink, on: bool) -> El {
+    TOGGLE_STATE.set(Some(on));
     let (w, h, k) = (38.0, 22.0, 18.0);
     let inset = (h - k) / 2.0;
     el().key("switch")

@@ -1057,6 +1057,29 @@ fn the_first_run_setup_walks_four_steps_and_can_be_skipped() {
 }
 
 #[test]
+fn the_try_out_runs_the_engine_the_model_step_listed() {
+    let mut rt = window();
+    rt.state.cfg.engine = String::new();
+    rt.update(|s, _| s.open_setup());
+    rt.update(|s, _| s.setup_step(1));
+    let engine = rt.state.setup_engine();
+    let recommended = library::recommended(&engine);
+    let dest = library::whisper_cpp_path(recommended);
+    let made = engine == "whispercpp" && !dest.exists();
+    if made {
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"stand-in").unwrap();
+    }
+    // A model already here, never picked by hand: still the one in use.
+    rt.update(|s, _| s.setup_step(2));
+    assert_eq!(rt.state.cfg.engine, engine);
+    assert_eq!(rt.state.engine_id(), engine);
+    if made {
+        let _ = std::fs::remove_file(&dest);
+    }
+}
+
+#[test]
 fn every_setup_step_fits_the_window() {
     for size in [REAL, SMALLEST] {
         let mut rt = window_sized(size);
@@ -1245,4 +1268,45 @@ fn the_sidebar_and_the_busiest_pages_fit_together() {
             }
         }
     }
+}
+
+/// Every control on every page has a name a screen reader can say, and
+/// every switch says whether it is on.
+#[test]
+fn every_control_on_every_page_has_a_name() {
+    fn walk(v: &serde_json::Value, page: &str, bad: &mut Vec<String>) {
+        let role = v["role"].as_str().unwrap_or("");
+        let acts = v["actions"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+        let control = acts.contains(&"click")
+            || ["button", "switch", "checkBox", "radioButton", "tab", "comboBox", "slider", "textInput", "multilineTextInput"].contains(&role);
+        let name = v["name"].as_str().unwrap_or("").trim();
+        let what = format!("{page}: {role} {}", v["key"].as_str().unwrap_or("?"));
+        if control && name.is_empty() && v["placeholder"].as_str().unwrap_or("").is_empty() {
+            bad.push(format!("{what} has no name"));
+        }
+        if role == "switch" {
+            let states = v["states"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+            if !states.iter().any(|s| *s == "checked" || *s == "unchecked") {
+                bad.push(format!("{what} ({name}) says neither on nor off"));
+            }
+        }
+        for c in v["children"].as_array().into_iter().flatten() {
+            walk(c, page, bad);
+        }
+    }
+    let mut rt = window();
+    let mut bad = Vec::new();
+    let tabs = [Tab::Home, Tab::History, Tab::Look, Tab::Engine, Tab::Shortcuts, Tab::Cleanup, Tab::Access, Tab::About];
+    for tab in tabs {
+        rt.update(|s, _| s.tab = tab);
+        rt.frame(1.0 / 60.0);
+        walk(&rt.accessibility_json(), &format!("{tab:?}"), &mut bad);
+    }
+    for step in 0..super::setup::STEPS.len() {
+        rt.update(|s, _| s.setup = Some(step));
+        rt.frame(1.0 / 60.0);
+        walk(&rt.accessibility_json(), &format!("setup step {step}"), &mut bad);
+    }
+    rt.update(|s, _| s.setup = None);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

@@ -57,7 +57,15 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
             .key("under-panel")
             .gap(space::S3)
             .center_y()
-            .child(text(engine_line).key("engine-line").font(type_::LABEL).color(t.text_secondary).grow(1.0).min_w(0.0).truncate())
+            .child(
+                col()
+                    .key("status-lines")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(engine_line).key("engine-line").font(type_::LABEL).color(t.text_secondary).truncate())
+                    .child(text(wrat_core::take::destination(&s.cfg)).key("destination").font(type_::LABEL).color(t.text_secondary).truncate()),
+            )
             .child(button_tx(p, "transcribe-file", "Transcribe a file…", |_: &mut Studio, tx: &mut Tx| pick_file(tx))),
     );
     if let Some(f) = &s.status.file {

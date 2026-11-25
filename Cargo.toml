@@ -22,6 +22,10 @@ tooling = ["rune/tooling"]
 wrat-core = { git = "https://github.com/egesecgin/wrat", branch = "main" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "631e8a67cb3c40225efa3f6c4f57b80e7b18f190", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend"] }
 
+[dev-dependencies]
+# Reading the accessibility tree Rune hands the tests.
+serde_json = "1"
+
 # Rune ships a tray for Linux and Windows but not macOS yet, so the menu-bar
 # item there comes from tray-icon.
 [target.'cfg(target_os = "macos")'.dependencies]

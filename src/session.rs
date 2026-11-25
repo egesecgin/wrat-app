@@ -102,6 +102,8 @@ pub struct Status {
     /// What the take in flight will be written as (a style's name), while
     /// a rewrite is on.
     pub style: Option<String>,
+    /// Where the take in flight goes, see `wrat_core::take::destination`.
+    pub destination: String,
     /// The take was locked on hands-free: it goes on until the next press.
     pub locked: bool,
 }
@@ -121,6 +123,7 @@ impl Default for Status {
             file_problem: None,
             last_file: None,
             style: None,
+            destination: String::new(),
             locked: false,
         }
     }
@@ -305,6 +308,13 @@ struct Session {
     run_file: RunFile,
     /// Puts text on the clipboard: the system's, except under test.
     copy: fn(&str) -> Result<(), String>,
+    /// The same, for text that is there only to be pasted (see
+    /// `clipboard::copy_transient`), and the clipboard's text as it is.
+    copy_transient: fn(&str) -> Result<(), String>,
+    read_clipboard: fn() -> Option<String>,
+    /// Is the system's "Reduce motion" on: the preview is then a still
+    /// picture and no done effect plays. A stand-in under test.
+    reduced: fn() -> bool,
     /// Pastes the clipboard into an app, and copies the selection for Edit
     /// selection: the system's, except under test.
     paste: fn(&str) -> Result<(), String>,
@@ -381,6 +391,9 @@ impl Session {
             files_done: 0,
             run_file,
             copy: clipboard::copy,
+            copy_transient: clipboard::copy_transient,
+            read_clipboard: clipboard::read,
+            reduced: wrat_core::access::reduce_motion,
             paste: paste_back,
             grab: grab_selection,
             selection: None,
@@ -742,6 +755,7 @@ impl Session {
                     file_problem: self.status.file_problem.take(),
                     last_file: self.status.last_file.take(),
                     style: if self.command { Some("Edit".into()) } else { wrat_core::polish::style_shown(&self.cfg, self.front.as_deref()).map(str::to_string) },
+                    destination: wrat_core::take::destination(&self.cfg),
                     locked: false,
                 };
                 self.capture = Some(cap);
@@ -916,6 +930,8 @@ impl Session {
                 self.status.warning = Some(e);
                 self.stop();
             }
+        } else if self.preview && !self.preview_still && (self.reduced)() {
+            self.still_preview();
         } else if self.preview && !self.preview_still {
             // The stand-in voice is one track.
             self.live = 1;
@@ -994,24 +1010,36 @@ impl Session {
                 return self.set_phase(Phase::Failed(e));
             }
         };
-        if let Err(e) = (self.copy)(&done.text) {
+        let will_paste = (self.cfg.auto_paste || self.command) && self.front.is_some();
+        // Keep my clipboard: what was there comes back after the paste, as it
+        // does after Edit selection.
+        if will_paste && self.cfg.keep_clipboard && !self.command {
+            self.give_back = (self.read_clipboard)();
+        }
+        // On the clipboard only to be pasted: clipboard managers skip it.
+        let passing = will_paste && self.give_back.is_some();
+        let copied = if passing { (self.copy_transient)(&done.text) } else { (self.copy)(&done.text) };
+        if let Err(e) = copied {
             self.status.last = Some(done.text);
             self.give_back_clipboard(Duration::ZERO);
             return self.set_phase(Phase::Failed(e));
         }
         let mut warning = done.warning.or(self.status.warning.take());
         let mut pasted = false;
-        if (self.cfg.auto_paste || self.command) && self.front.is_some() {
+        if will_paste {
             match (self.paste)(self.front.as_deref().unwrap_or_default()) {
                 Ok(()) => pasted = true,
                 Err(e) => warning = warning.or(Some(e)),
             }
         }
         // The edit is in place: what was on the clipboard comes back. Not
-        // pasted, it stays there for you to paste yourself.
+        // pasted, it stays there for you to paste yourself, as an ordinary copy.
         if pasted {
             self.give_back_clipboard(GIVE_BACK_AFTER);
         } else {
+            if passing {
+                let _ = (self.copy)(&done.text);
+            }
             self.give_back = None;
         }
         // The engine the take used: an unset one means the one picked for you.
@@ -1031,7 +1059,8 @@ impl Session {
         self.status.last_file = None;
         self.status.warning = warning;
         self.command = false;
-        if self.cfg.desk.done != "off" {
+        // Reduce motion: the capsule's "Pasted" says it without an effect.
+        if self.cfg.desk.done != "off" && !(self.reduced)() {
             let ids: Vec<&str> = viz::DONE_FX.iter().map(|(id, _)| *id).collect();
             let roll = seed();
             let fx = if ids.contains(&self.cfg.desk.done.as_str()) { self.cfg.desk.done.clone() } else { ids[roll as usize % ids.len()].to_string() };
@@ -1118,6 +1147,25 @@ impl Session {
         true
     }
 
+    /// Reduce motion: the preview is one still picture of the voice in the
+    /// middle of a phrase, drawn once, and nothing moves.
+    fn still_preview(&mut self) {
+        self.live = 1;
+        self.signals[0].reset(16_000);
+        let dt = 1.0 / 60.0;
+        let mut t = 0.0;
+        while t < 1.2 {
+            let peak = viz::demo_voice(&mut self.demo, t, dt, 16_000);
+            self.signals[0].feed(&self.demo, peak, dt);
+            t += dt;
+        }
+        self.draw_preview(false);
+        if self.display_seen() {
+            self.draw_display();
+        }
+        self.preview_still = true;
+    }
+
     /// The stand-in voice speaks again (two phrases' worth) and the preview
     /// draws until it has settled once more.
     fn wake_preview(&mut self) {
@@ -1144,8 +1192,8 @@ const DISPLAY: usize = 2;
 /// here, the same picture.
 fn fingerprint(rgba: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for chunk in rgba.chunks_exact(8) {
-        let word = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
+    for chunk in rgba.as_chunks::<8>().0 {
+        let word = u64::from_le_bytes(*chunk);
         h = (h ^ word).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
     }
     h ^ rgba.len() as u64
@@ -1153,7 +1201,7 @@ fn fingerprint(rgba: &[u8]) -> u64 {
 
 /// `top` over `bottom`, both straight-alpha RGBA of the same size.
 fn composite(bottom: &mut [u8], top: &[u8]) {
-    for (b, t) in bottom.chunks_exact_mut(4).zip(top.chunks_exact(4)) {
+    for (b, t) in bottom.as_chunks_mut::<4>().0.iter_mut().zip(top.as_chunks::<4>().0) {
         let ta = t[3] as u32;
         if ta == 0 {
             continue;
@@ -1225,6 +1273,12 @@ mod tests {
             COPIED.lock().unwrap().push(text.to_string());
             Ok(())
         };
+        s.copy_transient = |text| {
+            COPIED.lock().unwrap().push(format!("passing: {text}"));
+            Ok(())
+        };
+        s.read_clipboard = || Some("what was on the clipboard".into());
+        s.reduced = || false;
         (s, seen)
     }
 
@@ -1464,9 +1518,9 @@ mod tests {
         s.finished(Ok(TakeDone { text: "The shorter words.".into(), raw: None, warning: None }));
         assert_eq!(s.status.phase, Phase::Done { pasted: true });
         assert_eq!(*PASTED.lock().unwrap(), ["com.apple.mail"]);
-        assert_eq!(*COPIED.lock().unwrap(), ["The shorter words."], "the paste lands first");
+        assert_eq!(*COPIED.lock().unwrap(), ["passing: The shorter words."], "the paste lands first");
         std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
-        assert_eq!(*COPIED.lock().unwrap(), ["The shorter words.", "what was on the clipboard"]);
+        assert_eq!(*COPIED.lock().unwrap(), ["passing: The shorter words.", "what was on the clipboard"]);
         assert!(s.give_back.is_none() && !s.command);
         // The made-up take is no one's history.
         if let Some(path) = history::file_path() {
@@ -1520,6 +1574,66 @@ mod tests {
             s.tick(0.0);
             assert_eq!(s.status.phase, Phase::Idle);
             assert_eq!(seen.lock().unwrap().last(), Some(&Phase::Idle));
+        }
+    }
+
+    /// Keep my clipboard: off, the transcript stays on the clipboard; on, it
+    /// is there only for the paste (marked so managers skip it) and what was
+    /// there comes back. Not pasted, it stays, as an ordinary copy.
+    #[test]
+    fn keep_my_clipboard_puts_the_old_clipboard_back_after_a_paste() {
+        let (mut s, _) = session();
+        s.paste = |_| Ok(());
+        s.cfg.auto_paste = true;
+        s.front = Some("com.apple.mail".into());
+        COPIED.lock().unwrap().clear();
+        s.finished(Ok(TakeDone { text: "Hello there.".into(), raw: None, warning: None }));
+        std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
+        assert_eq!(*COPIED.lock().unwrap(), ["Hello there."], "off: the transcript stays");
+
+        s.cfg.keep_clipboard = true;
+        s.front = Some("com.apple.mail".into());
+        COPIED.lock().unwrap().clear();
+        s.finished(Ok(TakeDone { text: "Hello again.".into(), raw: None, warning: None }));
+        assert_eq!(s.status.phase, Phase::Done { pasted: true });
+        std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
+        assert_eq!(*COPIED.lock().unwrap(), ["passing: Hello again.", "what was on the clipboard"]);
+
+        s.paste = |_| Err("no paste under test".into());
+        s.front = Some("com.apple.mail".into());
+        COPIED.lock().unwrap().clear();
+        s.finished(Ok(TakeDone { text: "Not pasted.".into(), raw: None, warning: None }));
+        std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
+        assert_eq!(*COPIED.lock().unwrap(), ["passing: Not pasted.", "Not pasted."]);
+        assert!(s.give_back.is_none());
+        if let Some(path) = history::file_path() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Reduce motion: the preview is drawn once, still, and a take ends
+    /// without a done effect.
+    #[test]
+    fn reduce_motion_keeps_the_preview_still_and_skips_the_done_effect() {
+        let (mut s, _) = session();
+        s.reduced = || true;
+        s.handle(Cmd::Preview(true));
+        s.tick(0.05);
+        assert!(s.preview_still);
+        assert_eq!(s.preview_frames, 1);
+        for _ in 0..10 {
+            s.tick(0.05);
+        }
+        assert_eq!(s.preview_frames, 1, "nothing more is drawn");
+        s.paste = |_| Ok(());
+        s.cfg.desk.done = "rings".into();
+        s.finished(Ok(TakeDone { text: "Still.".into(), raw: None, warning: None }));
+        assert!(s.done_fx.is_none());
+        s.reduced = || false;
+        s.finished(Ok(TakeDone { text: "Moving.".into(), raw: None, warning: None }));
+        assert!(s.done_fx.is_some());
+        if let Some(path) = history::file_path() {
+            let _ = std::fs::remove_file(path);
         }
     }
 }

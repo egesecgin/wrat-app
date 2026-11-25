@@ -76,6 +76,7 @@ fn search_card(s: &Studio, p: Ink) -> El {
     let shortcut = if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl+F" };
     let field = row()
         .key("find-box")
+        .label("Search history")
         .h(32.0)
         .px(10.0)
         .gap(8.0)
@@ -269,7 +270,7 @@ fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

@@ -582,6 +582,7 @@ fn preview_display() -> Capsule {
     };
     let mut c = capsule::demo_display(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), preview_display_size(&parts));
     c.status.style = parts.get(6).filter(|s| !s.is_empty()).map(|s| s.to_string());
+    c.status.destination = parts.get(7).map(|s| s.to_string()).unwrap_or_default();
     c
 }
 
@@ -624,14 +625,14 @@ fn preview_studio() -> Studio {
         s.cfg.engine = String::new();
         s.setup = Some(step.parse().unwrap_or(0));
     }
-    if matches!(s.tab, studio::Tab::Engine | studio::Tab::Home) {
-        if let Some(engine) = parts.get(5).filter(|e| !e.is_empty()) {
-            // "none": no engine chosen, as on a fresh install.
-            s.cfg.engine = if *engine == "none" { String::new() } else { engine.to_string() };
-            s.models = wrat_core::engine::models(&s.engine_id());
-            // A made-up key, half typed: shows how the field hides it.
-            s.api_key = rune::TextEdit::new("not-a-real-key");
-        }
+    if matches!(s.tab, studio::Tab::Engine | studio::Tab::Home)
+        && let Some(engine) = parts.get(5).filter(|e| !e.is_empty())
+    {
+        // "none": no engine chosen, as on a fresh install.
+        s.cfg.engine = if *engine == "none" { String::new() } else { engine.to_string() };
+        s.models = wrat_core::engine::models(&s.engine_id());
+        // A made-up key, half typed: shows how the field hides it.
+        s.api_key = rune::TextEdit::new("not-a-real-key");
     }
     if s.tab == studio::Tab::Cleanup {
         s.cfg.polish.backend = "ollama".into();
@@ -744,10 +745,10 @@ fn main() {
         let seconds = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(6);
         std::process::exit(check(seconds));
     }
-    if let Ok(what) = std::env::var("WRAT_PREVIEW") {
-        if preview(&what) {
-            return;
-        }
+    if let Ok(what) = std::env::var("WRAT_PREVIEW")
+        && preview(&what)
+    {
+        return;
     }
     // A second launch hands over to the first and leaves.
     if !rune::single_instance(session::BUNDLE_ID) {

@@ -54,7 +54,7 @@ That builds `Wrat.app` into `~/Applications`. It needs [Rust](https://rustup.rs)
 
 `./bundle.sh --dmg` makes `target/bundle/Wrat.dmg` instead: a disk image with the app and Applications to drag it onto.
 
-The build signs the app with a code-signing certificate if your keychain has one (or the one named in `WRAT_SIGN_ID`), so macOS keeps the permissions you gave it across updates. Without one the signature is ad hoc and each new build has to be allowed again.
+The build signs the app ad hoc, so each new build has to be allowed again. To keep the permissions across builds, sign with your own code-signing identity: `WRAT_SIGN_ID="<name or hash>" ./bundle.sh`, or `WRAT_SIGN_ID=auto` for the first one in your keychain.
 
 On first use macOS asks for the microphone. Pasting into other apps needs wrat enabled under System Settings > Privacy & Security > Accessibility; without it the text waits on the clipboard.
 

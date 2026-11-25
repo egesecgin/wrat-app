@@ -45,10 +45,8 @@ jobs:
       - name: fmt
         run: cargo fmt --check
         continue-on-error: true
-      # Reported, not enforced: the app has a few older warnings. Add
-      # `-- -D warnings` once they are fixed.
       - name: clippy
-        run: cargo clippy --all-targets
+        run: cargo clippy --all-targets -- -D warnings
       - name: tests
         run: |
           # The UI tests write settings and refuse to run outside a scratch home.

@@ -105,6 +105,7 @@ fn rule_row(s: &Studio, p: Ink, i: usize, rule: &AppStyle) -> El {
         .on_submit(move |s: &mut Studio, _: &mut Tx| s.save_app_notes(i));
     let notes_box = row()
         .key("notes-box")
+        .label(format!("Instructions for {name}"))
         .grow(1.0)
         .min_w(0.0)
         .h(26.0)

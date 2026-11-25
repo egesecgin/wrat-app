@@ -243,6 +243,7 @@ fn display(c: &Capsule, accent: Color) -> El {
             .child(text("0:00").key("clock").live_text(&c.clock).font(figures).color(INK.alpha(0.92)))
             .children(c.status.locked.then(|| lock_tag(accent)))
             .children(c.status.style.as_deref().map(|name| style_tag(name, accent)))
+            .children((!c.status.destination.is_empty()).then(|| text(c.status.destination.clone()).key("destination").font(TextStyle::new(px - 2.0, 500.0)).color(INK.alpha(0.6)).truncate()))
     });
     let card = col()
         .key("display")
@@ -276,7 +277,7 @@ fn interactive(el: El) -> El {
             .item(PopupItem::new("mode", if display { "Show as a capsule" } else { "Show as a display" }))
             .separator()
             .item(PopupItem::new("open", "Open wrat"));
-        tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked.as_deref() {
+        tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked {
             Some("cancel") => c.send(Cmd::Cancel),
             Some("view") => c.send(Cmd::NextView),
             Some("colors") => c.send(Cmd::NextColors),
