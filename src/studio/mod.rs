@@ -601,7 +601,12 @@ impl Studio {
         let recording = self.status.phase == Phase::Recording && self.capturing.is_none();
         let keys = if recording { hotkeys::take_keys_for(&self.cfg) } else { Vec::new() };
         if let Some(listener) = self.listener.as_mut() {
-            if let Some(skipped) = listener.set_take_keys(&keys).first() {
+            let skipped = listener.set_take_keys(&keys);
+            if crate::session::stand_in_words().is_some() {
+                let names: Vec<String> = keys.iter().map(|(c, k)| format!("{} {}", c.canonical(), k.id())).collect();
+                eprintln!("take keys: {} registered [{}], skipped {skipped:?}", listener.take_keys_registered(), names.join(", "));
+            }
+            if let Some(skipped) = skipped.first() {
                 self.note = format!("Could not register {skipped}");
             }
         }

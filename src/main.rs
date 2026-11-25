@@ -41,6 +41,9 @@ fn whereabouts(desk: &Desk) -> (OverlayPlacement, DisplayTarget, (f32, f32)) {
 /// capsule and the session how big it is now.
 fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk) {
     let (placement, display, size) = whereabouts(desk);
+    if session::stand_in_words().is_some() {
+        eprintln!("placed: {placement:?} on {display:?}; displays {:?}, pointer {:?}", place::displays(), place::pointer().map(|(x, y)| (x.round(), y.round())));
+    }
     overlay.set_display(display);
     overlay.resize(size);
     overlay.set_placement(Some(placement));
@@ -191,14 +194,22 @@ fn run() {
         let (overlay, open) = (sheet_overlay.clone(), sheet_open.clone());
         Arc::new(move |on: bool| {
             use std::sync::atomic::Ordering;
+            let said = session::stand_in_words().is_some();
             if !on {
                 if open.swap(false, Ordering::SeqCst) {
                     overlay.fade_out(Duration::from_millis(120));
+                    if said {
+                        eprintln!("sheet: closed");
+                    }
                 }
                 return;
             }
             let cfg = Config::load();
             let groups = sheet::groups(&cfg);
+            if said {
+                let rows: Vec<String> = groups.iter().map(|g| format!("{} {}", g.title, g.rows.len())).collect();
+                eprintln!("sheet: open, {}", rows.join(", "));
+            }
             let size = sheet::size(&groups);
             let displays = place::displays();
             let mut middle = cfg.desk.clone();
@@ -371,7 +382,11 @@ fn run() {
         Outputs {
             publish: {
                 let (main, overlay, shown, sync) = (main.clone(), overlay.clone(), shown.clone(), sync.clone());
+                let said = session::stand_in_words().is_some();
                 Box::new(move |status: Status| {
+                    if said {
+                        eprintln!("stand-in: {:?}, style {:?}, marked {}, last {:?}", status.phase, status.style, status.marked, status.last);
+                    }
                     if let Ok(mut s) = shown.lock() {
                         s.active = status.phase != Phase::Idle;
                     }
@@ -520,6 +535,56 @@ fn run() {
                     }
                 }
             }
+        });
+    }
+
+    // `WRAT_STAND_IN_KEYS="1.5:clean,3:stop"`, with `WRAT_STAND_IN`: once a
+    // take records, these during-a-take shortcuts arrive at these seconds
+    // into it, by the road the registered keys take. Every change of state
+    // is said on stderr.
+    if let (Some(_), Ok(plan)) = (session::stand_in_words(), std::env::var("WRAT_STAND_IN_KEYS")) {
+        let (tx, shown, main) = (tx.clone(), shown.clone(), main.clone());
+        let plan: Vec<(f32, wrat_core::hotkeys::TakeKey)> = plan
+            .split(',')
+            .filter_map(|step| {
+                let (at, id) = step.split_once(':')?;
+                let key = wrat_core::hotkeys::TAKE_KEYS.iter().find(|(_, k, _)| *k == id.trim())?.0;
+                Some((at.trim().parse().ok()?, key))
+            })
+            .collect();
+        std::thread::spawn(move || {
+            while !shown.lock().map(|s| s.active).unwrap_or(false) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let started = std::time::Instant::now();
+            for (at, key) in plan {
+                std::thread::sleep(Duration::from_secs_f32(at).saturating_sub(started.elapsed()));
+                eprintln!("stand-in: {} pressed", key.id());
+                studio::route(wrat_core::hotkeys::Fired::Take(key), &tx, Some(&main));
+            }
+        });
+    }
+
+    // `WRAT_STAND_IN_DRAG="x,y,w,h"`, with `WRAT_STAND_IN`: a second into a
+    // take, what it shows is dragged there, by the road a drag on it takes.
+    if let (Some(_), Some(to)) = (session::stand_in_words(), std::env::var("WRAT_STAND_IN_DRAG").ok().and_then(|v| {
+        let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        (n.len() == 4).then(|| [n[0], n[1], n[2], n[3]])
+    })) {
+        let (shown, overlay) = (shown.clone(), overlay.clone());
+        std::thread::spawn(move || {
+            while !shown.lock().map(|s| s.active).unwrap_or(false) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            eprintln!("stand-in: dragged to {to:?}");
+            overlay.update(move |c: &mut Capsule, _| {
+                c.set_shape((to[2], to[3]));
+                if let Some(mover) = c.mover.clone() {
+                    mover(Moved::To(to));
+                    mover(Moved::Done(Some(to)));
+                }
+            });
         });
     }
 

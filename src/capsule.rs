@@ -500,6 +500,12 @@ fn short(why: &str) -> String {
 /// Files dropped on the capsule or the display are transcribed, as they are
 /// on the main window.
 fn droppable(root: El) -> El {
+    // A scripted run (`WRAT_STAND_IN`) says where on the desktop it is.
+    let root = if crate::session::stand_in_words().is_some() {
+        root.on_screen_layout(|c: &mut Capsule, r| eprintln!("capsule: on screen at {:?}, {}", r.map(f32::round), c.mode))
+    } else {
+        root
+    };
     root.on_drop_files(|c: &mut Capsule, files, _| {
         if let Some(transcribe) = &c.transcribe {
             transcribe(files.to_vec());

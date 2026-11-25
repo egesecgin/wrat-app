@@ -245,6 +245,26 @@ fn run_take(job: TakeJob, stage: &AtomicU8) -> Result<TakeDone, String> {
     job.run(stage)
 }
 
+/// `WRAT_STAND_IN="what was said"`: a scripted run of the whole app with no
+/// device, engine or clipboard of the system's. A take records a made-up
+/// voice, its words are these, and what would go on the clipboard is added
+/// to `$HOME/stand-in-clipboard.txt`. The rewrite is whatever the settings
+/// say (point it at a stand-in server).
+pub fn stand_in_words() -> Option<String> {
+    std::env::var("WRAT_STAND_IN").ok()
+}
+
+/// Two seconds of something like speech: a tone in syllables.
+fn stand_in_voice() -> Vec<f32> {
+    (0..32_000)
+        .map(|i| {
+            let t = i as f32 / 16_000.0;
+            let syllable = ((t * 4.3 * std::f32::consts::TAU).sin() * 0.5 + 0.5).powi(2);
+            (t * 180.0 * std::f32::consts::TAU).sin() * 0.35 * syllable
+        })
+        .collect()
+}
+
 /// The file in flight.
 struct FileWork {
     path: PathBuf,
@@ -408,6 +428,29 @@ impl Session {
             capsule_fit: None,
             run_take,
         }
+        .with_stand_in()
+    }
+
+    /// Everything from outside swapped for stand-ins, when asked for
+    /// (`stand_in_words`).
+    fn with_stand_in(mut self) -> Session {
+        if stand_in_words().is_none() {
+            return self;
+        }
+        self.open = |_, path, _| Capture::stand_in(path, stand_in_voice());
+        self.run_take = |job, stage| {
+            let words = stand_in_words().unwrap_or_default();
+            job.run_with(stage, move |_, _| Ok(words.clone()))
+        };
+        self.copy = |text| {
+            use std::io::Write;
+            let home = std::env::var_os("HOME").ok_or_else(|| "no HOME".to_string())?;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(PathBuf::from(home).join("stand-in-clipboard.txt")).map_err(|e| e.to_string())?;
+            writeln!(f, "{text}").map_err(|e| e.to_string())
+        };
+        self.paste = |_| Ok(());
+        self.grab = || Ok(None);
+        self
     }
 
     fn run(mut self, rx: Receiver<Cmd>) {
