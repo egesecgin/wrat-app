@@ -926,6 +926,11 @@ fn preview_capsule() -> Capsule {
         &view,
     );
     c.fit = fit;
+    // `WRAT_PREVIEW_AT=3.1`: the made-up voice this many seconds in, so a
+    // run of snapshots can be strung into a moving picture.
+    let at = std::env::var("WRAT_PREVIEW_AT")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok());
     if let Some(fit) = fit {
         let (gw, gh) = session::graph_of(fit);
         let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
@@ -934,7 +939,7 @@ fn preview_capsule() -> Capsule {
             (gh * 2.0) as u32,
             viz::render(
                 &view,
-                &viz::demo_signal(2.6),
+                &viz::demo_signal(at.unwrap_or(2.6)),
                 &pal,
                 (gw * 2.0) as usize,
                 (gh * 2.0) as usize,
@@ -1002,6 +1007,26 @@ fn preview_display() -> Capsule {
         parts.get(3).copied().unwrap_or("magma"),
         preview_display_size(&parts),
     );
+    if let Some(at) = std::env::var("WRAT_PREVIEW_AT")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        let (gw, gh) = session::display_graph(preview_display_size(&parts));
+        let (pw, ph) = ((gw * 2.0) as usize, (gh * 2.0) as usize);
+        let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
+        c.display_pixels.set(
+            pw as u32,
+            ph as u32,
+            viz::render(
+                parts.get(2).copied().unwrap_or("rings"),
+                &viz::demo_signal(at),
+                &pal,
+                pw,
+                ph,
+                2.0,
+            ),
+        );
+    }
     c.status.style = parts
         .get(6)
         .filter(|s| !s.is_empty())
@@ -1085,6 +1110,28 @@ fn preview_studio() -> Studio {
         s.models = wrat_core::engine::models(&s.engine_id());
         // A made-up key, half typed: shows how the field hides it.
         s.api_key = rune::TextEdit::new("not-a-real-key");
+        // `…:<engine>:<model>@<percent>`: a download part of the way in.
+        // Made up: the id asked for is no model, so nothing is fetched.
+        if let Some((model, percent)) = parts.get(6).and_then(|d| d.split_once('@')) {
+            let mut dl = wrat_core::engine::Download::start(
+                engine,
+                "not-a-model",
+                String::new(),
+                std::path::PathBuf::new(),
+            );
+            if let Some(d) = Arc::get_mut(&mut dl) {
+                d.model_id = model.to_string();
+            }
+            if let Ok(mut done) = dl.done.lock() {
+                *done = None;
+            }
+            dl.total.store(1000, std::sync::atomic::Ordering::Relaxed);
+            dl.received.store(
+                percent.parse::<u64>().unwrap_or(40) * 10,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            s.download = Some(dl);
+        }
     }
     if s.tab == studio::Tab::Cleanup {
         s.cfg.polish.backend = "ollama".into();
@@ -1094,7 +1141,7 @@ fn preview_studio() -> Studio {
             .insert("ollama".into(), "gemma3:4b".into());
         s.cfg.polish.style = "email".into();
         s.polish_models = vec!["gemma3:4b".into(), "qwen3:8b".into()];
-        s.instructions = rune::TextEdit::new("British spelling. Sign off as Ege.");
+        s.instructions = rune::TextEdit::new("British spelling. Sign off as Sam.");
         s.cfg.polish.instructions = s.instructions.text.clone();
         if let Some(backend) = parts.get(5).filter(|b| !b.is_empty()) {
             // "off": the rewrite switched off.
@@ -1109,7 +1156,7 @@ fn preview_studio() -> Studio {
                 .collect();
         }
         s.trial = Some(Ok("The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.".into()));
-        s.cfg.polish.dictionary = ["Supabase", "Ege Seçgin", "ratatui", "PostgreSQL"]
+        s.cfg.polish.dictionary = ["Supabase", "Wren Halloway", "ratatui", "PostgreSQL"]
             .map(String::from)
             .to_vec();
         let say = |say: &str, text: &str| wrat_core::config::Replacement {
@@ -1117,9 +1164,9 @@ fn preview_studio() -> Studio {
             text: text.into(),
         };
         s.cfg.polish.replacements = vec![
-            say("my email", "ege@example.com"),
-            say("my link", "https://cal.com/ege"),
-            say("sign off", "Thanks,\nEge"),
+            say("my email", "sam@example.com"),
+            say("my link", "https://example.com/book"),
+            say("sign off", "Thanks,\nSam"),
         ];
         let app = |app: &str, name: &str, style: &str, translate: &str, instructions: &str| {
             wrat_core::config::AppStyle {
@@ -1131,7 +1178,7 @@ fn preview_studio() -> Studio {
             }
         };
         s.cfg.polish.apps = vec![
-            app("com.apple.mail", "Mail", "email", "", "Sign off as Ege."),
+            app("com.apple.mail", "Mail", "email", "", "Sign off as Sam."),
             app("com.tinyspeck.slackmacgap", "Slack", "casual", "off", ""),
             app("com.microsoft.VSCode", "Visual Studio Code", "code", "", ""),
         ];
