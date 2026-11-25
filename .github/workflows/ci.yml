@@ -40,11 +40,8 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup component add clippy rustfmt
       - uses: Swatinem/rust-cache@v2
-      # Reported, not enforced, until the code base has had one `cargo fmt`
-      # (see RELEASING.md); then remove continue-on-error.
       - name: fmt
         run: cargo fmt --check
-        continue-on-error: true
       - name: clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: tests
