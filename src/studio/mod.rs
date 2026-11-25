@@ -19,6 +19,7 @@ use wrat_core::search::{self, Hits, Index, Origin, Query};
 use wrat_core::{audio, engine, history, polish};
 
 mod about;
+mod apps;
 mod cleanup;
 mod colors;
 mod controls;
@@ -34,8 +35,10 @@ mod shortcuts;
 mod speech;
 #[cfg(test)]
 mod tests;
+mod words;
 
 use about::*;
+use apps::*;
 use cleanup::*;
 use history_page::*;
 use home::*;
@@ -44,6 +47,7 @@ use permissions::*;
 pub use recorder::{on_key, poll};
 use shortcuts::*;
 use speech::*;
+use words::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -73,7 +77,7 @@ const SLOTS: [(&str, &str); 5] = [
     ("Dictate", "the source set under Speech"),
     ("System audio", "what the computer is playing"),
     ("Mic + system", "both at once"),
-    ("Voice command", "an instruction for the selected text"),
+    ("Edit selection", "say how to change the selected text"),
     ("Search history", "brings up History, ready to type"),
 ];
 
@@ -168,6 +172,17 @@ pub struct Studio {
     pub lib: models::Library,
     /// The first-run setup, while it shows: which step.
     pub setup: Option<usize>,
+    /// What is being typed into the dictionary's add row.
+    pub word: TextEdit,
+    /// A replacement being written: what is said, and what it becomes.
+    pub say: TextEdit,
+    pub says: TextEdit,
+    /// Each app rule's instructions field, in the rules' order.
+    pub app_notes: Vec<TextEdit>,
+    /// The apps that were open when "Add current app…" was pressed, and
+    /// where that list comes from (the system's, except under test).
+    pub running: Vec<(String, String)>,
+    pub list_apps: fn() -> Vec<(String, String)>,
 }
 
 fn system_access() -> (State, bool) {
@@ -234,6 +249,12 @@ impl Studio {
             hex: TextEdit::new(""),
             lib: models::Library::default(),
             setup: None,
+            word: TextEdit::new(""),
+            say: TextEdit::new(""),
+            says: TextEdit::new(""),
+            app_notes: Vec::new(),
+            running: Vec::new(),
+            list_apps: system_apps,
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.edit_paint(0);
@@ -295,6 +316,7 @@ impl Studio {
         if tab == Tab::Cleanup {
             self.instructions = TextEdit::new(self.cfg.polish.instructions.clone());
             self.base_url = TextEdit::new(self.cfg.polish.base_url.clone());
+            self.reload_app_notes();
             self.refresh_polish_models();
         }
         if tab == Tab::Engine {

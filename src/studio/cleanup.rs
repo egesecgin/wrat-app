@@ -186,14 +186,14 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
         });
     }
 
+    voice.push(apps_block(s, p));
+
     let words = vec![
         setting(p, "fillers", "Remove um and uh", "instantly, with or without the rewrite", toggle(p, c.fillers), Some(|s: &mut Studio| {
             s.cfg.polish.fillers = !s.cfg.polish.fillers;
             s.changed();
         })),
-        setting(p, "dictionary", "Dictionary", "names, terms and corrections", button(p, "open-dictionary", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::dictionary_path())), None),
-        setting(p, "snippets", "Snippets", "spoken cues that expand to saved text", button(p, "open-snippets", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::snippets_path())), None),
-        setting(p, "app-styles", "Style per app", "", button(p, "open-styles", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::app_styles_path())), None),
+        dictionary_block(s, p),
     ];
 
     col()
@@ -204,6 +204,7 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
         .child(section_tagged(p, "voice", "How it writes", (!on).then_some("Off"), voice))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(p, "words", "Words", words))
+        .child(replacements(s, p))
 }
 
 /// A hosted backend's key: a field while there is none (or a new one is

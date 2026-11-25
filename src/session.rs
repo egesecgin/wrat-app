@@ -99,6 +99,11 @@ pub struct Status {
     pub file_problem: Option<String>,
     /// The last take is this file's transcript.
     pub last_file: Option<String>,
+    /// What the take in flight will be written as (a style's name), while
+    /// a rewrite is on.
+    pub style: Option<String>,
+    /// The take was locked on hands-free: it goes on until the next press.
+    pub locked: bool,
 }
 
 impl Default for Status {
@@ -115,6 +120,8 @@ impl Default for Status {
             file: None,
             file_problem: None,
             last_file: None,
+            style: None,
+            locked: false,
         }
     }
 }
@@ -191,6 +198,29 @@ fn open_devices(cfg: &Config, path: &std::path::Path, source: &str) -> Result<Ca
     Capture::start_with(cfg.device.as_deref(), path, audio::Source::from_name(source), cfg.desktop_device.as_deref())
 }
 
+/// Copies the selection in the app in front: the selection and the
+/// clipboard's text as it was. None leaves it to the take (no in-process
+/// copy here). A stand-in under test.
+type Grab = fn() -> Result<Option<(String, Option<String>)>, String>;
+
+fn grab_selection() -> Result<Option<(String, Option<String>)>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        paste::grab_selection().map(Some)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(None)
+    }
+}
+
+/// What Edit selection says when nothing can rewrite.
+pub const EDIT_NEEDS_REWRITE: &str = "Edit selection needs an AI rewrite: choose one under Post-processing";
+
+/// How long the edited text stays on the clipboard for the paste to land
+/// before what was there comes back.
+const GIVE_BACK_AFTER: Duration = Duration::from_millis(700);
+
 /// Transcribes one file: the engine, or a stand-in under test.
 type RunFile = fn(FileJob, &AtomicU8, &AtomicBool) -> Result<TakeDone, String>;
 
@@ -263,6 +293,9 @@ struct Session {
     silence: VecDeque<f32>,
     /// Hotkeys are being ignored (see `Cmd::Hold`).
     held: bool,
+    /// Hold to talk, let go and tap again: the take stays on (see
+    /// `hotkeys::Latch`).
+    latch: wrat_core::hotkeys::Latch,
     /// Files waiting their turn, the one being transcribed, and how many of
     /// this batch are done. Apart from the take: a file dropped while you
     /// talk waits for nothing and gets in the way of nothing.
@@ -272,6 +305,14 @@ struct Session {
     run_file: RunFile,
     /// Puts text on the clipboard: the system's, except under test.
     copy: fn(&str) -> Result<(), String>,
+    /// Pastes the clipboard into an app, and copies the selection for Edit
+    /// selection: the system's, except under test.
+    paste: fn(&str) -> Result<(), String>,
+    grab: Grab,
+    /// Edit selection: the selected text, and the clipboard's text from
+    /// before it was copied, to put back once the edit is pasted.
+    selection: Option<String>,
+    give_back: Option<String>,
 }
 
 /// How long a done effect plays.
@@ -334,11 +375,16 @@ impl Session {
             settle_display: None,
             silence: std::iter::repeat_n(0.0, 4096).collect(),
             held: false,
+            latch: wrat_core::hotkeys::Latch::default(),
             files: VecDeque::new(),
             file: None,
             files_done: 0,
             run_file,
             copy: clipboard::copy,
+            paste: paste_back,
+            grab: grab_selection,
+            selection: None,
+            give_back: None,
         }
     }
 
@@ -388,15 +434,13 @@ impl Session {
             Cmd::Fired(_) if self.held => {}
             // Brings up the history (the window sees to it), never a take.
             Cmd::Fired(Fired::Press(Some(wrat_core::hotkeys::SEARCH))) => {}
-            Cmd::Fired(Fired::Press(source)) | Cmd::Toggle(source) => match self.status.phase {
-                Phase::Recording => self.stop(),
-                // Let it finish; a second take can wait two seconds.
-                Phase::Transcribing { .. } => {}
-                _ => self.start(source),
-            },
-            // Push-to-talk let go: only ever ends a take, never starts one.
+            Cmd::Fired(Fired::Press(source)) => self.pressed(source, true),
+            // A click or the menu: never the second tap of a hands-free lock.
+            Cmd::Toggle(source) => self.pressed(source, false),
+            // Push-to-talk let go: only ever ends a take, never starts one;
+            // with the lock on, a tap may yet follow and keep it going.
             Cmd::Fired(Fired::Release) => {
-                if self.status.phase == Phase::Recording {
+                if self.status.phase == Phase::Recording && self.latch.release(self.cfg.double_tap_lock, Instant::now()) {
                     self.stop();
                 }
             }
@@ -408,6 +452,8 @@ impl Session {
                     if let Some(wav) = self.wav.take() {
                         let _ = std::fs::remove_file(wav);
                     }
+                    self.selection = None;
+                    self.give_back_clipboard(Duration::ZERO);
                     self.set_phase(Phase::Idle);
                 }
             }
@@ -481,6 +527,23 @@ impl Session {
             }
         }
         true
+    }
+
+    /// A shortcut was pressed (`key`), or the capsule or menu clicked.
+    fn pressed(&mut self, source: Option<&'static str>, key: bool) {
+        match self.status.phase {
+            Phase::Recording => {
+                if key && self.latch.press(Instant::now()) {
+                    self.status.locked = true;
+                    self.publish();
+                } else {
+                    self.stop();
+                }
+            }
+            // Let it finish; a second take can wait two seconds.
+            Phase::Transcribing { .. } => {}
+            _ => self.start(source),
+        }
     }
 
     /// Queue the files wrat can read; say in one line why the others are not.
@@ -621,6 +684,7 @@ impl Session {
             (self.out.look_changed)(&self.cfg);
         }
         self.done_fx = None;
+        self.latch.reset();
         self.command = pinned == Some("command");
         let source = match pinned {
             Some("desktop") => "desktop",
@@ -630,6 +694,23 @@ impl Session {
         // Where you are right now is where the words go back to. Noted before
         // anything else happens, and never our own window.
         self.front = front_app().filter(|id| id != BUNDLE_ID);
+        // Edit selection: the selected text is copied now, while the app it
+        // is in is still in front, and the clipboard is put back afterwards.
+        self.selection = None;
+        self.give_back = None;
+        if self.command {
+            if self.cfg.polish.backend.is_empty() {
+                return self.set_phase(Phase::Failed(EDIT_NEEDS_REWRITE.into()));
+            }
+            match (self.grab)() {
+                Ok(Some((selection, before))) => {
+                    self.selection = Some(selection);
+                    self.give_back = before;
+                }
+                Ok(None) => {}
+                Err(e) => return self.set_phase(Phase::Failed(e)),
+            }
+        }
 
         let path = take::new_recording_path();
         match (self.open)(&self.cfg, &path, source) {
@@ -660,6 +741,8 @@ impl Session {
                     file: self.status.file.take(),
                     file_problem: self.status.file_problem.take(),
                     last_file: self.status.last_file.take(),
+                    style: if self.command { Some("Edit".into()) } else { wrat_core::polish::style_shown(&self.cfg, self.front.as_deref()).map(str::to_string) },
+                    locked: false,
                 };
                 self.capture = Some(cap);
                 self.take_started = Instant::now();
@@ -669,7 +752,24 @@ impl Session {
                 self.out.clock.set("0:00");
                 self.publish();
             }
-            Err(e) => self.set_phase(Phase::Failed(e)),
+            Err(e) => {
+                self.give_back_clipboard(Duration::ZERO);
+                self.set_phase(Phase::Failed(e))
+            }
+        }
+    }
+
+    /// Put back the clipboard Edit selection borrowed, after `wait`.
+    fn give_back_clipboard(&mut self, wait: Duration) {
+        let Some(text) = self.give_back.take() else { return };
+        let copy = self.copy;
+        if wait.is_zero() {
+            let _ = copy(&text);
+        } else {
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                let _ = copy(&text);
+            });
         }
     }
 
@@ -694,6 +794,7 @@ impl Session {
     }
 
     fn stop(&mut self) {
+        self.latch.reset();
         let Some(capture) = self.capture.take() else {
             // Nothing is recording after all: don't stay saying it is.
             if self.status.phase == Phase::Recording {
@@ -717,17 +818,20 @@ impl Session {
                 if let Some(path) = path {
                     let _ = std::fs::remove_file(path);
                 }
+                self.give_back_clipboard(Duration::ZERO);
                 return self.set_phase(Phase::Failed(e));
             }
         };
         if seconds < take::MIN_RECORDING_SECS {
             let _ = std::fs::remove_file(&wav);
+            self.give_back_clipboard(Duration::ZERO);
             // A slipped finger, not a failed dictation: just go away.
             return self.set_phase(Phase::Idle);
         }
         self.status.seconds = seconds;
         self.settle_display = Some(Instant::now() + Duration::from_millis(2500));
-        let job = TakeJob::from_cfg(&self.cfg, wav, self.front.clone(), self.command);
+        let mut job = TakeJob::from_cfg(&self.cfg, wav, self.front.clone(), self.command);
+        job.selection = self.selection.take();
         self.kept = job.archive.clone();
         let progress = self.progress.clone();
         progress.store(take::STAGE_TRANSCRIBING, Ordering::Relaxed);
@@ -740,6 +844,10 @@ impl Session {
     }
 
     fn tick(&mut self, dt: f32) {
+        // Let go of a held take, and no tap came to lock it: it ends now.
+        if self.status.phase == Phase::Recording && self.latch.due(Instant::now()) {
+            self.stop();
+        }
         // A take just ended: the preview's stand-in voice picks up again.
         let recording = self.capture.is_some();
         if self.was_recording && !recording {
@@ -877,22 +985,34 @@ impl Session {
                 } else {
                     "No speech detected."
                 };
+                self.give_back_clipboard(Duration::ZERO);
                 return self.set_phase(Phase::Failed(why.into()));
             }
             Ok(done) => done,
-            Err(e) => return self.set_phase(Phase::Failed(e)),
+            Err(e) => {
+                self.give_back_clipboard(Duration::ZERO);
+                return self.set_phase(Phase::Failed(e));
+            }
         };
-        if let Err(e) = clipboard::copy(&done.text) {
+        if let Err(e) = (self.copy)(&done.text) {
             self.status.last = Some(done.text);
+            self.give_back_clipboard(Duration::ZERO);
             return self.set_phase(Phase::Failed(e));
         }
         let mut warning = done.warning.or(self.status.warning.take());
         let mut pasted = false;
         if (self.cfg.auto_paste || self.command) && self.front.is_some() {
-            match paste_back(self.front.as_deref().unwrap_or_default()) {
+            match (self.paste)(self.front.as_deref().unwrap_or_default()) {
                 Ok(()) => pasted = true,
                 Err(e) => warning = warning.or(Some(e)),
             }
+        }
+        // The edit is in place: what was on the clipboard comes back. Not
+        // pasted, it stays there for you to paste yourself.
+        if pasted {
+            self.give_back_clipboard(GIVE_BACK_AFTER);
+        } else {
+            self.give_back = None;
         }
         // The engine the take used: an unset one means the one picked for you.
         let engine = wrat_core::engine::resolve(&self.cfg);
@@ -1263,6 +1383,95 @@ mod tests {
         s.status.phase = Phase::Recording;
         s.handle(Cmd::Fired(Fired::Release));
         assert_ne!(s.status.phase, Phase::Recording);
+    }
+
+    /// Hold, let go, tap again at once: the take stays on until the next
+    /// press. Off, or with no tap, letting go ends it as it always did.
+    #[test]
+    fn a_tap_right_after_letting_go_keeps_the_take_going() {
+        let (mut s, _) = session();
+        s.status.phase = Phase::Recording;
+        s.cfg.double_tap_lock = false;
+        s.handle(Cmd::Fired(Fired::Release));
+        assert_eq!(s.status.phase, Phase::Idle, "off: letting go stops");
+        // On: let go, then tap.
+        s.cfg.double_tap_lock = true;
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Fired(Fired::Release));
+        s.tick(0.0);
+        assert_eq!(s.status.phase, Phase::Recording, "waiting for a tap");
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        assert_eq!(s.status.phase, Phase::Recording);
+        assert!(s.status.locked, "locked on");
+        // Locked: letting go again means nothing, however long it waits.
+        s.handle(Cmd::Fired(Fired::Release));
+        std::thread::sleep(wrat_core::hotkeys::LOCK_WINDOW + Duration::from_millis(30));
+        s.tick(0.0);
+        assert_eq!(s.status.phase, Phase::Recording);
+        // The next press ends it.
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        assert_eq!(s.status.phase, Phase::Idle);
+        // Let go with no tap: it ends once the moment has passed.
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Fired(Fired::Release));
+        std::thread::sleep(wrat_core::hotkeys::LOCK_WINDOW + Duration::from_millis(30));
+        s.tick(0.0);
+        assert_eq!(s.status.phase, Phase::Idle);
+        // A click on the capsule is never the second tap: it stops.
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Fired(Fired::Release));
+        s.handle(Cmd::Toggle(None));
+        assert_eq!(s.status.phase, Phase::Idle);
+        // Through the daemon the same: its lines are these presses and releases.
+        assert_eq!(wrat_core::daemon::parse_app_signals("release\npress\n"), vec![Fired::Release, Fired::Press(None)]);
+    }
+
+    /// What the stand-in paste was asked to paste into.
+    static PASTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Edit selection: it needs a rewrite; it copies the selection as the
+    /// take starts; the edit is pasted over it and the clipboard comes back.
+    #[test]
+    fn edit_selection_copies_first_pastes_over_and_gives_the_clipboard_back() {
+        let (mut s, _) = session();
+        s.grab = || panic!("nothing is copied without a rewrite");
+        s.handle(Cmd::Fired(Fired::Press(Some("command"))));
+        assert_eq!(s.status.phase, Phase::Failed(EDIT_NEEDS_REWRITE.into()));
+        // With one: copied before the microphone opens; a take that can't
+        // start puts the clipboard straight back.
+        s.cfg.polish.backend = "ollama".into();
+        s.grab = || Ok(Some(("the selected words".into(), Some("what was on the clipboard".into()))));
+        s.set_phase(Phase::Idle);
+        COPIED.lock().unwrap().clear();
+        s.handle(Cmd::Fired(Fired::Press(Some("command"))));
+        assert_eq!(s.status.phase, Phase::Failed("no devices under test".into()));
+        assert_eq!(*COPIED.lock().unwrap(), ["what was on the clipboard"]);
+        // Nothing selected: said plainly, nothing recorded.
+        s.grab = || Err("Select some text first".into());
+        s.set_phase(Phase::Idle);
+        s.handle(Cmd::Fired(Fired::Press(Some("command"))));
+        assert_eq!(s.status.phase, Phase::Failed("Select some text first".into()));
+        // The edit came back: on the clipboard, pasted into the app it came
+        // from, then the clipboard as it was.
+        s.paste = |app| {
+            PASTED.lock().unwrap().push(app.to_string());
+            Ok(())
+        };
+        s.command = true;
+        s.front = Some("com.apple.mail".into());
+        s.give_back = Some("what was on the clipboard".into());
+        COPIED.lock().unwrap().clear();
+        s.finished(Ok(TakeDone { text: "The shorter words.".into(), raw: None, warning: None }));
+        assert_eq!(s.status.phase, Phase::Done { pasted: true });
+        assert_eq!(*PASTED.lock().unwrap(), ["com.apple.mail"]);
+        assert_eq!(*COPIED.lock().unwrap(), ["The shorter words."], "the paste lands first");
+        std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
+        assert_eq!(*COPIED.lock().unwrap(), ["The shorter words.", "what was on the clipboard"]);
+        assert!(s.give_back.is_none() && !s.command);
+        // The made-up take is no one's history.
+        if let Some(path) = history::file_path() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]

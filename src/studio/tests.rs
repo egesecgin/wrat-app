@@ -296,8 +296,11 @@ fn the_newer_settings_flip() {
         click(&mut rt, "sounds");
         assert!(rt.state.cfg.desk.sounds);
     }
+    click(&mut rt, "lock");
+    assert!(rt.state.cfg.double_tap_lock);
     click(&mut rt, "hold");
     assert!(!rt.state.cfg.push_to_talk());
+    assert!(rt.find("lock").is_none(), "nothing to lock without hold to talk");
 }
 
 #[test]
@@ -670,6 +673,21 @@ fn history_is_searched_as_you_type_from_any_page() {
     click(&mut rt, "origin-files");
     click(&mut rt, "when-today");
     assert_eq!(rt.state.hits.ids.len(), 4);
+}
+
+/// Edit selection is the rewrite at work: its row says when there is none.
+#[test]
+fn edit_selection_says_when_it_needs_a_rewrite() {
+    let mut rt = window();
+    click(&mut rt, "shortcuts");
+    let about = |rt: &Runtime<Studio>| super::shortcuts::slot_about(&rt.state, 3, SLOTS[3].1);
+    assert_eq!(SLOTS[3].0, "Edit selection");
+    assert!(rt.find("slot3/words/about").is_some());
+    assert_eq!(about(&rt), "needs an AI rewrite, under Post-processing");
+    rt.state.cfg.polish.backend = "ollama".into();
+    click(&mut rt, "shortcuts");
+    assert_eq!(about(&rt), "say how to change the selected text");
+    assert_eq!(super::shortcuts::slot_about(&rt.state, 0, SLOTS[0].1), SLOTS[0].1);
 }
 
 #[test]
@@ -1056,4 +1074,145 @@ fn every_setup_step_fits_the_window() {
 fn reveal_rect(rt: &mut Runtime<Studio>, key: &str) -> ([f32; 4], f32) {
     reveal(rt, key);
     rt.presented(key).expect("presented")
+}
+
+/// The dictionary: typed in a word at a time, taken out with its ✕, and in
+/// and out as plain text.
+#[test]
+fn the_dictionary_is_a_list_to_add_to_import_and_export() {
+    let mut rt = window();
+    rt.state.cfg.polish.dictionary.clear();
+    click(&mut rt, "cleanup");
+    click(&mut rt, "word-input");
+    type_text(&mut rt, "Supabase");
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.cfg.polish.dictionary, ["Supabase"]);
+    assert!(rt.state.word.text.is_empty() && rt.state.word.focused, "ready for the next one");
+    type_text(&mut rt, "ratatui");
+    click(&mut rt, "add-word");
+    type_text(&mut rt, "SUPABASE");
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.cfg.polish.dictionary, ["Supabase", "ratatui"]);
+    assert_eq!(rt.state.note, "SUPABASE is already in the dictionary");
+    assert_eq!(Config::load().polish.dictionary, ["Supabase", "ratatui"], "written to the settings file");
+    click(&mut rt, "dictionary/list/word0/remove");
+    assert_eq!(rt.state.cfg.polish.dictionary, ["ratatui"]);
+    // In from a text file, one per line; out to one.
+    let dir = std::env::temp_dir().join(format!("wrat-words-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mine = dir.join("mine.txt");
+    std::fs::write(&mine, "# names\nEge Seçgin\nratatui\nKubernetes\n").unwrap();
+    click(&mut rt, "import-words");
+    assert_eq!(rt.file_dialog().map(|(kind, _)| kind), Some(rune::FileDialogKind::Open));
+    rt.resolve_file_dialog(Some(mine)).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.cfg.polish.dictionary, ["ratatui", "Ege Seçgin", "Kubernetes"]);
+    assert_eq!(rt.state.note, "2 words added");
+    let out = dir.join("out.txt");
+    click(&mut rt, "export-words");
+    assert_eq!(rt.file_dialog().map(|(kind, _)| kind), Some(rune::FileDialogKind::Save));
+    rt.resolve_file_dialog(Some(out.clone())).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "ratatui\nEge Seçgin\nKubernetes\n");
+    let _ = std::fs::remove_dir_all(dir);
+    rt.state.cfg.polish.dictionary.clear();
+    rt.state.changed();
+}
+
+/// Say this, get that: written in two fields, changed by clicking it, taken
+/// out with its ✕, and in and out as plain text.
+#[test]
+fn replacements_are_a_list_to_add_to_change_and_share() {
+    let mut rt = window();
+    rt.state.cfg.polish.replacements.clear();
+    click(&mut rt, "cleanup");
+    click(&mut rt, "say-input");
+    type_text(&mut rt, "my email");
+    click(&mut rt, "says-input");
+    type_text(&mut rt, "ege@example.com");
+    click(&mut rt, "add-replacement");
+    let saved = |rt: &Runtime<Studio>| rt.state.cfg.polish.replacements.iter().map(|r| (r.say.clone(), r.text.clone())).collect::<Vec<_>>();
+    assert_eq!(saved(&rt), [("my email".to_string(), "ege@example.com".to_string())]);
+    assert!(rt.state.say.text.is_empty() && rt.state.says.text.is_empty());
+    // Several lines.
+    click(&mut rt, "say-input");
+    type_text(&mut rt, "sign off");
+    click(&mut rt, "says-input");
+    rt.paste("Thanks,\nEge");
+    rt.frame(1.0 / 60.0);
+    click(&mut rt, "add-replacement");
+    assert_eq!(saved(&rt)[1], ("sign off".to_string(), "Thanks,\nEge".to_string()));
+    assert!(rt.find("replacements/card/replacements-block/list/rep1/text").is_some());
+    // A click brings one back to change it; the button says Save.
+    click(&mut rt, "rep0");
+    assert_eq!(rt.state.say.text, "my email");
+    click(&mut rt, "says-input");
+    type_text(&mut rt, "!");
+    assert!(rt.find("add-replacement").is_some());
+    click(&mut rt, "add-replacement");
+    assert_eq!(saved(&rt)[0], ("my email".to_string(), "ege@example.com!".to_string()));
+    assert_eq!(saved(&rt).len(), 2);
+    assert_eq!(Config::load().polish.replacements, rt.state.cfg.polish.replacements, "written to the settings file");
+    click(&mut rt, "rep0/remove");
+    assert_eq!(saved(&rt).len(), 1);
+    // Out to a file and back in.
+    let dir = std::env::temp_dir().join(format!("wrat-reps-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("out.txt");
+    click(&mut rt, "export-replacements");
+    rt.resolve_file_dialog(Some(out.clone())).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "sign off => Thanks,\\nEge\n");
+    std::fs::write(&out, "my link => https://cal.com/ege\nsign off => Thanks,\\nEge\n").unwrap();
+    click(&mut rt, "import-replacements");
+    rt.resolve_file_dialog(Some(out)).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(saved(&rt).len(), 2);
+    assert_eq!(rt.state.note, "1 replacement added");
+    let _ = std::fs::remove_dir_all(dir);
+    rt.state.cfg.polish.replacements.clear();
+    rt.state.changed();
+}
+
+/// Style per app: added from the apps open now, each with a style, a
+/// language and instructions of its own, and taken out again.
+#[test]
+fn apps_get_a_style_language_and_instructions_of_their_own() {
+    let mut rt = window();
+    rt.state.cfg.polish.apps.clear();
+    rt.state.list_apps = || vec![("Mail".into(), "com.apple.mail".into()), ("wrat".into(), crate::session::BUNDLE_ID.into())];
+    click(&mut rt, "cleanup");
+    click(&mut rt, "add-app");
+    let menu = opened(&rt, "add-app");
+    assert!(menu.find("com.apple.mail").is_some());
+    assert!(menu.find(crate::session::BUNDLE_ID).is_none(), "not wrat itself");
+    pick(&mut rt, "com.apple.mail");
+    let rule = |rt: &Runtime<Studio>| rt.state.cfg.polish.apps[0].clone();
+    assert_eq!((rule(&rt).app.as_str(), rule(&rt).name.as_str(), rule(&rt).style.as_str()), ("com.apple.mail", "Mail", ""));
+    click(&mut rt, "app0/top/style-pick");
+    opened(&rt, "style-pick");
+    pick(&mut rt, "email");
+    click(&mut rt, "app0/top/lang-pick");
+    opened(&rt, "lang-pick");
+    pick(&mut rt, super::apps::NONE);
+    assert_eq!((rule(&rt).style.as_str(), rule(&rt).translate.as_str()), ("email", "off"));
+    click(&mut rt, "app0/bottom/notes-box");
+    type_text(&mut rt, "Sign as Ege.");
+    click(&mut rt, "app0/bottom/save-notes");
+    assert_eq!(rule(&rt).instructions, "Sign as Ege.");
+    assert_eq!(Config::load().polish.apps, rt.state.cfg.polish.apps, "written to the settings file");
+    // What a take into Mail gets.
+    let setup = polish::Setup::from_cfg(&rt.state.cfg, Some("com.apple.mail"));
+    assert_eq!((setup.style.as_str(), setup.translate.as_str()), ("email", ""));
+    assert!(setup.instructions.ends_with("Sign as Ege."));
+    // Back to the default style from the menu; every open app has a rule now.
+    click(&mut rt, "app0/top/style-pick");
+    pick(&mut rt, super::apps::DEFAULT);
+    assert!(rule(&rt).style.is_empty());
+    click(&mut rt, "add-app");
+    assert!(rt.popup_menu().is_none());
+    assert_eq!(rt.state.note, "No other apps are open");
+    click(&mut rt, "app0/top/remove");
+    assert!(rt.state.cfg.polish.apps.is_empty());
+    rt.state.changed();
 }

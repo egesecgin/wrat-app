@@ -558,7 +558,12 @@ fn preview_capsule() -> Capsule {
     let size = parts.next().unwrap_or("medium").to_string();
     let view = parts.next().unwrap_or("wave").to_string();
     let theme = parts.next().unwrap_or("magma").to_string();
-    capsule::demo(phase, &size, &theme, &view)
+    let mut c = capsule::demo(phase, &size, &theme, &view);
+    // `capsule:<phase>:<size>:<view>:<theme>:<style>:locked`: the style a
+    // take is written in, and a take locked on hands-free.
+    c.status.style = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
+    c.status.locked = parts.next() == Some("locked");
+    c
 }
 
 fn preview_display_size(parts: &[&str]) -> (f32, f32) {
@@ -575,7 +580,9 @@ fn preview_display() -> Capsule {
         "idle" => Phase::Idle,
         _ => Phase::Recording,
     };
-    capsule::demo_display(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), preview_display_size(&parts))
+    let mut c = capsule::demo_display(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), preview_display_size(&parts));
+    c.status.style = parts.get(6).filter(|s| !s.is_empty()).map(|s| s.to_string());
+    c
 }
 
 /// `studio:<tab>:<appearance>:<view>:<theme>:<extra>`, with made-up content.
@@ -639,6 +646,22 @@ fn preview_studio() -> Studio {
             s.polish_models = wrat_core::polish::fallback_models(backend).iter().map(|m| m.to_string()).collect();
         }
         s.trial = Some(Ok("The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.".into()));
+        s.cfg.polish.dictionary = ["Supabase", "Ege Seçgin", "ratatui", "PostgreSQL"].map(String::from).to_vec();
+        let say = |say: &str, text: &str| wrat_core::config::Replacement { say: say.into(), text: text.into() };
+        s.cfg.polish.replacements = vec![say("my email", "ege@example.com"), say("my link", "https://cal.com/ege"), say("sign off", "Thanks,\nEge")];
+        let app = |app: &str, name: &str, style: &str, translate: &str, instructions: &str| wrat_core::config::AppStyle {
+            app: app.into(),
+            name: name.into(),
+            style: style.into(),
+            translate: translate.into(),
+            instructions: instructions.into(),
+        };
+        s.cfg.polish.apps = vec![
+            app("com.apple.mail", "Mail", "email", "", "Sign off as Ege."),
+            app("com.tinyspeck.slackmacgap", "Slack", "casual", "off", ""),
+            app("com.microsoft.VSCode", "Visual Studio Code", "code", "", ""),
+        ];
+        s.list_apps = || vec![("Notes".into(), "com.apple.Notes".into()), ("Safari".into(), "com.apple.Safari".into())];
     }
     // Never the real history in a picture: a few lines that show the shape.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
