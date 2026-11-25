@@ -786,7 +786,7 @@ fn preview_display_size(parts: &[&str]) -> (f32, f32) {
     (parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(380.0), parts.get(5).and_then(|v| v.parse().ok()).unwrap_or(290.0))
 }
 
-/// `display:<phase>:<view>:<theme>:<width>:<height>`
+/// `display:<phase>:<view>:<theme>:<width>:<height>:<style>:<destination>`
 fn preview_display() -> Capsule {
     let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
     let parts: Vec<&str> = spec.split(':').collect();
@@ -799,6 +799,9 @@ fn preview_display() -> Capsule {
     let mut c = capsule::demo_display(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), preview_display_size(&parts));
     c.status.style = parts.get(6).filter(|s| !s.is_empty()).map(|s| s.to_string());
     c.status.destination = parts.get(7).map(|s| s.to_string()).unwrap_or_default();
+    // `…:<destination>:locked:marked`: locked on hands-free, marked by the clean key.
+    c.status.locked = parts.iter().skip(8).any(|p| *p == "locked");
+    c.status.marked = parts.iter().skip(8).any(|p| *p == "marked");
     c
 }
 

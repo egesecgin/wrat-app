@@ -348,22 +348,36 @@ fn display_words(width: f32) -> f32 {
     }
 }
 
+/// Points. Narrower than this, where a take goes is left off the display.
+const DESTINATION_MIN: f32 = 110.0;
+
 /// The display: the graph with room to move, the state on a strip under it.
 fn display(c: &Capsule, accent: Color) -> El {
     let (w, h) = display_size(c.display);
     let (gw, gh) = display_graph(c.display);
     let px = display_words(w);
     let (words, figures) = (TextStyle::new(px, 500.0), TextStyle::new(px, 550.0).features("'tnum' 1"));
+    // The row never runs past the card: the dot, the clock and the tags keep
+    // their size, where the take goes has what is left, cut short, and goes
+    // when what is left could not say anything.
+    let room = w - 28.0;
+    let tags = 12.0 + 8.0 + px * 2.6
+        + if c.status.locked { tag_width(LOCKED) + 8.0 } else { 0.0 }
+        + c.status.style.as_deref().map_or(0.0, |n| tag_width(n) + 8.0);
+    let destination = (!c.status.destination.is_empty() && room - tags - 8.0 >= DESTINATION_MIN).then(|| {
+        text(c.status.destination.clone()).key("destination").font(TextStyle::new(px - 2.0, 500.0)).color(INK.alpha(0.6)).truncate().shrink()
+    });
     let state = state(c, accent, words, || {
         row()
             .key("recording")
             .gap(8.0)
             .center()
+            .max_w(room)
             .child(if c.status.locked { locked_dot(accent) } else { recording_dot() })
             .child(text("0:00").key("clock").live_text(&c.clock).font(figures).color(INK.alpha(0.92)))
             .children(c.status.locked.then(|| lock_tag(accent)))
             .children(c.status.style.as_deref().map(|name| style_tag(name, accent, c.status.marked)))
-            .children((!c.status.destination.is_empty()).then(|| text(c.status.destination.clone()).key("destination").font(TextStyle::new(px - 2.0, 500.0)).color(INK.alpha(0.6)).truncate()))
+            .children(destination)
     });
     let card = col()
         .key("display")
@@ -619,6 +633,38 @@ mod tests {
                     assert_eq!(rt.find("locked").is_some(), size == "large", "{size}");
                 }
             }
+        }
+    }
+
+    /// On the display, the lock, the style and where the take goes share
+    /// one row that never runs past the card: where it goes is cut short,
+    /// or left off when nothing of it would fit.
+    #[test]
+    fn the_display_row_fits_with_everything_on() {
+        for (w, h) in [(220.0, 160.0), (300.0, 230.0), (380.0, 290.0), (520.0, 360.0)] {
+            let mut c = demo_display(Phase::Recording, "rings", "magma", (w, h));
+            c.mode = "stage".into();
+            c.display = (w, h);
+            c.status.destination = "audio → Groq · text → OpenRouter".into();
+            let mut rt = rune::Runtime::new(c, view, (w + 28.0, h + 28.0), rune::Env::new(true, 2.0));
+            for (locked, style) in [(false, None), (true, None), (false, Some("Email")), (true, Some("Email"))] {
+                rt.state.status.locked = locked;
+                rt.state.status.style = style.map(str::to_string);
+                rt.invalidate();
+                rt.frame(1.0 / 60.0);
+                let (card, _) = rt.presented("display").unwrap();
+                let (row, _) = rt.presented("recording").unwrap();
+                assert!(row[0] >= card[0] && row[0] + row[2] <= card[0] + card[2], "{w}x{h} {locked} {style:?}: {row:?} in {card:?}");
+                if let Some((d, _)) = rt.presented("destination") {
+                    assert!(d[0] + d[2] <= card[0] + card[2] && d[2] >= 60.0, "{w}x{h} {locked} {style:?}: {d:?}");
+                }
+                for key in ["clock", "locked", "style"] {
+                    if let Some((r, _)) = rt.presented(key) {
+                        assert!(r[0] >= card[0] && r[0] + r[2] <= card[0] + card[2], "{w}x{h} {key}: {r:?} in {card:?}");
+                    }
+                }
+            }
+            assert!(rt.find("destination").is_some() || w < 330.0, "{w}: room enough to say where it goes");
         }
     }
 
