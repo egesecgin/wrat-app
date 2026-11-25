@@ -26,8 +26,10 @@ mod history_page;
 mod home;
 pub mod login;
 mod look;
+mod models;
 mod permissions;
 mod recorder;
+mod setup;
 mod shortcuts;
 mod speech;
 #[cfg(test)]
@@ -162,6 +164,10 @@ pub struct Studio {
     pub paint: usize,
     pub hsv: (f32, f32, f32),
     pub hex: TextEdit,
+    /// The model library's downloads, failures and installs.
+    pub lib: models::Library,
+    /// The first-run setup, while it shows: which step.
+    pub setup: Option<usize>,
 }
 
 fn system_access() -> (State, bool) {
@@ -226,6 +232,8 @@ impl Studio {
             paint: 0,
             hsv: (0.0, 0.0, 0.0),
             hex: TextEdit::new(""),
+            lib: models::Library::default(),
+            setup: None,
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.edit_paint(0);
@@ -676,6 +684,9 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     };
     // Keyboard focus shows in the palette's accent too.
     cx.focus_ring(2.0, 2.0, p.accent.alpha(0.85));
+    if let Some(step) = s.setup {
+        return setup::setup_view(s, p, step);
+    }
     let page = match s.tab {
         Tab::Home => home(s, p),
         Tab::History => history_page(s, p),

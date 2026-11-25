@@ -90,22 +90,7 @@ pub fn poll(s: &mut Studio, _now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(900));
         changed |= s.refresh_access();
     }
-    if let Some(dl) = s.download.clone() {
-        tx.wake_after(Duration::from_millis(120));
-        changed = true;
-        if let Some(result) = dl.finished() {
-            s.download = None;
-            match result {
-                Ok(()) => {
-                    s.cfg.models.insert(dl.engine.clone(), dl.model_id.clone());
-                    s.note = format!("{} is ready", dl.model_id);
-                    s.changed();
-                }
-                Err(e) => s.note = e,
-            }
-            s.models = engine::models(&s.engine_id());
-        }
-    }
+    changed |= s.follow_library(tx);
     if let Some(done) = s.warm.as_ref().map(|job| job.finished()) {
         tx.wake_after(Duration::from_millis(300));
         if let Some(result) = done {

@@ -3,6 +3,7 @@
 
 use super::*;
 use super::controls::*;
+use super::models::*;
 
 /// One line per model for the picker: its name, what it is, and whether it is
 /// here yet.
@@ -24,27 +25,31 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
     let chosen = engine::ENGINES.contains(&s.cfg.engine.as_str());
     let about = match (cloud, chosen) {
         (true, true) => "cloud",
+        (false, true) if id == "whispercpp" && engine::WHISPER_LINKED => "on this device, built in",
         (false, true) => "on this device",
         (true, false) => "cloud, picked for you",
         (false, false) => "on this device, picked for you",
     };
-    let mut engine_rows = vec![
-        setting(p, "engine", "Engine", about, picker(p, "engine-pick", engine::label(&id), |s: &mut Studio, tx: &mut Tx| {
-            let options: Vec<(String, String)> = engine::ENGINES
-                .iter()
-                .map(|id| (id.to_string(), format!("{}  ·  {}", engine::label(id), if engine::is_cloud(id) { "cloud" } else { "on device" })))
-                .collect();
-            tx.popup_menu(PopupMenu::picker(options, &s.engine_id()), "engine-pick", |s: &mut Studio, picked, _| {
-                if let Some(id) = picked {
-                    s.cfg.engine = id.to_string();
-                    s.models = engine::models(&s.engine_id());
-                    s.api_key = TextEdit::new("");
-                    s.note.clear();
-                    s.changed();
-                }
-            });
-        }), None),
-        setting(p, "model", "Model", "", picker(p, "model-pick", &model, |s: &mut Studio, tx: &mut Tx| {
+    let mut engine_rows = vec![setting(p, "engine", "Engine", about, picker(p, "engine-pick", engine::label(&id), |s: &mut Studio, tx: &mut Tx| {
+        let options: Vec<(String, String)> = engine::ENGINES
+            .iter()
+            .map(|id| (id.to_string(), format!("{}  ·  {}", engine::label(id), if engine::is_cloud(id) { "cloud" } else { "on device" })))
+            .collect();
+        tx.popup_menu(PopupMenu::picker(options, &s.engine_id()), "engine-pick", |s: &mut Studio, picked, _| {
+            if let Some(id) = picked {
+                s.cfg.engine = id.to_string();
+                s.models = engine::models(&s.engine_id());
+                s.api_key = TextEdit::new("");
+                s.key_editing = false;
+                s.lib.install_failed = None;
+                s.note.clear();
+                s.changed();
+            }
+        });
+    }), None)];
+    if cloud {
+        engine_rows.push(cloud_key_row(s, p, &id));
+        engine_rows.push(setting(p, "model", "Model", "", picker(p, "model-pick", &model, |s: &mut Studio, tx: &mut Tx| {
             let id = s.engine_id();
             s.models = engine::models(&id);
             let options: Vec<(String, String)> = s.models.iter().map(|m| (m.id.clone(), model_line(m))).collect();
@@ -54,54 +59,12 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
                     s.pick_model(id, tx);
                 }
             });
-        }), None),
-    ];
-    if let Some(dl) = &s.download {
-        let done = dl.progress().unwrap_or(0.0) as f32;
-        engine_rows.push(
-            col()
-                .key("download")
-                .px(space::S3)
-                .py(10.0)
-                .gap(7.0)
-                .child(
-                    row()
-                        .key("download-words")
-                        .justify_between()
-                        .child(text(format!("Downloading {}", dl.model_id)).font(type_::LABEL).color(p.t.text))
-                        .child(text(format!("{:.0}%", done * 100.0)).font(TextStyle::new(12.0, 500.0).features("'tnum' 1")).color(p.t.text_secondary)),
-                )
-                .child(
-                    row()
-                        .key("track")
-                        .w_full()
-                        .h(4.0)
-                        .radius(2.0)
-                        .fill(p.t.control_track)
-                        .child(el().key("fill").h(4.0).min_w(4.0).grow(done.max(0.001)).radius(2.0).fill(p.accent))
-                        .child(el().key("rest").h(4.0).grow((1.0 - done).max(0.0))),
-                ),
-        );
-    } else if s.warm.is_some() {
-        engine_rows.push(hint_row(p, "warm", "Getting the model ready. The first time takes a few minutes."));
+        }), None));
+    } else if let Err(m) = &ready {
+        engine_rows.push(runtime_row(s, p, &id, m));
     }
-    if let Err(m) = &ready {
-        if cloud {
-            engine_rows.push(engine_missing(p, "why", m, "Get a key", None));
-            engine_rows.push(field_row(p, "key-row", "API key", &s.api_key, &format!("{} API key", engine::label(&id)), true, |s: &mut Studio| &mut s.api_key, |s: &mut Studio| {
-                let key = s.api_key.text.trim().to_string();
-                if key.is_empty() {
-                    return;
-                }
-                let engine = s.engine_id();
-                s.cfg.api_keys.insert(engine, key);
-                s.api_key = TextEdit::new("");
-                s.note = "Key saved".into();
-                s.changed();
-            }));
-        } else if s.download.is_none() && s.warm.is_none() {
-            engine_rows.push(engine_missing(p, "why", m, "Open website", None));
-        }
+    if s.warm.is_some() {
+        engine_rows.push(hint_row(p, "warm", "Getting the model ready. The first time takes a few minutes."));
     }
     engine_rows.push(setting(p, "language", "Language", "", picker(p, "lang-pick", language_name(s.cfg.language_label()), |s: &mut Studio, tx: &mut Tx| {
         let options: Vec<(String, String)> = wrat_core::config::LANGS.iter().map(|l| (l.to_string(), language_name(l).to_string())).collect();
@@ -148,12 +111,24 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
         }
     })));
 
+    let library = (!cloud).then(|| {
+        let used = wrat_core::engine::library::disk_use();
+        let tag = (used > 0).then(|| format!("{} on disk", wrat_core::engine::library::size(used)));
+        section_tagged(p, "library", "Models", tag.as_deref(), library_rows(s, p, &id))
+    });
     col()
         .key("speech")
         .gap(16.0)
-        .child(heading(p, "Speech", ""))
+        .child(
+            row()
+                .key("speech-top")
+                .center_y()
+                .child(col().key("speech-heading").grow(1.0).child(heading(p, "Speech", "")))
+                .child(button(p, "setup-guide", "Setup guide", |s: &mut Studio| s.open_setup())),
+        )
         .child(section(p, "engine", "Recognition", engine_rows))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
+        .children(library)
         .child(section(p, "input", "Input and output", audio))
 }
 

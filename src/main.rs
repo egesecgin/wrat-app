@@ -330,7 +330,9 @@ fn run() {
                 move |files| transcribe(files)
             });
             let menu_tx = tx.clone();
-            match tray::install(&hint, move |pick| match pick {
+            // `WRAT_NO_TRAY=1`: a scripted run that leaves the menu bar alone.
+            let tray_wanted = std::env::var_os("WRAT_NO_TRAY").is_none();
+            let installed = if !tray_wanted { Err("left out by WRAT_NO_TRAY".to_string()) } else { tray::install(&hint, move |pick| match pick {
                 tray::Pick::Toggle => drop(menu_tx.send(Cmd::Toggle(None))),
                 tray::Pick::System => drop(menu_tx.send(Cmd::Toggle(Some("desktop")))),
                 tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
@@ -349,7 +351,8 @@ fn run() {
                     let _ = menu_tx.send(Cmd::Quit);
                     main_quit.quit();
                 }
-            }) {
+            }) };
+            match installed {
                 Ok(tray) => {
                     if s.cfg.desk.tray_color {
                         tray.set_colors(Some(wrat_core::palette::of(&s.cfg).marks()));
@@ -362,9 +365,13 @@ fn run() {
             if let Some(me) = s.me.clone() {
                 update::spawn_daily(me);
             }
-            // The first run opens with the window showing.
+            // The first run opens with the window showing, on the setup
+            // unless it was finished or skipped before.
             if first_run {
                 s.open = true;
+                if !s.cfg.setup_done {
+                    s.open_setup();
+                }
                 s.sync_preview();
             }
         });
@@ -604,6 +611,11 @@ fn preview_studio() -> Studio {
     };
     if s.tab == studio::Tab::About {
         s.update = update::demo(parts.get(5).copied().unwrap_or(""));
+    }
+    // `studio:setup<step>:<appearance>`: the first-run setup on that step.
+    if let Some(step) = parts.get(1).and_then(|t| t.strip_prefix("setup")) {
+        s.cfg.engine = String::new();
+        s.setup = Some(step.parse().unwrap_or(0));
     }
     if matches!(s.tab, studio::Tab::Engine | studio::Tab::Home) {
         if let Some(engine) = parts.get(5).filter(|e| !e.is_empty()) {
