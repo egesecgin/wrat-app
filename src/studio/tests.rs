@@ -1288,6 +1288,11 @@ fn during_a_take_shortcuts_are_set_like_the_others() {
     // Saved: a fresh read has them.
     let disk = Config::load();
     assert_eq!((disk.take_keys.clean, disk.take_keys.stop), (None, None));
+    // Show shortcuts is a global shortcut like Search history.
+    assert_eq!(slot_title(5), "Show shortcuts");
+    click(&mut rt, "recorder5");
+    press(&mut rt, Key::Function(19), Mods::default());
+    assert!(rt.state.cfg.hotkeys().contains(&("f19".to_string(), Some(hotkeys::SHEET))));
 }
 
 /// Where a during-a-take key goes: the take's own to the session; Open,
@@ -1300,10 +1305,31 @@ fn take_keys_and_the_sheet_are_routed_where_they_belong() {
         assert!(route(Fired::Take(key), &tx, None));
         assert!(matches!(rx.try_recv(), Ok(Cmd::Fired(Fired::Take(k))) if k == key));
     }
-    for fired in [Fired::Take(TakeKey::Open), Fired::Take(TakeKey::History)] {
+    for fired in [Fired::Take(TakeKey::Open), Fired::Take(TakeKey::History), Fired::Press(Some(hotkeys::SHEET))] {
         assert!(route(fired, &tx, None));
         assert!(rx.try_recv().is_err(), "{fired:?}");
     }
+    assert!(crate::tray::has_item("shortcuts"));
+}
+
+/// `?` in the window and the Shortcuts page's button bring up the sheet; `?`
+/// typed into a field is only typed.
+#[test]
+fn question_mark_and_show_all_open_the_sheet() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let mut rt = window();
+    rt.state.sheet = Some(Arc::new(|| { ASKED.fetch_add(1, Ordering::SeqCst); }));
+    press(&mut rt, Key::Text("?".into()), Mods { shift: true, ..Mods::default() });
+    assert_eq!(ASKED.load(Ordering::SeqCst), 1);
+    click(&mut rt, "shortcuts");
+    click(&mut rt, "show-sheet");
+    assert_eq!(ASKED.load(Ordering::SeqCst), 2);
+    click(&mut rt, "cleanup");
+    click(&mut rt, "instructions-field");
+    press(&mut rt, Key::Text("?".into()), Mods { shift: true, ..Mods::default() });
+    assert_eq!(ASKED.load(Ordering::SeqCst), 2, "typed, not a shortcut");
+    assert!(rt.state.instructions.text.ends_with('?'));
 }
 
 /// Clean takes: a three-way switch at the top of the rewrite card, saved,
@@ -1337,7 +1363,7 @@ fn clean_mode_is_set_at_the_top_of_the_rewrite_card() {
 fn the_shortcuts_and_look_cards_fit_the_page() {
     for size in [REAL, SMALLEST] {
         let mut rt = window_sized(size);
-        for (tab, cards) in [("shortcuts", &["hotkeys", "during", "behaviour"][..]), ("cleanup", &["clean-mode"][..])] {
+        for (tab, cards) in [("shortcuts", &["hotkeys", "during", "behaviour", "show-sheet"][..]), ("cleanup", &["clean-mode"][..])] {
             click(&mut rt, tab);
             let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
             for key in cards {

@@ -5,13 +5,14 @@
 mod capsule;
 mod icon;
 mod session;
+mod sheet;
 mod studio;
 mod tray;
 mod update;
 mod viz;
 
 use capsule::Capsule;
-use rune::{Align, App, AppSpec, ConfiguredOverlay, DisplayTarget, LiveText, OverlayInput, OverlayPlacement, Pixels, ScreenEdge};
+use rune::{Align, App, AppSpec, ConfiguredOverlay, DisplayTarget, KeyPolicy, LiveText, OverlayInput, OverlayPlacement, Pixels, ScreenEdge};
 use session::{capsule_size, Cmd, Outputs, Phase, Status};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -137,6 +138,57 @@ fn run() {
             transcribe: None,
         },
     );
+
+    // The shortcut sheet: hidden until asked for, then over everything, with
+    // the keys (for Esc) but never taking them from the app in front.
+    let sheet_cfg = sheet::groups(&cfg);
+    let mut sheet_spec: ConfiguredOverlay<sheet::Sheet> = rune::OverlaySpec::new("wrat shortcuts", sheet::size(&sheet_cfg), sheet::view)
+        .options(rune::OverlayOptions {
+            placement: Some(OverlayPlacement::Edge { edge: rune::ScreenEdge::Top, margin: 140.0, align: rune::Align::Center, inset: 0.0 }),
+            display: DisplayTarget::UnderPointer,
+            input: OverlayInput::All,
+            keys: KeyPolicy::OnDemand,
+            level: rune::OverlayLevel::AboveOverlays,
+            ..Default::default()
+        })
+        .on_key(sheet::on_key)
+        .on_focus(sheet::on_focus);
+    sheet_spec.spec.interactive = true;
+    let sheet_overlay = app.overlay(sheet_spec, sheet::Sheet { groups: sheet_cfg, appearance: cfg.desk.appearance.clone(), close: None });
+    let sheet_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Open it (with the settings as they are now), or put it away.
+    let show_sheet: Arc<dyn Fn(bool) + Send + Sync> = {
+        let (overlay, open) = (sheet_overlay.clone(), sheet_open.clone());
+        Arc::new(move |on: bool| {
+            use std::sync::atomic::Ordering;
+            if !on {
+                if open.swap(false, Ordering::SeqCst) {
+                    overlay.fade_out(Duration::from_millis(120));
+                }
+                return;
+            }
+            let cfg = Config::load();
+            let groups = sheet::groups(&cfg);
+            let size = sheet::size(&groups);
+            overlay.resize(size);
+            overlay.set_exclude_from_capture(cfg.desk.private);
+            overlay.update(move |s: &mut sheet::Sheet, _| {
+                s.groups = groups;
+                s.appearance = cfg.desk.appearance.clone();
+            });
+            open.store(true, Ordering::SeqCst);
+            overlay.fade_in(Duration::from_millis(120));
+            overlay.request_keys();
+        })
+    };
+    let toggle_sheet: Arc<dyn Fn() + Send + Sync> = {
+        let (show, open) = (show_sheet.clone(), sheet_open.clone());
+        Arc::new(move || show(!open.load(std::sync::atomic::Ordering::SeqCst)))
+    };
+    {
+        let show = show_sheet.clone();
+        sheet_overlay.update(move |s: &mut sheet::Sheet, _| s.close = Some(Arc::new(move || show(false))));
+    }
 
     let shown = Arc::new(Mutex::new(Shown { desk: cfg.desk.clone(), active: false, visible: false, peek: None }));
     // One place decides whether the capsule is on screen: while a take is in
@@ -311,9 +363,11 @@ fn run() {
             }
         });
         let (first_look, me, files_main) = (cfg.clone(), main.clone(), main.clone());
+        let sheet = toggle_sheet.clone();
         main.update(move |s: &mut Studio, _| {
             s.tx = Some(tx.clone());
             s.me = Some(me);
+            s.sheet = Some(sheet.clone());
             apply(&first_look);
             s.apply = Some(apply);
             s.open_main = Some(open_main.clone());
@@ -339,6 +393,7 @@ fn run() {
                 tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
                 tray::Pick::Open => open_main(),
                 tray::Pick::Search => studio::search_from_anywhere(&files_main),
+                tray::Pick::Shortcuts => sheet(),
                 tray::Pick::File => {
                     // The picker is a sheet on the main window: it comes first.
                     open_main();
@@ -540,6 +595,12 @@ fn preview(what: &str) -> bool {
             rune::run(AppSpec::new("wrat", (800.0, 620.0), preview_studio, studio::view));
             true
         }
+        Some("sheet") => {
+            let s = preview_sheet();
+            let size = sheet::size(&s.groups);
+            rune::run(AppSpec::new("shortcuts", (size.0 + 28.0, size.1 + 28.0), preview_sheet, sheet::view));
+            true
+        }
         _ => false,
     }
 }
@@ -568,6 +629,23 @@ fn preview_capsule() -> Capsule {
     c.status.locked = rest.contains(&"locked");
     c.status.marked = rest.contains(&"marked");
     c
+}
+
+/// `sheet:<appearance>:<clean mode>`: the shortcut sheet on made-up
+/// bindings.
+fn preview_sheet() -> sheet::Sheet {
+    let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
+    let parts: Vec<&str> = spec.split(':').collect();
+    let mut cfg = Config::default();
+    cfg.hotkey = Some("ctrl+shift".into());
+    cfg.hotkey_desktop = Some("ctrl+k".into());
+    cfg.hotkey_command = Some("alt+e".into());
+    cfg.hotkey_sheet = Some("f19".into());
+    cfg.polish.backend = "ollama".into();
+    cfg.polish.clean = wrat_core::config::CleanMode::from_id(parts.get(2).copied().unwrap_or("key"));
+    cfg.take_keys.stop = Some("ctrl+enter".into());
+    cfg.take_keys.view = Some("ctrl+v".into());
+    sheet::Sheet { groups: sheet::groups(&cfg), appearance: parts.get(1).copied().unwrap_or("dark").to_string(), close: None }
 }
 
 fn preview_display_size(parts: &[&str]) -> (f32, f32) {
@@ -676,6 +754,7 @@ fn preview_studio() -> Studio {
         s.cfg.polish.backend = "ollama".into();
         s.cfg.polish.clean = wrat_core::config::CleanMode::Key;
         s.cfg.take_keys.stop = Some("ctrl+enter".into());
+        s.cfg.hotkey_sheet = Some("f19".into());
     }
     // Never the real history in a picture: a few lines that show the shape.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

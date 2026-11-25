@@ -73,12 +73,13 @@ const TABS: [(Tab, &str, &str); 7] = [
 ];
 
 /// The hotkeys, in config order.
-const SLOTS: [(&str, &str); 5] = [
+const SLOTS: [(&str, &str); 6] = [
     ("Dictate", "the source set under Speech"),
     ("System audio", "what the computer is playing"),
     ("Mic + system", "both at once"),
     ("Edit selection", "say how to change the selected text"),
     ("Search history", "brings up History, ready to type"),
+    ("Show shortcuts", "lists every shortcut"),
 ];
 
 /// The during-a-take shortcuts follow the global ones in the recorder's
@@ -189,6 +190,8 @@ pub struct Studio {
     pub says: TextEdit,
     /// Each app rule's instructions field, in the rules' order.
     pub app_notes: Vec<TextEdit>,
+    /// Open or put away the shortcut sheet.
+    pub sheet: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The apps that were open when "Add current app…" was pressed, and
     /// where that list comes from (the system's, except under test).
     pub running: Vec<(String, String)>,
@@ -263,6 +266,7 @@ impl Studio {
             say: TextEdit::new(""),
             says: TextEdit::new(""),
             app_notes: Vec::new(),
+            sheet: None,
             running: Vec::new(),
             list_apps: system_apps,
         };
@@ -603,6 +607,13 @@ impl Studio {
         }
     }
 
+    /// Open the shortcut sheet, or put it away.
+    pub fn toggle_sheet(&self) {
+        if let Some(sheet) = &self.sheet {
+            sheet();
+        }
+    }
+
     /// The daemon came or went: whoever holds the hotkeys now, hand them
     /// over. Not in the middle of recording a shortcut; that ends with a
     /// `listen` of its own.
@@ -626,6 +637,7 @@ impl Studio {
             2 => &self.cfg.hotkey_both,
             3 => &self.cfg.hotkey_command,
             4 => &self.cfg.hotkey_search,
+            5 => &self.cfg.hotkey_sheet,
             i if i >= TAKE => self.cfg.take_keys.get(hotkeys::TAKE_KEYS[(i - TAKE).min(hotkeys::TAKE_KEYS.len() - 1)].0),
             _ => &self.cfg.hotkey,
         }
@@ -637,6 +649,7 @@ impl Studio {
             2 => &mut self.cfg.hotkey_both,
             3 => &mut self.cfg.hotkey_command,
             4 => &mut self.cfg.hotkey_search,
+            5 => &mut self.cfg.hotkey_sheet,
             i if i >= TAKE => self.cfg.take_keys.get_mut(hotkeys::TAKE_KEYS[(i - TAKE).min(hotkeys::TAKE_KEYS.len() - 1)].0),
             _ => &mut self.cfg.hotkey,
         }
@@ -689,6 +702,12 @@ pub fn route(fired: hotkeys::Fired, tx: &Sender<Cmd>, me: Option<&rune::AppHandl
         Fired::Press(Some(hotkeys::SEARCH)) | Fired::Take(TakeKey::History) => {
             if let Some(me) = me {
                 search_from_anywhere(me);
+            }
+            true
+        }
+        Fired::Press(Some(hotkeys::SHEET)) => {
+            if let Some(me) = me {
+                me.update(|s: &mut Studio, _| s.toggle_sheet());
             }
             true
         }

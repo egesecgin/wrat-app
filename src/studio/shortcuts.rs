@@ -36,7 +36,13 @@ pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
     col()
         .key("shortcuts")
         .gap(16.0)
-        .child(heading(p, "Shortcuts", ""))
+        .child(
+            row()
+                .key("shortcuts-top")
+                .center_y()
+                .child(el().key("heading-box").grow(1.0).child(heading(p, "Shortcuts", "")))
+                .child(button(p, "show-sheet", "Show all", |s: &mut Studio| s.toggle_sheet())),
+        )
         .child(section(p, "hotkeys", "Global shortcuts", rows))
         .children(s.capturing.map(|_| note(p, "Esc to cancel")))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
