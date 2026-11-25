@@ -238,7 +238,11 @@ fn try_card(s: &Studio, p: Ink) -> El {
         } else {
             text(said).key("transcript").font(TextStyle::new(14.0, 450.0).lh(21.0)).color(t.text).wrap().selectable(true)
         });
-    let model = format!("{} · {}", engine::label(&s.engine_id()), model_label(s));
+    // The engine and model the model step offered, which leaving it made
+    // the ones in use.
+    let e = s.setup_engine();
+    let id = s.cfg.model_for(&e);
+    let model = format!("{} · {}", engine::label(&e), id.rsplit('/').next().unwrap_or(&id));
     section(
         p,
         "try",
