@@ -1,0 +1,176 @@
+name: release
+
+# A version tag (pushed by scripts/release.sh --push), or by hand for a tag
+# that already exists. Either way the result is a DRAFT release: nothing is
+# public, and no installed Wrat sees it, until it is published on GitHub.
+#
+# With the signing secrets (RELEASING.md lists them) the app is signed with a
+# Developer ID, notarized and stapled, so it opens anywhere and can update
+# itself. Without them it is signed ad hoc: it runs on the machine that
+# allows it by hand, and its update check only points to the download page.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build, e.g. v0.3.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: The tag is the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match Cargo.toml version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Access to wrat-core
+        env:
+          CORE_REPO_TOKEN: ${{ secrets.CORE_REPO_TOKEN }}
+        run: |
+          if [ -n "$CORE_REPO_TOKEN" ]; then
+            git config --global url."https://x-access-token:${CORE_REPO_TOKEN}@github.com/egesecgin/wrat".insteadOf "https://github.com/egesecgin/wrat"
+          fi
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build (Apple silicon and Intel, one universal binary)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/universal
+          lipo -create -output target/universal/wrat-app \
+            target/aarch64-apple-darwin/release/wrat-app \
+            target/x86_64-apple-darwin/release/wrat-app
+          lipo -info target/universal/wrat-app
+      - name: Signing certificate
+        id: cert
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -n "$MACOS_CERTIFICATE_P12" ]; then
+            scripts/ci/import-certificate.sh
+            echo "signed=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::no signing secrets: the app is signed ad hoc and will not open on other Macs without a right-click > Open"
+            echo "signed=no" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Bundle
+        env:
+          SIGNED: ${{ steps.cert.outputs.signed }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          export WRAT_BINARY=target/universal/wrat-app
+          if [ "$SIGNED" = yes ]; then
+            export WRAT_SIGN_ID="$MACOS_SIGN_IDENTITY"
+            export WRAT_SIGN_FLAGS="--options runtime --timestamp --entitlements packaging/macos/entitlements.plist"
+          else
+            # No certificate in this keychain: bundle.sh signs ad hoc.
+            export WRAT_SIGN_ID=-
+          fi
+          ./bundle.sh
+          codesign --verify --deep --strict target/bundle/Wrat.app
+          codesign -dv --verbose=2 target/bundle/Wrat.app 2>&1 | grep -E '^(Identifier|TeamIdentifier|Authority|Runtime)'
+          plutil -extract CFBundleShortVersionString raw target/bundle/Wrat.app/Contents/Info.plist | grep -qx "$VERSION"
+          if [ "$SIGNED" = yes ]; then
+            codesign -dv target/bundle/Wrat.app 2>&1 | grep -q '^TeamIdentifier=[A-Z0-9]' || { echo "::error::not signed with the Developer ID"; exit 1; }
+          fi
+      - name: Notarize and staple the app
+        if: steps.cert.outputs.signed == 'yes'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          ditto -c -k --keepParent target/bundle/Wrat.app "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple target/bundle/Wrat.app
+          spctl --assess --type execute --verbose target/bundle/Wrat.app
+      - name: Zip (for updates) and disk image (for people)
+        env:
+          SIGNED: ${{ steps.cert.outputs.signed }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent target/bundle/Wrat.app dist/Wrat-macos.zip
+          stage="$RUNNER_TEMP/dmg"
+          mkdir -p "$stage"
+          ditto target/bundle/Wrat.app "$stage/Wrat.app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname Wrat -srcfolder "$stage" -ov -format UDZO dist/Wrat.dmg
+          if [ "$SIGNED" = yes ]; then
+            codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" dist/Wrat.dmg
+            xcrun notarytool submit dist/Wrat.dmg --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple dist/Wrat.dmg
+          fi
+          cp target/bundle/Wrat.app/Contents/Resources/THIRD-PARTY-LICENSES.txt dist/ || true
+      - name: Checksums, notes and the update feed
+        run: |
+          awk -v v="$VERSION" '
+            $0 ~ "^## " && on { exit }
+            $0 ~ "^## " v "( |$)" { on = 1; next }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Wrat $VERSION" > notes.md
+          (cd dist && shasum -a 256 Wrat-macos.zip Wrat.dmg > SHA256SUMS)
+          # One universal app serves both kinds of Mac.
+          python3 scripts/make-feed.py --repo wrat-app --version "$VERSION" --notes notes.md \
+            --asset macos-aarch64=dist/Wrat-macos.zip \
+            --asset macos-x86_64=dist/Wrat-macos.zip \
+            --minimum-os macos=12.0 > dist/latest.json
+          cat dist/latest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wrat-app-${{ env.VERSION }}
+          path: |
+            dist/*
+            notes.md
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifact
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${TAG#v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifact/dist/* --clobber
+          else
+            gh release create "$TAG" artifact/dist/* --draft --verify-tag --title "Wrat $version" --notes-file artifact/notes.md
+          fi

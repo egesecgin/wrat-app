@@ -12,15 +12,24 @@
 #                          separate and stays)
 #   ./bundle.sh --dmg      build, then make target/bundle/Wrat.dmg: a window
 #                          with the app and Applications to drag it onto
+#
+# For the release workflow: WRAT_BINARY=<path> bundles a binary built
+# elsewhere (a universal one) instead of building, and WRAT_SIGN_FLAGS adds
+# to the codesign call (the hardened runtime and entitlements).
 set -eu
 cd "$(dirname "$0")"
 
-cargo build --release
+if [ -n "${WRAT_BINARY:-}" ]; then
+    BINARY=$WRAT_BINARY
+else
+    cargo build --release
+    BINARY=target/release/wrat-app
+fi
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 APP=target/bundle/Wrat.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/wrat-app "$APP/Contents/MacOS/wrat-app"
+cp "$BINARY" "$APP/Contents/MacOS/wrat-app"
 "$APP/Contents/MacOS/wrat-app" --write-icon "$APP/Contents/Resources/AppIcon.icns"
 
 # Audio and video files can be dropped on the app's icon or opened with it
@@ -67,7 +76,14 @@ PLIST
 # macOS remembers the permissions you gave it across updates. Without one the
 # signature is ad hoc: every build is a stranger and has to be allowed again.
 SIGN_ID=${WRAT_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/[0-9A-F]{40}/{print $2; exit}')}
-if [ -n "$SIGN_ID" ] && codesign --force --sign "$SIGN_ID" "$APP" >/dev/null 2>&1; then
+# The open-source licences of everything inside, for the About page.
+if command -v python3 >/dev/null 2>&1; then
+    python3 scripts/third-party-licenses.py --target "$(rustc -vV | sed -n "s/^host: //p")" > "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt" 2>/dev/null \
+        || rm -f "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt"
+fi
+
+# shellcheck disable=SC2086 # WRAT_SIGN_FLAGS is a list of flags.
+if [ -n "$SIGN_ID" ] && codesign --force ${WRAT_SIGN_FLAGS:-} --sign "$SIGN_ID" "$APP" >/dev/null 2>&1; then
     echo "signed with your certificate: permissions survive updates"
 elif codesign --force --sign - "$APP" >/dev/null 2>&1; then
     echo "note: ad-hoc signature; macOS will ask for permissions again after each build"
