@@ -1,93 +1,177 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" alt="wrat">
-</p>
-
-<h1 align="center">wrat</h1>
-
-<p align="center">
-  <b>Press a key. Talk. Your words are there.</b><br>
-  Voice dictation that lives in your menu bar.<br>
-  Free, open source, and it can run entirely on your own machine.
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wrat-logo-dark.png">
+    <img src="docs/brand/wrat-logo-light.png" width="260" alt="wrat">
+  </picture>
 </p>
 
 <p align="center">
-  <img src="docs/shots/capsule-states.png" width="560" alt="the capsule in each state">
-</p>
-
-wrat turns your voice into text anywhere on your computer. Press your shortcut from whatever you are doing, say it, press again: the text is on your clipboard, or pasted straight into the app you were in.
-
-While you talk, a small capsule floats above your work. It never takes focus, so the app you are dictating into stays the app you are typing in.
-
-This is the native app. The same engine also runs in a terminal: [wrat](https://github.com/egesecgin/wrat). The two share one settings file and one history, so you can use either, or both.
-
-## What it does
-
-- **Global shortcuts.** Tap to start and stop, or hold to talk. Any key or combination, a pair of modifiers, or a single modifier key such as right ⌥.
-- **Two shapes.** A capsule on the edge of the screen, or a display: a bigger card with the graph filling it. The display comes in when a take starts and leaves when it is done; the capsule does the same, or stays on screen between takes if you set it to.
-- **Twelve views, nine palettes, or your own.** Wave, bars, aura, scope, waterfall, pixel, ridge, rings, lissa, swarm, plasma, warp. Build a palette from two to four colours of your own; it colours the graph, the capsule, the window's buttons and switches, the logo, and the menu-bar icon if you like.
-- **On-device or cloud speech.** Whistle, Parakeet, MLX Whisper and whisper.cpp run locally; Groq, OpenAI, Mistral, Fireworks, ElevenLabs and Deepgram use your own API key. Models download in the app.
-- **Permissions, set up properly.** A page shows what is allowed and what is not, and follows the answers live. "Allow" makes macOS ask and put wrat in the right list by itself; there is a tile to drag into a list by hand, and a reset. wrat opens on that page when something it needs is missing.
-- **Post-processing.** Remove fillers instantly, or have a model rewrite the take: Groq, OpenAI, xAI Grok, Mistral or Fireworks in the cloud, or Ollama, MLX or any OpenAI-compatible server on your own machine. Pick a style, translate into another language, add your own instructions.
-- **System audio.** Record what the computer is playing, on its own or together with the microphone.
-- **History.** Every transcript, one click from the clipboard again.
-
-<p align="center">
-  <img src="docs/shots/display.png" width="380" alt="the display during a take">
+  <b>Your own speech models, on your own Mac, looking good doing it.</b><br>
+  Press a key, talk, and the words land in whatever app you were typing in. Free and open source.
 </p>
 
 <p align="center">
-  <img src="docs/shots/window-home-dark.png" width="400" alt="the main window">
-  <img src="docs/shots/window-look-dark.png" width="400" alt="the look page">
+  <img src="docs/shots/hero.png" alt="The Wrat window, a capsule recording a take, and displays in different palettes">
 </p>
+
+Wrat is voice dictation for macOS that lives in your menu bar. Pick a speech model, download it with one click, and dictate into anything: mail, chat, your editor, the terminal. It runs on your machine, so it keeps working on a plane and nobody else hears what you said.
+
+It is an open-source alternative to Wispr Flow and superwhisper. It is also the one with twelve ways to draw your voice and nine colour schemes for drawing it, because if a thing sits on your screen all day it may as well be nice to look at.
 
 ## Install
 
-macOS, from source:
+**Download.** Get `Wrat.dmg` from the [latest release](https://github.com/egesecgin/wrat-app/releases/latest), open it and drag Wrat to Applications. It keeps itself up to date from then on.
+
+**Homebrew** (from the first public release):
+
+```sh
+brew install --cask egesecgin/wrat/wrat-app
+```
+
+**From source.** You need [Rust](https://rustup.rs); the right toolchain is fetched for you.
 
 ```sh
 git clone https://github.com/egesecgin/wrat-app
 cd wrat-app
-./bundle.sh --install
+./bundle.sh --install    # builds Wrat.app into ~/Applications
+./bundle.sh --dmg        # or makes target/bundle/Wrat.dmg
 ```
 
-That builds `Wrat.app` into `~/Applications`. It needs [Rust](https://rustup.rs); the right toolchain is fetched automatically. The first build takes a few minutes.
+A source build is signed ad hoc, so macOS asks for permissions again after each rebuild. Sign with your own identity to keep them: `WRAT_SIGN_ID="<name or hash>" ./bundle.sh`, or `WRAT_SIGN_ID=auto` for the first one in your keychain.
 
-`./bundle.sh --dmg` makes `target/bundle/Wrat.dmg` instead: a disk image with the app and Applications to drag it onto.
+**Requirements.** macOS 12 Monterey or later. One universal app runs on Apple silicon and Intel. Parakeet and MLX Whisper need Apple silicon; recording system audio needs macOS 14.2 or later.
 
-The build signs the app ad hoc, so each new build has to be allowed again. To keep the permissions across builds, sign with your own code-signing identity: `WRAT_SIGN_ID="<name or hash>" ./bundle.sh`, or `WRAT_SIGN_ID=auto` for the first one in your keychain.
+## The first minute
 
-On first use macOS asks for the microphone. Pasting into other apps needs wrat enabled under System Settings > Privacy & Security > Accessibility; without it the text waits on the clipboard.
+The first time Wrat opens, it walks you through four short steps, each one skippable:
+
+1. **Permissions.** The microphone, so it can hear you, and Accessibility, so it can paste where you were typing.
+2. **A speech model.** It recommends one for your Mac. One click downloads it, with progress and a cancel button.
+3. **A shortcut.** Press the keys you want. Hold to talk is a switch.
+4. **Try it.** Press Record, say something, and read it back.
+
+<p align="center">
+  <img src="docs/shots/setup.png" alt="The four setup steps: permissions, a speech model, a shortcut, a try">
+</p>
+
+## What it does
+
+<p align="center">
+  <img src="docs/shots/capsule.gif" width="420" alt="Three capsules drawing a voice as it talks">
+</p>
+
+**Dictate anywhere.**
+- Tap the shortcut to start and again to stop, or hold it to talk and let go.
+- Hands-free: while holding, let go and tap again, and it keeps recording until the next press.
+- The text is pasted into the app you were in, or left on the clipboard. "Keep my clipboard" puts back what you had copied before.
+- Record the microphone, what the Mac is playing, or both at once.
+- A small capsule floats above your work while you talk. It never takes focus, so the app you are dictating into stays the one you are typing in.
+
+**Your own models.**
+- whisper.cpp is built in. The Speech page lists its models with size, languages and speed; one click downloads one, checked against a pinned checksum, and another deletes it.
+- Parakeet MLX and MLX Whisper for Apple silicon, and Whistle, a 17 MB model for when instant matters more than perfect.
+- Or a cloud engine with your own key: Groq, OpenAI, Mistral, Fireworks, ElevenLabs or Deepgram.
+
+<p align="center">
+  <img src="docs/shots/speech.png" width="560" alt="The Speech page: whisper.cpp models, one downloading">
+</p>
+
+**Clean mode.** A language model can rewrite each take: fillers out, punctuation in, the "at two, actually no, at three" sorted out.
+- Clean every take, only the ones you mark with a key while recording, or none.
+- Styles (clean, casual, formal, email, notes, code), translation into another language, and your own instructions.
+- A style per app: email in Mail, casual in Slack, code in your editor.
+- Runs on your Mac with Ollama, MLX or any OpenAI-compatible server, or hosted. Groq, Gemini, OpenRouter, NVIDIA and Mistral have free tiers (OpenRouter has a "Free models only" switch); OpenAI, xAI Grok and Fireworks are paid.
+
+**Your words.** A personal dictionary for the names and terms the model keeps getting wrong, and replacements: say "my email", get the address. Both import and export as plain text.
+
+<p align="center">
+  <img src="docs/shots/post-processing.png" alt="The Post-processing page: where the rewrite runs, styles, instructions, style per app, dictionary and replacements">
+</p>
+
+**Edit selection.** Select some text, press the edit shortcut, say how to change it ("make this friendlier", "turn it into a list"), and the edit is pasted over it. It uses the rewrite model.
+
+**Files.** Drop an audio or video file on the window or the capsule, pick one, or open it with Wrat. There is a queue, progress and cancel. Some formats need `ffmpeg` installed.
+
+**History.** Every take, searchable as you type with the matches highlighted. Longer words forgive a typo, so "tusday" finds Tuesday. Filter by date or by spoken versus files, press Cmd+F in the window, or give search its own global shortcut.
+
+<p align="center">
+  <img src="docs/shots/history.png" alt="History search in dark and light, finding a take despite a typo">
+</p>
+
+**Looks.** Twelve graph styles (wave, bars, aura, scope, waterfall, pixel, ridge, rings, lissa, swarm, plasma, warp), nine palettes, and a custom one built from two to four colours of your own. The palette paints the graph, the capsule, the window's controls and the logo. Drag the capsule anywhere on any display and resize it from an edge; it remembers where it lives for each arrangement of displays. Or switch to the display, a bigger card the graph fills.
+
+<p align="center">
+  <img src="docs/shots/palettes.png" alt="The display and the capsule in every palette and many graph styles">
+</p>
+
+The capsule also tells you what is going on: the style a take will be written in, whether it is marked to be cleaned, whether hands-free is locked, and where the audio and the text are going.
+
+<p align="center">
+  <img src="docs/shots/capsule-states.png" alt="The capsule recording, styled, marked, locked, transcribing, cleaning up and pasted; displays showing where a take goes">
+</p>
+
+**Shortcuts.** Rebind everything: dictate, system audio, mic and system together, edit selection, search history, the shortcut sheet. Keys that only work during a take stop it, discard it, clean it, change the view or the colours, open Wrat or search history, and are let go the moment the take ends. Forgot them? The shortcut sheet lists every one, from its own shortcut, the menu-bar menu, or `?` in the window.
+
+<p align="center">
+  <img src="docs/shots/shortcut-sheet.png" alt="The shortcut sheet in dark and light">
+</p>
+
+**And the rest.** Open at login, start and stop sounds, hiding from screen sharing, a permissions page that shows what is allowed and follows changes live, and full VoiceOver labels. Updates are checked at launch and once a day; a new version signed by the same developer is downloaded, its checksum and signature verified, and installed between takes while the window is closed. Both can be switched off.
+
+<p align="center">
+  <img src="docs/shots/tour.png" alt="Every page of the window: Dictate, History, Look, Speech, Post-processing, Shortcuts, Permissions, About">
+</p>
 
 ## Privacy
 
-With an on-device engine nothing leaves your machine. There is no account, no telemetry and no server of ours. With a cloud engine, your audio or text goes only to the provider you chose, with your key.
+- With an on-device speech engine, your audio never leaves the Mac.
+- With a cloud speech engine, the audio goes to that provider, and so does your dictionary as a hint, for providers that take one.
+- With a hosted rewrite, the transcript goes to that provider, along with the style, your instructions and your dictionary, and for edit selection the selected text.
+- Model lists are fetched from the provider you chose. Models download from huggingface.co when you click Download.
+- The update check reads a small file from GitHub at launch and once a day. You can switch it off.
+- No telemetry, no account, no server of ours. API keys live in your settings file, readable only by you.
+- The Dictate page and the display show where each take goes, so you never have to guess.
 
-## Under the hood
+## The terminal sibling
 
-Rust, on [Rune](https://github.com/anomalyco/rune) for the windows and [wrat-core](https://github.com/egesecgin/wrat) for everything else: recording, the spectrum, engines, clean-up, hotkeys, history.
+The same engine also runs in a terminal: [wrat](https://github.com/egesecgin/wrat). The two share one settings file and one history, so use either, or both.
+
+## Development
+
+Rust, with [Rune](https://github.com/anomalyco/rune) for the windows and [wrat-core](https://github.com/egesecgin/wrat) for everything else: recording, the spectrum, engines, rewriting, hotkeys, history.
+
+```sh
+cargo build
+HOME=$(mktemp -d) WRAT_TEST_HOME=1 cargo test -- --test-threads=1   # the UI tests refuse a real home
+target/debug/wrat-app --check 6   # one whole take, no window, every step printed
+```
+
+Any page or overlay can be drawn headlessly from made-up content: `WRAT_PREVIEW=studio:look:dark target/debug/wrat-app --snap look.png --scale 2` (the forms are listed above `preview` in `src/main.rs`). `scripts/shots.sh` renders every page, the capsule and the display in every view and palette, and composes the pictures in this README with `scripts/shots.py`.
 
 | file | what it does |
 |---|---|
-| `main.rs` | wiring: the app, the capsule and display, who hears the hotkeys |
+| `main.rs` | wiring: the app, the capsule and display, who hears the hotkeys; previews |
 | `session.rs` | the one thread that records: owns the microphone and the take |
-| `viz.rs` | the views, drawn on the CPU into an image streamed to the GPU |
-| `capsule.rs` | the two shapes |
+| `viz.rs` | the twelve views, drawn on the CPU into an image streamed to the GPU |
+| `capsule.rs` | the capsule and the display |
+| `place.rs` | where they sit: presets, dragging, resizing, per arrangement of displays |
+| `sheet.rs` | the shortcut sheet |
 | `tray.rs` | the menu-bar item |
+| `update.rs` | checking for, downloading and installing new versions |
+| `icon.rs` | the app icon, drawn from geometry in any palette's colours |
 | `studio/mod.rs` | the main window: its state, the sidebar, the page in front |
 | `studio/controls.rs` | the controls every page is built from |
-| `studio/home.rs`, `history_page.rs`, `look.rs`, `speech.rs`, `shortcuts.rs`, `cleanup.rs`, `permissions.rs` | one file per page |
+| `studio/home.rs`, `history_page.rs`, `look.rs`, `speech.rs`, `shortcuts.rs`, `cleanup.rs`, `permissions.rs`, `about.rs` | one file per page |
+| `studio/setup.rs` | the first-run setup |
+| `studio/models.rs` | the model library, shared by the Speech page and the setup |
+| `studio/words.rs`, `apps.rs` | the dictionary and replacements; style per app |
+| `studio/colors.rs` | the palettes and the custom palette editor |
 | `studio/recorder.rs` | the shortcut recorder, and what runs between frames |
 | `studio/login.rs` | open at login |
 | `studio/tests.rs` | the window driven headlessly, at its real size |
-| `icon.rs` | the app icon, drawn from geometry in any palette's colours |
-| `studio/colors.rs` | the palettes and the custom palette editor |
 
-The icon and logo come from the SVGs in `brand/`: `brand/make.sh` renders the README images into `docs/brand/` (the icon, the mark, the logo for light and dark backgrounds, the menu-bar template), and `bundle.sh` builds the app's `.icns` from `brand/icon.svg` with it.
+The icon and logo come from the SVGs in `brand/`: `brand/make.sh` renders them into `docs/brand/`, and `bundle.sh` builds the app's `.icns`. Releasing, signing and notarizing are in [RELEASING.md](RELEASING.md).
 
-`wrat-app --check 6` runs one whole take with no window and prints every step.
+## Licence
 
-macOS is where the app has been run. Windows and Linux are written for but untested.
-
-## License
-
-MIT.
+MIT; see [LICENSE](LICENSE). The licences of the open-source libraries inside are listed on the About page, from `THIRD-PARTY-LICENSES.txt` in the app bundle (made by `scripts/third-party-licenses.py`).
