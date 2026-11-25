@@ -41,10 +41,15 @@ impl Studio {
             let e = self.setup_engine();
             let models = library::list(&e);
             let chosen = self.cfg.model_for(&e);
-            if !models.iter().any(|m| m.ready() && m.id == chosen) {
-                if let Some(m) = models.iter().find(|m| m.ready()) {
-                    self.use_model(&e, &m.id.clone());
-                }
+            // And the engine this step listed becomes the one in use, so the
+            // try-out and every take after it run the model picked here.
+            let pick = if models.iter().any(|m| m.ready() && m.id == chosen) {
+                Some(chosen)
+            } else {
+                models.iter().find(|m| m.ready()).map(|m| m.id.clone())
+            };
+            if let Some(id) = pick {
+                self.use_model(&e, &id);
             }
         }
         self.end_capture();
@@ -94,10 +99,10 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
             };
             let ready = library::list(&e).iter().any(|m| m.ready());
             let mut cards = Vec::new();
-            if let Err(m) = engine::check(&e, None) {
-                if !engine::is_cloud(&e) {
-                    cards.push(section(p, "runtime-card", engine::label(&e), vec![runtime_row(s, p, &e, &m)]));
-                }
+            if let Err(m) = engine::check(&e, None)
+                && !engine::is_cloud(&e)
+            {
+                cards.push(section(p, "runtime-card", engine::label(&e), vec![runtime_row(s, p, &e, &m)]));
             }
             cards.push(section(p, "setup-models", &format!("{} models", engine::label(&e)), rows));
             (

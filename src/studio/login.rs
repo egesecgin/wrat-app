@@ -28,10 +28,10 @@ fn escaped(app: &std::path::Path) -> String {
 pub fn follow() {
     let (Some(path), Some(app)) = (plist(), bundle()) else { return };
     let Ok(body) = std::fs::read_to_string(&path) else { return };
-    if !body.contains(&format!("<string>{}</string>", escaped(&app))) {
-        if let Err(e) = set(true) {
-            eprintln!("wrat: could not update the login item ({e})");
-        }
+    if !body.contains(&format!("<string>{}</string>", escaped(&app)))
+        && let Err(e) = set(true)
+    {
+        eprintln!("wrat: could not update the login item ({e})");
     }
 }
 

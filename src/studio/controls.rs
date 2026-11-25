@@ -42,6 +42,7 @@ pub(super) fn field_box(p: Ink, edit: &TextEdit, placeholder: &str, secure: bool
 
 /// A labelled text field and a Save button: the label on the left like every
 /// other row, the field taking the room between.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn field_row(p: Ink, key: &str, label: &str, edit: &TextEdit, placeholder: &str, secure: bool, field: fn(&mut Studio) -> &mut TextEdit, save: fn(&mut Studio)) -> El {
     let typed = !edit.text.trim().is_empty();
     row()

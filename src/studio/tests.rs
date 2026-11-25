@@ -1057,6 +1057,29 @@ fn the_first_run_setup_walks_four_steps_and_can_be_skipped() {
 }
 
 #[test]
+fn the_try_out_runs_the_engine_the_model_step_listed() {
+    let mut rt = window();
+    rt.state.cfg.engine = String::new();
+    rt.update(|s, _| s.open_setup());
+    rt.update(|s, _| s.setup_step(1));
+    let engine = rt.state.setup_engine();
+    let recommended = library::recommended(&engine);
+    let dest = library::whisper_cpp_path(recommended);
+    let made = engine == "whispercpp" && !dest.exists();
+    if made {
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"stand-in").unwrap();
+    }
+    // A model already here, never picked by hand: still the one in use.
+    rt.update(|s, _| s.setup_step(2));
+    assert_eq!(rt.state.cfg.engine, engine);
+    assert_eq!(rt.state.engine_id(), engine);
+    if made {
+        let _ = std::fs::remove_file(&dest);
+    }
+}
+
+#[test]
 fn every_setup_step_fits_the_window() {
     for size in [REAL, SMALLEST] {
         let mut rt = window_sized(size);

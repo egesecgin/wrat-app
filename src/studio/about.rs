@@ -17,7 +17,14 @@ pub(super) fn about(s: &Studio, p: Ink) -> El {
         Stage::Failed(_) if newer.is_some() => button(p, "download-page", "Open download page", |s: &mut Studio| update::open_page(s)),
         _ => button(p, "check-now", "Check now", |s: &mut Studio| update::check_now(s, true)),
     };
-    let mut rows = vec![setting(p, "update-state", &format!("Wrat {}", update::VERSION), &u.line(), action, None)];
+    // The version once: in the title, and not again in a line that says
+    // only "Version …" before the first check.
+    let state = match u.stage {
+        Stage::Unchecked => "Not checked yet".to_string(),
+        Stage::UpToDate => "Up to date".to_string(),
+        _ => u.line(),
+    };
+    let mut rows = vec![setting(p, "update-state", &format!("Wrat {}", update::VERSION), &state, action, None)];
     if let Some(why) = u.failure() {
         rows.push(hint_row(p, "update-failure", why));
     }

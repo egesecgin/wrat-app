@@ -277,7 +277,7 @@ fn interactive(el: El) -> El {
             .item(PopupItem::new("mode", if display { "Show as a capsule" } else { "Show as a display" }))
             .separator()
             .item(PopupItem::new("open", "Open wrat"));
-        tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked.as_deref() {
+        tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked {
             Some("cancel") => c.send(Cmd::Cancel),
             Some("view") => c.send(Cmd::NextView),
             Some("colors") => c.send(Cmd::NextColors),

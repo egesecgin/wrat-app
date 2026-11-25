@@ -1166,8 +1166,8 @@ const DISPLAY: usize = 2;
 /// here, the same picture.
 fn fingerprint(rgba: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for chunk in rgba.chunks_exact(8) {
-        let word = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
+    for chunk in rgba.as_chunks::<8>().0 {
+        let word = u64::from_le_bytes(*chunk);
         h = (h ^ word).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
     }
     h ^ rgba.len() as u64
@@ -1175,7 +1175,7 @@ fn fingerprint(rgba: &[u8]) -> u64 {
 
 /// `top` over `bottom`, both straight-alpha RGBA of the same size.
 fn composite(bottom: &mut [u8], top: &[u8]) {
-    for (b, t) in bottom.chunks_exact_mut(4).zip(top.chunks_exact(4)) {
+    for (b, t) in bottom.as_chunks_mut::<4>().0.iter_mut().zip(top.as_chunks::<4>().0) {
         let ta = t[3] as u32;
         if ta == 0 {
             continue;

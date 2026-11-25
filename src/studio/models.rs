@@ -143,10 +143,10 @@ pub(super) fn model_row(s: &Studio, p: Ink, engine: &str, m: &Model, i: usize) -
     let in_use = s.cfg.engine == engine && s.cfg.model_for(engine) == m.id || (s.cfg.engine.is_empty() && s.engine_id() == engine && s.cfg.model_for(engine) == m.id);
     let recommended = library::recommended(engine) == m.id;
     let mut about = m.summary();
-    if let Have::Ready { on_disk, .. } = m.state {
-        if on_disk > 0 {
-            about = format!("{} on disk · {} · {}", library::size(on_disk), m.languages, m.speed.word());
-        }
+    if let Have::Ready { on_disk, .. } = m.state
+        && on_disk > 0
+    {
+        about = format!("{} on disk · {} · {}", library::size(on_disk), m.languages, m.speed.word());
     }
     about.push_str(&format!(" · {}", m.host));
     let (e, id) = (engine.to_string(), m.id.clone());

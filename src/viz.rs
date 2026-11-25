@@ -447,14 +447,14 @@ impl Canvas {
             }
             let mut wx = xa as f32 + 0.5 - a[0];
             for p in &mut self.px[y * self.w + xa..y * self.w + xb] {
-                let t = ((wx * d[0] + wy * d[1]) * inv).max(0.0).min(1.0);
+                let t = ((wx * d[0] + wy * d[1]) * inv).clamp(0.0, 1.0);
                 let (ex, ey) = (wx - d[0] * t, wy - d[1] * t);
                 wx += 1.0;
                 let soft = 1.0 - (ex * ex + ey * ey) * fall;
                 if soft <= 0.0 {
                     continue;
                 }
-                let core = (half + 0.5 - reach * (1.0 - soft).sqrt()).max(0.0).min(1.0);
+                let core = (half + 0.5 - reach * (1.0 - soft).sqrt()).clamp(0.0, 1.0);
                 let strength = (core * alpha[0] + (1.0 - core) * soft * soft * alpha[1]).min(1.0);
                 // Keep whichever is stronger, what is there or this: a line is
                 // drawn as overlapping pieces, and they must not double up.
@@ -515,6 +515,7 @@ impl Canvas {
 
     /// A rounded bar, antialiased from its distance field. The colour may vary
     /// down the bar: `color` gets 0.0 at the top and 1.0 at the bottom.
+    #[allow(clippy::too_many_arguments)]
     pub fn bar(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, alpha: f32, color: impl Fn(f32) -> [f32; 3]) {
         if x1 <= x0 || y1 <= y0 || alpha <= 0.0 {
             return;
@@ -1160,16 +1161,16 @@ fn ridge(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         let xb = ((xl + span).ceil() as usize).min(w);
         let depth_glow = (amp * 0.7).max(5.0 * scale);
         let mut prev = base - amp * height(xa as f32).0;
-        for x in xa..xb {
+        for (x, edge) in horizon.iter_mut().enumerate().take(xb).skip(xa) {
             let (v, taper) = height(x as f32 + 1.0);
             let next = base - amp * v;
             let (lo, hi) = (prev.min(next), prev.max(next));
             prev = next;
-            let (top, floor) = (lo - half, horizon[x]);
+            let (top, floor) = (lo - half, *edge);
             if top >= floor {
                 continue;
             }
-            horizon[x] = top;
+            *edge = top;
             let ink = lut.at(0.4 + 0.3 * near + 0.35 * v);
             let fill = lut.at(0.22 + 0.2 * near + 0.2 * v);
             let ink_a = fade * (0.34 + 0.66 * v.sqrt()) * (0.25 + 0.75 * taper);
@@ -1360,7 +1361,8 @@ fn warp(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let pad = 4.0 * scale;
     for (i, star) in s.stars.iter().take(n).enumerate() {
         let [x, y, z] = *star;
-        if !(z > 0.0) {
+        // Behind the eye, or not a number.
+        if z.is_nan() || z <= 0.0 {
             continue;
         }
         // The same star a fraction of a second ago, further away: the streak.
@@ -1478,7 +1480,7 @@ mod tests {
                 let rgba = render(id, &s, palette(), w, h, scale);
                 assert_eq!(rgba.len(), w * h * 4, "{id} at {w}x{h}");
                 if w > 90 {
-                    let lit = rgba.chunks_exact(4).filter(|p| p[3] > 24).count();
+                    let lit = rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 24).count();
                     assert!(lit > w * h / 200, "{id} at {w}x{h} drew almost nothing ({lit} px)");
                 }
             }
@@ -1502,7 +1504,7 @@ mod tests {
         for (id, _) in VIEWS {
             for (w, h) in [(340usize, 56usize), (480, 360)] {
                 let rgba = render(id, &s, palette(), w, h, 2.0);
-                let bright = rgba.chunks_exact(4).filter(|p| p[3] > 128).count();
+                let bright = rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 128).count();
                 assert!(bright < w * h / 6, "{id} is loud in silence at {w}x{h} ({bright} px)");
             }
         }
@@ -1597,10 +1599,10 @@ mod tests {
                 assert!(end.iter().all(|b| *b == 0), "{fx} leaves something behind at {w}x{h}");
                 let mid = render_done(fx, 0.3, 7, palette(), w, h, 2.0);
                 if w > 1 {
-                    let lit = mid.chunks_exact(4).filter(|p| p[3] > 24).count();
+                    let lit = mid.as_chunks::<4>().0.iter().filter(|p| p[3] > 24).count();
                     assert!(lit > w * h / 100, "{fx} drew almost nothing at {w}x{h} ({lit} px)");
                     // It is laid over a view: it must not hide all of it.
-                    let solid = mid.chunks_exact(4).filter(|p| p[3] > 250).count();
+                    let solid = mid.as_chunks::<4>().0.iter().filter(|p| p[3] > 250).count();
                     assert!(solid < w * h / 2, "{fx} is a solid fill at {w}x{h}");
                 }
                 assert_eq!(mid, render_done(fx, 0.3, 7, palette(), w, h, 2.0), "{fx} is not repeatable");
@@ -1679,11 +1681,11 @@ mod tests {
         }
 
         fn paste(&mut self, x0: usize, y0: usize, w: usize, rgba: &[u8]) {
-            for (i, p) in rgba.chunks_exact(4).enumerate() {
+            for (i, p) in rgba.as_chunks::<4>().0.iter().enumerate() {
                 let at = ((y0 + i / w) * self.w + x0 + i % w) * 3;
                 let a = p[3] as f32 / 255.0;
-                for k in 0..3 {
-                    self.rgb[at + k] = (p[k] as f32 * a + self.rgb[at + k] as f32 * (1.0 - a) + 0.5) as u8;
+                for (k, &c) in p[..3].iter().enumerate() {
+                    self.rgb[at + k] = (c as f32 * a + self.rgb[at + k] as f32 * (1.0 - a) + 0.5) as u8;
                 }
             }
         }
