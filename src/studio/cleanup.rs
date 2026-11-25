@@ -151,6 +151,7 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
             .child(
                 col()
                     .key("instructions-field")
+                    .label("Instructions")
                     .role("group")
                     .w_full()
                     .px(10.0)

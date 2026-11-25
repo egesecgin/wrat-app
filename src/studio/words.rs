@@ -22,6 +22,7 @@ pub(super) fn keyed_field(p: Ink, key: &'static str, edit: &TextEdit, placeholde
         });
     row()
         .key(format!("{key}-box"))
+        .label(placeholder.to_string())
         .grow(1.0)
         .min_w(0.0)
         .h(30.0)
@@ -219,6 +220,7 @@ pub(super) fn replacements(s: &Studio, p: Ink) -> El {
         .on_edit(|s: &mut Studio| &mut s.says);
     let body_box = col()
         .key("says-box")
+        .label("Text")
         .grow(1.0)
         .min_w(0.0)
         .px(10.0)

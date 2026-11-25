@@ -312,6 +312,9 @@ struct Session {
     /// `clipboard::copy_transient`), and the clipboard's text as it is.
     copy_transient: fn(&str) -> Result<(), String>,
     read_clipboard: fn() -> Option<String>,
+    /// Is the system's "Reduce motion" on: the preview is then a still
+    /// picture and no done effect plays. A stand-in under test.
+    reduced: fn() -> bool,
     /// Pastes the clipboard into an app, and copies the selection for Edit
     /// selection: the system's, except under test.
     paste: fn(&str) -> Result<(), String>,
@@ -390,6 +393,7 @@ impl Session {
             copy: clipboard::copy,
             copy_transient: clipboard::copy_transient,
             read_clipboard: clipboard::read,
+            reduced: wrat_core::access::reduce_motion,
             paste: paste_back,
             grab: grab_selection,
             selection: None,
@@ -926,6 +930,8 @@ impl Session {
                 self.status.warning = Some(e);
                 self.stop();
             }
+        } else if self.preview && !self.preview_still && (self.reduced)() {
+            self.still_preview();
         } else if self.preview && !self.preview_still {
             // The stand-in voice is one track.
             self.live = 1;
@@ -1053,7 +1059,8 @@ impl Session {
         self.status.last_file = None;
         self.status.warning = warning;
         self.command = false;
-        if self.cfg.desk.done != "off" {
+        // Reduce motion: the capsule's "Pasted" says it without an effect.
+        if self.cfg.desk.done != "off" && !(self.reduced)() {
             let ids: Vec<&str> = viz::DONE_FX.iter().map(|(id, _)| *id).collect();
             let roll = seed();
             let fx = if ids.contains(&self.cfg.desk.done.as_str()) { self.cfg.desk.done.clone() } else { ids[roll as usize % ids.len()].to_string() };
@@ -1138,6 +1145,25 @@ impl Session {
         self.out.preview.set(w as u32, h as u32, rgba);
         self.preview_frames += 1;
         true
+    }
+
+    /// Reduce motion: the preview is one still picture of the voice in the
+    /// middle of a phrase, drawn once, and nothing moves.
+    fn still_preview(&mut self) {
+        self.live = 1;
+        self.signals[0].reset(16_000);
+        let dt = 1.0 / 60.0;
+        let mut t = 0.0;
+        while t < 1.2 {
+            let peak = viz::demo_voice(&mut self.demo, t, dt, 16_000);
+            self.signals[0].feed(&self.demo, peak, dt);
+            t += dt;
+        }
+        self.draw_preview(false);
+        if self.display_seen() {
+            self.draw_display();
+        }
+        self.preview_still = true;
     }
 
     /// The stand-in voice speaks again (two phrases' worth) and the preview
@@ -1252,6 +1278,7 @@ mod tests {
             Ok(())
         };
         s.read_clipboard = || Some("what was on the clipboard".into());
+        s.reduced = || false;
         (s, seen)
     }
 
@@ -1579,6 +1606,32 @@ mod tests {
         std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
         assert_eq!(*COPIED.lock().unwrap(), ["passing: Not pasted.", "Not pasted."]);
         assert!(s.give_back.is_none());
+        if let Some(path) = history::file_path() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Reduce motion: the preview is drawn once, still, and a take ends
+    /// without a done effect.
+    #[test]
+    fn reduce_motion_keeps_the_preview_still_and_skips_the_done_effect() {
+        let (mut s, _) = session();
+        s.reduced = || true;
+        s.handle(Cmd::Preview(true));
+        s.tick(0.05);
+        assert!(s.preview_still);
+        assert_eq!(s.preview_frames, 1);
+        for _ in 0..10 {
+            s.tick(0.05);
+        }
+        assert_eq!(s.preview_frames, 1, "nothing more is drawn");
+        s.paste = |_| Ok(());
+        s.cfg.desk.done = "rings".into();
+        s.finished(Ok(TakeDone { text: "Still.".into(), raw: None, warning: None }));
+        assert!(s.done_fx.is_none());
+        s.reduced = || false;
+        s.finished(Ok(TakeDone { text: "Moving.".into(), raw: None, warning: None }));
+        assert!(s.done_fx.is_some());
         if let Some(path) = history::file_path() {
             let _ = std::fs::remove_file(path);
         }

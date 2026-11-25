@@ -76,6 +76,7 @@ fn search_card(s: &Studio, p: Ink) -> El {
     let shortcut = if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl+F" };
     let field = row()
         .key("find-box")
+        .label("Search history")
         .h(32.0)
         .px(10.0)
         .gap(8.0)
