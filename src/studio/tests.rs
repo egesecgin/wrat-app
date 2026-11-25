@@ -560,22 +560,133 @@ fn folder_buttons_are_where_you_look() {
     let mut rt = window();
     // The tab reads the history from disk; this one is made up, after it.
     click(&mut rt, "history");
-    rt.state.history = vec![wrat_core::history::Entry {
+    rt.state.index = wrat_core::search::Index::build(vec![wrat_core::history::Entry {
         text: "from a file".into(),
         timestamp: 0,
         engine: "mlx".into(),
         model: String::new(),
         audio: Some("/nowhere/at all/talk.m4a".into()),
-    }];
+    }]);
+    rt.state.research();
     rt.invalidate();
     rt.frame(1.0 / 60.0);
-    for key in ["open-folder", "open-settings", "entry0/meta/right/reveal"] {
+    for key in ["open-folder", "open-settings", "entry0/meta/actions/reveal"] {
         assert!(rt.find(key).is_some(), "{key}");
     }
     // Its own button, not the entry's copy; a file that has gone says so.
-    click(&mut rt, "entry0/meta/right/reveal");
+    click(&mut rt, "entry0/meta/actions/reveal");
     assert_eq!(rt.state.copied, None);
     assert_eq!(rt.state.note, "talk.m4a is no longer there");
     // The menu-bar menu has them too.
     assert!(crate::tray::has_item("recordings") && crate::tray::has_item("file"));
+}
+
+/// What the fake clipboard was given, in tests that copy.
+static COPIED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn fake_copy(text: &str) -> Result<(), String> {
+    COPIED.lock().unwrap().push(text.to_string());
+    Ok(())
+}
+
+/// A window with a made-up history, oldest first, a minute apart and
+/// ending now.
+fn with_history(texts: &[&str]) -> Runtime<Studio> {
+    let mut rt = window();
+    // Not what other tests left in the scratch history: going to the page
+    // would read that in place of this.
+    if let Some(path) = wrat_core::history::file_path() {
+        let _ = std::fs::remove_file(path);
+    }
+    let now = wrat_core::search::now();
+    let n = texts.len() as u64;
+    rt.state.index = wrat_core::search::Index::build(
+        texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| wrat_core::history::Entry { text: t.to_string(), timestamp: now - (n - i as u64) * 60, engine: "parakeet".into(), model: String::new(), audio: None })
+            .collect(),
+    );
+    rt.state.copy = fake_copy;
+    rt.state.research();
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn type_text(rt: &mut Runtime<Studio>, typed: &str) {
+    for c in typed.chars() {
+        rt.key(KeyEvent { key: Key::Text(c.to_string()), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn texts_shown(rt: &Runtime<Studio>) -> Vec<String> {
+    rt.state.hits.ids.iter().take(rt.state.show).filter_map(|&id| rt.state.index.get(id)).map(|e| e.text.clone()).collect()
+}
+
+#[test]
+fn history_is_searched_as_you_type_from_any_page() {
+    let mut rt = with_history(&["The budget meeting moved to Thursday", "Lunch with Zoë at the café", "Send Anna the budget", "Groceries: milk, bread"]);
+    // ⌘F on another page: History, with the field taking the keys.
+    assert_eq!(rt.state.tab, Tab::Home);
+    press(&mut rt, Key::Command('f'), Mods { cmd: true, ..Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.tab, Tab::History);
+    assert!(rt.state.find.focused, "the field has the keys");
+    type_text(&mut rt, "bud");
+    assert_eq!(texts_shown(&rt), ["Send Anna the budget", "The budget meeting moved to Thursday"], "newest first");
+    type_text(&mut rt, "get thursday");
+    assert_eq!(texts_shown(&rt), ["The budget meeting moved to Thursday"]);
+    assert!(rt.find("entry0/text").is_some() && rt.find("entry1").is_none());
+    // Accents and case don't matter; nothing found says so plainly.
+    rt.state.find = TextEdit::new("CAFE zoe");
+    rt.state.research();
+    assert_eq!(texts_shown(&rt), ["Lunch with Zoë at the café"]);
+    rt.state.find = TextEdit::new("nothing like this");
+    rt.state.research();
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("empty").is_some());
+    // Esc empties the field: everything again, and the arrows pick, Return copies.
+    rt.state.find.focused = true;
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert_eq!(rt.state.hits.ids.len(), 4);
+    COPIED.lock().unwrap().clear();
+    press(&mut rt, Key::Enter, Mods::default());
+    press(&mut rt, Key::Down, Mods::default());
+    press(&mut rt, Key::Down, Mods::default());
+    press(&mut rt, Key::Up, Mods::default());
+    assert_eq!(rt.state.selected, 1);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(*COPIED.lock().unwrap(), ["Groceries: milk, bread", "Send Anna the budget"]);
+    // The filters narrow it down.
+    click(&mut rt, "origin-files");
+    assert!(rt.state.hits.ids.is_empty());
+    click(&mut rt, "origin-files");
+    click(&mut rt, "when-today");
+    assert_eq!(rt.state.hits.ids.len(), 4);
+}
+
+#[test]
+fn search_history_is_a_shortcut_the_menu_and_never_a_take() {
+    let mut rt = window();
+    click(&mut rt, "shortcuts");
+    assert!(rt.find("recorder4").is_some());
+    assert_eq!(rt.state.cfg.hotkey_search, None, "empty until set");
+    click(&mut rt, "recorder4");
+    press(&mut rt, Key::Function(17), Mods::default());
+    assert_eq!(rt.state.cfg.hotkey_search.as_deref(), Some("f17"));
+    assert!(rt.state.cfg.hotkeys().contains(&("f17".to_string(), Some(hotkeys::SEARCH))), "the listener hears it");
+    click(&mut rt, "clear4");
+    assert_eq!(rt.state.cfg.hotkey_search, None);
+    assert!(crate::tray::has_item("search"));
+    // Pressed, it goes to the window, not to the recorder.
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(route(hotkeys::Fired::Press(Some(hotkeys::SEARCH)), &tx, None));
+    assert!(route(hotkeys::Fired::Press(None), &tx, None));
+    assert!(matches!(rx.try_recv(), Ok(Cmd::Fired(hotkeys::Fired::Press(None)))));
+    assert!(rx.try_recv().is_err());
 }

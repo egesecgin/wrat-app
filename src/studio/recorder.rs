@@ -55,6 +55,11 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.close_window();
             return true;
         }
+        // ⌘F on any page: search the history.
+        if matches!(ev.key, Key::Command('f')) {
+            s.open_search(tx);
+            return true;
+        }
         return false;
     };
     if ev.key == Key::Escape {

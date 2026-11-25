@@ -330,6 +330,7 @@ fn run() {
                 tray::Pick::System => drop(menu_tx.send(Cmd::Toggle(Some("desktop")))),
                 tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
                 tray::Pick::Open => open_main(),
+                tray::Pick::Search => studio::search_from_anywhere(&files_main),
                 tray::Pick::File => {
                     // The picker is a sheet on the main window: it comes first.
                     open_main();
@@ -382,7 +383,7 @@ fn run() {
                     continue;
                 }
                 for fired in wrat_core::daemon::take_app_signals() {
-                    if tx.send(Cmd::Fired(fired)).is_err() {
+                    if !studio::route(fired, &tx, Some(&main)) {
                         return;
                     }
                 }
@@ -617,13 +618,14 @@ fn preview_studio() -> Studio {
         model: "tdt-0.6b-v3".into(),
         audio: None,
     };
-    s.history = vec![
-        sample(40, "The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract."),
-        sample(900, "Can you push the release to Thursday? I want one more day on the audio tap before it goes out."),
+    s.index = wrat_core::search::Index::build(vec![
         sample(7200, "Note to self: the capsule should follow the display the pointer is on."),
-    ];
+        sample(900, "Can you push the release to Thursday? I want one more day on the audio tap before it goes out."),
+        sample(40, "The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract."),
+    ]);
+    s.research();
     s.usage = (523 << 20, 685);
-    s.status.last = Some(s.history[0].text.clone());
+    s.status.last = s.index.newest().next().map(|e| e.text.clone());
     s.status.raw = Some("um so the the meeting is on tuesday at two actually no at three and we need to uh bring the slides the budget and the contract".into());
     s
 }

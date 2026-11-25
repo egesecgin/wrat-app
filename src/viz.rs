@@ -375,6 +375,7 @@ impl Signal {
 
 /// A premultiplied float canvas. Float so that glow can add up past white and
 /// be clamped once at the end, premultiplied so that blending is one line.
+#[derive(Default)]
 pub struct Canvas {
     pub w: usize,
     pub h: usize,
@@ -393,6 +394,15 @@ fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
 impl Canvas {
     pub fn new(w: usize, h: usize) -> Canvas {
         Canvas { w, h, px: vec![[0.0; 4]; w * h] }
+    }
+
+    /// Empty again, `w`×`h`, keeping the memory: a canvas drawn on every
+    /// frame needn't ask for (and fault in) a fresh one each time.
+    pub fn reset(&mut self, w: usize, h: usize) {
+        self.w = w;
+        self.h = h;
+        self.px.clear();
+        self.px.resize(w * h, [0.0; 4]);
     }
 
     #[inline]
@@ -531,17 +541,21 @@ impl Canvas {
 
     /// Straight-alpha sRGB bytes, the format `rune::Pixels` takes.
     pub fn into_rgba(self) -> Vec<u8> {
-        // Most of a frame is empty, and empty is what the buffer starts as.
-        let mut out = vec![0u8; self.px.len() * 4];
-        for (p, o) in self.px.iter().zip(out.chunks_exact_mut(4)) {
+        self.to_rgba()
+    }
+
+    /// `into_rgba`, leaving the canvas to be drawn on again.
+    pub fn to_rgba(&self) -> Vec<u8> {
+        // Written once, in order: no zeroing first, then a second pass.
+        let mut out = Vec::with_capacity(self.px.len() * 4);
+        for p in &self.px {
             let a = p[3].min(1.0);
             if a > 0.001 {
                 // Float to byte casts clamp, so glow past white needs no care.
                 let k = 255.0 / a;
-                o[0] = (p[0] * k + 0.5) as u8;
-                o[1] = (p[1] * k + 0.5) as u8;
-                o[2] = (p[2] * k + 0.5) as u8;
-                o[3] = (a * 255.0 + 0.5) as u8;
+                out.extend_from_slice(&[(p[0] * k + 0.5) as u8, (p[1] * k + 0.5) as u8, (p[2] * k + 0.5) as u8, (a * 255.0 + 0.5) as u8]);
+            } else {
+                out.extend_from_slice(&[0; 4]);
             }
         }
         out
@@ -641,22 +655,27 @@ fn crowd(c: &Canvas, scale: f32, per: f32, most: usize) -> usize {
 /// Draw `view` into a `w` x `h` image. `scale` is device pixels per point, so
 /// a bar is the same size on a Retina display as on a plain one.
 pub fn render(view: &str, s: &Signal, pal: &Palette, w: usize, h: usize, scale: f32) -> Vec<u8> {
-    let mut c = Canvas::new(w.max(1), h.max(1));
+    render_on(&mut Canvas::new(w.max(1), h.max(1)), view, s, pal, w, h, scale)
+}
+
+/// `render` on a canvas kept from the frame before.
+pub fn render_on(c: &mut Canvas, view: &str, s: &Signal, pal: &Palette, w: usize, h: usize, scale: f32) -> Vec<u8> {
+    c.reset(w.max(1), h.max(1));
     match view {
-        "bars" => bars(&mut c, s, pal, scale),
-        "aura" => aura(&mut c, s, pal, scale),
-        "scope" => scope(&mut c, s, pal, scale),
-        "waterfall" => waterfall(&mut c, s, pal, scale),
-        "pixel" => pixel(&mut c, s, pal, scale),
-        "ridge" => ridge(&mut c, s, pal, scale),
-        "rings" => rings(&mut c, s, pal, scale),
-        "lissa" => lissa(&mut c, s, pal, scale),
-        "swarm" => swarm(&mut c, s, pal, scale),
-        "plasma" => plasma(&mut c, s, pal, scale),
-        "warp" => warp(&mut c, s, pal, scale),
-        _ => wave(&mut c, s, pal, scale),
+        "bars" => bars(c, s, pal, scale),
+        "aura" => aura(c, s, pal, scale),
+        "scope" => scope(c, s, pal, scale),
+        "waterfall" => waterfall(c, s, pal, scale),
+        "pixel" => pixel(c, s, pal, scale),
+        "ridge" => ridge(c, s, pal, scale),
+        "rings" => rings(c, s, pal, scale),
+        "lissa" => lissa(c, s, pal, scale),
+        "swarm" => swarm(c, s, pal, scale),
+        "plasma" => plasma(c, s, pal, scale),
+        "warp" => warp(c, s, pal, scale),
+        _ => wave(c, s, pal, scale),
     }
-    c.into_rgba()
+    c.to_rgba()
 }
 
 /// Draw one frame of the celebration `fx` for a take that just landed.
@@ -1735,7 +1754,9 @@ mod tests {
         for (id, _) in VIEWS {
             let display = frame_ms(31, || render(id, &s, palette(), 960, 720, 2.0));
             let capsule = frame_ms(31, || render(id, &s, palette(), 520, 80, 2.0));
-            println!("{id:>10}  960x720 {display:5.2} ms   520x80 {capsule:5.3} ms");
+            // The main window's preview at its widest.
+            let preview = frame_ms(31, || render(id, &s, palette(), 1040, 300, 2.0));
+            println!("{id:>10}  960x720 {display:5.2} ms   520x80 {capsule:5.3} ms   1040x300 {preview:5.2} ms");
         }
         for (fx, _) in DONE_FX {
             let display = frame_ms(31, || render_done(fx, 0.6, 5, palette(), 960, 720, 2.0));

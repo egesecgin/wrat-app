@@ -15,6 +15,7 @@ use wrat_core::config::Config;
 use wrat_core::hotkeys::{self, Listener};
 use wrat_core::onboard::Combo;
 use wrat_core::access::{self, Pane, State};
+use wrat_core::search::{self, Hits, Index, Origin, Query};
 use wrat_core::{audio, engine, history, polish};
 
 mod cleanup;
@@ -60,12 +61,13 @@ const TABS: [(Tab, &str, &str); 7] = [
     (Tab::Access, "access", "Permissions"),
 ];
 
-/// The four hotkeys, in config order.
-const SLOTS: [(&str, &str); 4] = [
+/// The hotkeys, in config order.
+const SLOTS: [(&str, &str); 5] = [
     ("Dictate", "the source set under Speech"),
     ("System audio", "what the computer is playing"),
     ("Mic + system", "both at once"),
     ("Voice command", "an instruction for the selected text"),
+    ("Search history", "brings up History, ready to type"),
 ];
 
 pub struct Studio {
@@ -83,7 +85,19 @@ pub struct Studio {
     pub open: bool,
     pub shown: bool,
     pub focused: bool,
-    pub history: Vec<history::Entry>,
+    /// Everything transcribed, indexed for searching.
+    pub index: Index,
+    /// The History page's search: what is typed, the filters, what they
+    /// find, the row picked with the arrow keys, how many rows show, and
+    /// which long ones are open.
+    pub find: TextEdit,
+    pub query: Query,
+    pub hits: Hits,
+    pub when: &'static str,
+    pub origin: Option<Origin>,
+    pub selected: usize,
+    pub show: usize,
+    pub expanded: Vec<u32>,
     /// The main window's living graph, and how wide it was laid out.
     pub preview: Pixels,
     preview_w: f32,
@@ -101,8 +115,8 @@ pub struct Studio {
     /// One line of feedback under whatever was just changed.
     pub note: String,
     pub usage: (u64, usize),
-    /// The history row that was just copied (it says so for a moment).
-    pub copied: Option<usize>,
+    /// The history entry that was just copied (it says so).
+    pub copied: Option<u32>,
     pub show_raw: bool,
     /// The take's running clock, shared with the capsule.
     pub clock: rune::LiveText,
@@ -134,6 +148,8 @@ pub struct Studio {
     pub probe_access: fn() -> (State, bool),
     /// Files are being dragged over the window.
     pub drop_over: bool,
+    /// Puts text on the clipboard: the system's, except under test.
+    pub copy: fn(&str) -> Result<(), String>,
 }
 
 fn system_access() -> (State, bool) {
@@ -154,7 +170,15 @@ impl Studio {
             open: false,
             shown: true,
             focused: true,
-            history: Vec::new(),
+            index: Index::new(),
+            find: TextEdit::new(""),
+            query: Query::default(),
+            hits: Hits::default(),
+            when: "all",
+            origin: None,
+            selected: 0,
+            show: PAGE,
+            expanded: Vec::new(),
             preview,
             preview_w: PREVIEW.0,
             tx: None,
@@ -185,6 +209,7 @@ impl Studio {
             capture_keys: Vec::new(),
             probe_access: system_access,
             drop_over: false,
+            copy: wrat_core::clipboard::copy,
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.reload();
@@ -203,9 +228,112 @@ impl Studio {
         // Not the microphones: asking the system for them takes a third of a
         // second, and the picker asks when it is opened.
         self.models = engine::models(&self.engine_id());
-        self.history = history::load();
+        self.refresh_history();
         self.usage = history::recordings_usage();
     }
+
+    /// Catch up with takes added since (a stat when there are none) and
+    /// search again if there were.
+    pub fn refresh_history(&mut self) {
+        if self.index.refresh() || self.hits.ids.is_empty() {
+            self.research();
+        }
+    }
+
+    /// Run the search again: the field changed, a filter, or the history.
+    pub fn research(&mut self) {
+        self.query = Query::parse(&self.find.text);
+        let now = search::now();
+        let since = match self.when {
+            "today" => Some(search::day_start(now, 0)),
+            "7" => Some(search::day_start(now, 6)),
+            "30" => Some(search::day_start(now, 29)),
+            _ => None,
+        };
+        self.hits = self.index.search(&self.query, &search::Filter { since, origin: self.origin });
+        self.selected = 0;
+        self.show = PAGE;
+    }
+
+    /// Go to a page, as its sidebar item does.
+    pub fn go(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.refresh_access();
+        self.sync_preview();
+        // Walked away mid-recording: the shortcuts work again.
+        self.end_capture();
+        self.note.clear();
+        if tab == Tab::History {
+            self.refresh_history();
+            self.usage = history::recordings_usage();
+        }
+        if tab == Tab::Cleanup {
+            self.instructions = TextEdit::new(self.cfg.polish.instructions.clone());
+            self.base_url = TextEdit::new(self.cfg.polish.base_url.clone());
+            self.refresh_polish_models();
+        }
+        if tab == Tab::Engine {
+            self.models = engine::models(&self.engine_id());
+        }
+    }
+
+    /// History, with the search field taking the keys and what is in it
+    /// selected, so typing starts over: ⌘F, the menu-bar item, the shortcut.
+    pub fn open_search(&mut self, tx: &mut Tx) {
+        if self.tab != Tab::History {
+            self.go(Tab::History);
+        } else {
+            self.refresh_history();
+        }
+        self.find.anchor = 0;
+        self.find.focus = self.find.text.len();
+        tx.focus_when_shown("find", false);
+        tx.scroll_to_y("scroll", 0.0);
+    }
+
+    /// Keys in the search field the field itself has no use for.
+    pub fn search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let shown = self.hits.ids.len().min(self.show);
+        let step = |s: &mut Studio, to: usize, tx: &mut Tx| {
+            s.selected = to;
+            tx.scroll_into_view(format!("entry{to}"));
+        };
+        match ev.key {
+            Key::Down if shown > 0 => {
+                step(self, (self.selected + 1).min(shown - 1), tx);
+                true
+            }
+            Key::Up if shown > 0 => {
+                step(self, self.selected.saturating_sub(1), tx);
+                true
+            }
+            // Esc empties the field first, then leaves it.
+            Key::Escape if !self.find.text.is_empty() => {
+                self.find = TextEdit::new("");
+                self.find.focused = true;
+                self.research();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Return in the search field: the picked result (the top one, unless
+    /// the arrows moved) goes to the clipboard.
+    pub fn copy_selected(&mut self) {
+        if let Some(&id) = self.hits.ids.get(self.selected) {
+            self.copy_entry(id);
+        }
+    }
+
+    pub fn copy_entry(&mut self, id: u32) {
+        let Some(entry) = self.index.get(id) else { return };
+        match (self.copy)(&entry.text) {
+            Ok(()) => self.copied = Some(id),
+            Err(e) => self.note = e,
+        }
+    }
+
 
     /// The permissions this setup needs and does not have, by name.
     pub fn access_missing(&self) -> Vec<&'static str> {
@@ -368,8 +496,9 @@ impl Studio {
         if wrat_core::daemon::daemon_alive() {
             return;
         }
+        let me = self.me.clone();
         match hotkeys::listen(&self.cfg, move |fired| {
-            let _ = tx.send(Cmd::Fired(fired));
+            route(fired, &tx, me.as_ref());
         }) {
             Ok(listener) => {
                 if let Some(skipped) = listener.skipped.first() {
@@ -407,6 +536,7 @@ impl Studio {
             1 => &self.cfg.hotkey_desktop,
             2 => &self.cfg.hotkey_both,
             3 => &self.cfg.hotkey_command,
+            4 => &self.cfg.hotkey_search,
             _ => &self.cfg.hotkey,
         }
     }
@@ -416,6 +546,7 @@ impl Studio {
             1 => &mut self.cfg.hotkey_desktop,
             2 => &mut self.cfg.hotkey_both,
             3 => &mut self.cfg.hotkey_command,
+            4 => &mut self.cfg.hotkey_search,
             _ => &mut self.cfg.hotkey,
         }
     }
@@ -448,6 +579,30 @@ impl Studio {
             _ => cx.system_dark(),
         }
     }
+}
+
+/// Where a hotkey goes: "Search history" brings up the window on History,
+/// ready to type; the others are takes, for the session. False once the
+/// session is gone.
+pub fn route(fired: hotkeys::Fired, tx: &Sender<Cmd>, me: Option<&rune::AppHandle<Studio>>) -> bool {
+    if fired == hotkeys::Fired::Press(Some(hotkeys::SEARCH)) {
+        if let Some(me) = me {
+            search_from_anywhere(me);
+        }
+        return true;
+    }
+    tx.send(Cmd::Fired(fired)).is_ok()
+}
+
+/// The window comes forward on History with the search field ready, from
+/// wherever you are.
+pub fn search_from_anywhere(me: &rune::AppHandle<Studio>) {
+    me.update(|s: &mut Studio, tx: &mut Tx| {
+        if let Some(open) = s.open_main.clone() {
+            open();
+        }
+        s.open_search(tx);
+    });
 }
 
 /// The native file picker, for one audio or video file to transcribe.
@@ -546,24 +701,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
                 .fill(if on { t.hover } else { Color::TRANSPARENT })
                 .hover(t.hover)
                 .on_press_tx(move |s: &mut Studio, tx: &mut Tx| {
-                    s.tab = tab;
-                    s.refresh_access();
-                    s.sync_preview();
-                    // Walked away mid-recording: the shortcuts work again.
-                    s.end_capture();
-                    s.note.clear();
-                    if tab == Tab::History {
-                        s.history = history::load();
-                        s.usage = history::recordings_usage();
-                    }
-                    if tab == Tab::Cleanup {
-                        s.instructions = TextEdit::new(s.cfg.polish.instructions.clone());
-                        s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
-                        s.refresh_polish_models();
-                    }
-                    if tab == Tab::Engine {
-                        s.models = engine::models(&s.engine_id());
-                    }
+                    s.go(tab);
                     tx.color_motion(motion::SNAPPY);
                 })
                 .child(text(title).font(if on { type_::TITLE } else { type_::BODY }).color(if on { t.text } else { t.text_secondary })),

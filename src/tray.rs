@@ -12,24 +12,26 @@ pub enum Pick {
     Both,
     File,
     Open,
+    Search,
     Recordings,
     Display,
     Quit,
 }
 
-const ITEMS: [(&str, &str, Pick); 8] = [
+const ITEMS: [(&str, &str, Pick); 9] = [
     ("toggle", "Start or stop dictation", Pick::Toggle),
     ("system", "Record system audio", Pick::System),
     ("both", "Record mic + system audio", Pick::Both),
     ("file", "Transcribe a file…", Pick::File),
     ("open", "Open wrat", Pick::Open),
+    ("search", "Search history…", Pick::Search),
     ("recordings", "Open recordings folder", Pick::Recordings),
     ("display", "Switch capsule / display", Pick::Display),
     ("quit", "Quit wrat", Pick::Quit),
 ];
 
 /// A line goes above these items.
-const SEPARATE: [usize; 3] = [3, 4, 7];
+const SEPARATE: [usize; 3] = [3, 4, 8];
 
 fn pick(id: &str) -> Option<Pick> {
     ITEMS.iter().find(|(i, ..)| *i == id).map(|(.., p)| *p)

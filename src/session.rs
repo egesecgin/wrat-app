@@ -164,6 +164,14 @@ pub fn display_graph(asked: (f32, f32)) -> (f32, f32) {
 /// Points. The main window's preview graph at its widest; it narrows with
 /// the window.
 pub const PREVIEW: (f32, f32) = (520.0, 150.0);
+/// The preview on its own (no take) is decoration: 20 frames a second. A
+/// take draws at 60.
+const PREVIEW_FRAME: Duration = Duration::from_millis(50);
+/// Seconds. After the stand-in voice falls silent, the longest the preview
+/// keeps drawing for a view to come to rest before it stops.
+const PREVIEW_SETTLE: f32 = 3.0;
+/// How long the display may be on screen after a change to it (the peek).
+const DISPLAY_PEEK: Duration = Duration::from_millis(2000);
 /// Images are drawn at twice their point size, crisp on any display.
 const SCALE: f32 = 2.0;
 
@@ -225,6 +233,22 @@ struct Session {
     last_clock: u32,
     /// The preview's stand-in voice, and how long it has been talking.
     preview: bool,
+    /// The stand-in voice talks until `demo_t` reaches this, then the
+    /// preview settles and stops drawing (`preview_still`) until something
+    /// changes: the window comes back, the look changes, a take ends.
+    demo_quiet_t: f32,
+    preview_still: bool,
+    /// The last preview frame, in brief, to see when nothing moves any more,
+    /// and how many have been sent.
+    preview_print: u64,
+    preview_frames: u64,
+    /// A take was being recorded on the last tick.
+    was_recording: bool,
+    /// The display was just changed and may be peeking: it is drawn while
+    /// the preview runs only until then, the rest of the time nobody sees it.
+    display_peek: Option<Instant>,
+    /// Canvases kept between frames, one per picture.
+    canvas: [viz::Canvas; 3],
     /// Points. How wide the main window's preview is drawn.
     preview_w: f32,
     demo: VecDeque<f32>,
@@ -295,6 +319,13 @@ impl Session {
             last_checkpoint: Instant::now(),
             last_clock: u32::MAX,
             preview: false,
+            demo_quiet_t: 0.0,
+            preview_still: false,
+            preview_print: 0,
+            preview_frames: 0,
+            was_recording: false,
+            display_peek: None,
+            canvas: Default::default(),
             preview_w: PREVIEW.0,
             demo: VecDeque::new(),
             demo_t: 0.0,
@@ -318,9 +349,8 @@ impl Session {
             let display_moving = self.display_px.is_some() && (self.done_fx.is_some() || self.settle_display.is_some());
             let wait = if self.capture.is_some() || display_moving {
                 Some(Duration::from_millis(16))
-            } else if self.preview {
-                // A sample on made-up sound: half the frames are plenty.
-                Some(Duration::from_millis(33))
+            } else if self.preview && !self.preview_still {
+                Some(PREVIEW_FRAME)
             } else if self.job.is_some() || self.file.is_some() || self.settle_at.is_some() {
                 Some(Duration::from_millis(50))
             } else {
@@ -356,6 +386,8 @@ impl Session {
             Cmd::Hold(on) => self.held = on,
             // The keys being pressed right now are a shortcut being chosen.
             Cmd::Fired(_) if self.held => {}
+            // Brings up the history (the window sees to it), never a take.
+            Cmd::Fired(Fired::Press(Some(wrat_core::hotkeys::SEARCH))) => {}
             Cmd::Fired(Fired::Press(source)) | Cmd::Toggle(source) => match self.status.phase {
                 Phase::Recording => self.stop(),
                 // Let it finish; a second take can wait two seconds.
@@ -379,14 +411,24 @@ impl Session {
                     self.set_phase(Phase::Idle);
                 }
             }
-            Cmd::ConfigChanged => self.cfg = Config::load(),
+            Cmd::ConfigChanged => {
+                self.cfg = Config::load();
+                // The look may have changed: show it talking.
+                self.wake_preview();
+            }
             Cmd::Preview(on) => {
-                self.preview = on;
-                if on && self.capture.is_none() {
+                if on && !self.preview && self.capture.is_none() {
                     self.signals[0].reset(16_000);
                 }
+                self.preview = on;
+                if on {
+                    self.wake_preview();
+                }
             }
-            Cmd::PreviewWidth(w) => self.preview_w = w.clamp(80.0, PREVIEW.0),
+            Cmd::PreviewWidth(w) => {
+                self.preview_w = w.clamp(80.0, PREVIEW.0);
+                self.wake_preview();
+            }
             Cmd::Display(size) => {
                 self.display_px = size.map(|(w, h)| {
                     // Twice the point size for a crisp image, but never more
@@ -400,6 +442,7 @@ impl Session {
                     (w as usize, h as usize)
                 });
                 self.settle_display = Some(Instant::now() + Duration::from_millis(600));
+                self.display_peek = Some(Instant::now() + DISPLAY_PEEK);
             }
             Cmd::NextView | Cmd::NextColors => {
                 self.cfg.refresh();
@@ -697,6 +740,12 @@ impl Session {
     }
 
     fn tick(&mut self, dt: f32) {
+        // A take just ended: the preview's stand-in voice picks up again.
+        let recording = self.capture.is_some();
+        if self.was_recording && !recording {
+            self.wake_preview();
+        }
+        self.was_recording = recording;
         if let Some(cap) = &self.capture {
             if self.live == 2 && !self.cfg.desk.split {
                 // Mic and system audio as one graph: what is heard, together.
@@ -759,14 +808,26 @@ impl Session {
                 self.status.warning = Some(e);
                 self.stop();
             }
-        } else if self.preview {
+        } else if self.preview && !self.preview_still {
             // The stand-in voice is one track.
             self.live = 1;
             self.demo_t += dt;
-            let peak = viz::demo_voice(&mut self.demo, self.demo_t, dt, 16_000);
-            self.signals[0].feed(&self.demo, peak, dt);
-            self.draw_preview();
-            self.draw_display();
+            if self.demo_t < self.demo_quiet_t {
+                let peak = viz::demo_voice(&mut self.demo, self.demo_t, dt, 16_000);
+                self.signals[0].feed(&self.demo, peak, dt);
+            } else {
+                self.signals[0].feed(&self.silence, 0.0, dt);
+            }
+            let quiet = self.demo_t >= self.demo_quiet_t;
+            let moved = self.draw_preview(quiet);
+            if self.display_seen() {
+                self.draw_display();
+            }
+            // Silent, and nothing moves any more (or it has had its time to
+            // come to rest): the picture stays as it is and nothing is drawn.
+            if quiet && (!moved || self.demo_t >= self.demo_quiet_t + PREVIEW_SETTLE) {
+                self.preview_still = true;
+            }
         } else if self.display_px.is_some() && (self.done_fx.is_some() || self.settle_display.is_some()) {
             // Nobody is talking: let the view come to rest, then stop drawing.
             for signal in self.signals.iter_mut().take(self.live) {
@@ -867,16 +928,23 @@ impl Session {
 
     /// The graph as `w`×`h` image pixels, the same for the capsule, the
     /// preview and the display: one graph, or mic and system side by side.
-    fn compose(&self, w: usize, h: usize, scale: f32) -> Vec<u8> {
+    fn compose(&mut self, which: usize, w: usize, h: usize, scale: f32) -> Vec<u8> {
+        let mut c = std::mem::take(&mut self.canvas[which]);
+        let rgba = self.compose_on(&mut c, w, h, scale);
+        self.canvas[which] = c;
+        rgba
+    }
+
+    fn compose_on(&self, c: &mut viz::Canvas, w: usize, h: usize, scale: f32) -> Vec<u8> {
         let pal = wrat_core::palette::by_name(&self.cfg.theme);
         let view = self.cfg.desk.viz.as_str();
         if !self.split() {
-            return viz::render(view, &self.signals[0], pal, w, h, scale);
+            return viz::render_on(c, view, &self.signals[0], pal, w, h, scale);
         }
         let gap = (6.0 * scale) as usize;
         let half = w.saturating_sub(gap) / 2;
-        let left = viz::render(view, &self.signals[0], pal, half, h, scale);
-        let right = viz::render(view, &self.signals[1], pal, half, h, scale);
+        let left = viz::render_on(c, view, &self.signals[0], pal, half, h, scale);
+        let right = viz::render_on(c, view, &self.signals[1], pal, half, h, scale);
         let mut out = vec![0u8; w * h * 4];
         for y in 0..h {
             let row = y * w * 4;
@@ -890,9 +958,10 @@ impl Session {
     fn draw(&mut self) {
         let (w, h) = capsule_graph(&self.cfg.desk.size);
         let (w, h) = ((w * SCALE) as usize, (h * SCALE) as usize);
-        self.out.capsule.set(w as u32, h as u32, self.compose(w, h, SCALE));
+        let rgba = self.compose(CAPSULE, w, h, SCALE);
+        self.out.capsule.set(w as u32, h as u32, rgba);
         if self.preview {
-            self.draw_preview();
+            self.draw_preview(false);
         }
         self.draw_display();
     }
@@ -902,7 +971,7 @@ impl Session {
         let Some((w, h)) = self.display_px else { return };
         let pal = wrat_core::palette::by_name(&self.cfg.theme);
         let scale = SCALE.min(w as f32 / 180.0).max(1.0);
-        let mut rgba = self.compose(w, h, scale);
+        let mut rgba = self.compose(DISPLAY, w, h, scale);
         if let Some((fx, roll, at)) = &self.done_fx {
             let over = viz::render_done(fx, (at.elapsed().as_secs_f32() / DONE_SECS).min(1.0), *roll, pal, w, h, scale);
             composite(&mut rgba, &over);
@@ -911,10 +980,55 @@ impl Session {
     }
 
     /// The main window's preview, as wide as the window lets it be.
-    fn draw_preview(&mut self) {
+    /// `settling`: the voice is quiet and the picture may have stopped
+    /// moving; then an unchanged frame is not sent (the window has nothing
+    /// to draw either), and this says whether it changed.
+    fn draw_preview(&mut self, settling: bool) -> bool {
         let (w, h) = ((self.preview_w * SCALE) as usize, (PREVIEW.1 * SCALE) as usize);
-        self.out.preview.set(w as u32, h as u32, self.compose(w, h, SCALE));
+        let rgba = self.compose(PREVIEW_CANVAS, w, h, SCALE);
+        if settling {
+            let print = fingerprint(&rgba) ^ ((w as u64) << 32 | h as u64);
+            if print == self.preview_print {
+                return false;
+            }
+            self.preview_print = print;
+        }
+        self.out.preview.set(w as u32, h as u32, rgba);
+        self.preview_frames += 1;
+        true
     }
+
+    /// The stand-in voice speaks again (two phrases' worth) and the preview
+    /// draws until it has settled once more.
+    fn wake_preview(&mut self) {
+        // Its phrases run 3.6 s in every 5: stop at the end of the next one
+        // but one, never mid-word.
+        self.demo_quiet_t = ((self.demo_t / 5.0).floor() + 2.0) * 5.0 - 1.4;
+        self.preview_still = false;
+        self.preview_print = 0;
+    }
+
+    /// The display can be on screen without a take: a done effect playing
+    /// out, or a peek after it was changed.
+    fn display_seen(&self) -> bool {
+        self.done_fx.is_some() || self.settle_display.is_some() || self.display_peek.is_some_and(|until| Instant::now() < until)
+    }
+}
+
+/// Which kept canvas each picture is drawn on.
+const CAPSULE: usize = 0;
+const PREVIEW_CANVAS: usize = 1;
+const DISPLAY: usize = 2;
+
+/// A frame in brief: two frames with the same print are, for any purpose
+/// here, the same picture.
+fn fingerprint(rgba: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for chunk in rgba.chunks_exact(8) {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
+        h = (h ^ word).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
+    }
+    h ^ rgba.len() as u64
 }
 
 /// `top` over `bottom`, both straight-alpha RGBA of the same size.
@@ -992,6 +1106,31 @@ mod tests {
             Ok(())
         };
         (s, seen)
+    }
+
+    /// The preview on its own talks for a while, comes to rest and stops
+    /// drawing; a change brings it back. A take draws whatever happens.
+    #[test]
+    fn the_preview_talks_then_rests_until_something_changes() {
+        let (mut s, _) = session();
+        s.handle(Cmd::Preview(true));
+        let sets = |s: &Session| s.preview_frames;
+        let mut ticks = 0;
+        while !s.preview_still {
+            s.tick(0.05);
+            ticks += 1;
+            assert!(ticks < 2000, "the preview never came to rest");
+        }
+        assert!(s.demo_t >= s.demo_quiet_t && s.demo_t > 5.0, "it talked first ({} s)", s.demo_t);
+        let rested = sets(&s);
+        for _ in 0..20 {
+            s.tick(0.05);
+        }
+        assert_eq!(sets(&s), rested, "at rest, nothing is drawn");
+        // The look changed: it talks again.
+        s.handle(Cmd::ConfigChanged);
+        s.tick(0.05);
+        assert!(!s.preview_still && sets(&s) > rested);
     }
 
     /// What the session put on the clipboard, under test.
