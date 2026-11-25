@@ -178,7 +178,11 @@ impl Studio {
 fn replacement_row(p: Ink, i: usize, r: &wrat_core::config::Replacement) -> El {
     let lines = r.text.lines().count();
     let first = r.text.lines().next().unwrap_or("").to_string();
-    let shown = if lines > 1 { format!("{first} … +{} lines", lines - 1) } else { first };
+    let shown = match lines {
+        0 | 1 => first,
+        2 => format!("{first} … +1 line"),
+        n => format!("{first} … +{} lines", n - 1),
+    };
     row()
         .key(format!("rep{i}"))
         .role("listitem")

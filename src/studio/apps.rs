@@ -72,7 +72,7 @@ fn rule_row(s: &Studio, p: Ink, i: usize, rule: &AppStyle) -> El {
         let mut options = vec![(DEFAULT.to_string(), "Default style".to_string())];
         options.extend(polish::STYLE_LABELS.iter().map(|l| (l.id.to_string(), l.name.to_string())));
         let current = if rule.style.is_empty() { DEFAULT.to_string() } else { rule.style.clone() };
-        tx.popup_menu(PopupMenu::picker(options, &current), format!("app{i}/style-pick"), move |s: &mut Studio, picked, _| {
+        tx.popup_menu(PopupMenu::picker(options, &current), format!("app{i}/top/style-pick"), move |s: &mut Studio, picked, _| {
             if let (Some(id), Some(rule)) = (picked, s.cfg.polish.apps.get_mut(i)) {
                 rule.style = if id == DEFAULT { String::new() } else { id.to_string() };
                 s.changed();
@@ -84,7 +84,7 @@ fn rule_row(s: &Studio, p: Ink, i: usize, rule: &AppStyle) -> El {
         let mut options = vec![(DEFAULT.to_string(), "Default language".to_string()), (NONE.to_string(), "No translation".to_string())];
         options.extend(polish::TRANSLATE.iter().map(|l| (l.to_string(), format!("Translate to {l}"))));
         let current = if rule.translate.is_empty() { DEFAULT.to_string() } else { rule.translate.clone() };
-        tx.popup_menu(PopupMenu::picker(options, &current), format!("app{i}/lang-pick"), move |s: &mut Studio, picked, _| {
+        tx.popup_menu(PopupMenu::picker(options, &current), format!("app{i}/top/lang-pick"), move |s: &mut Studio, picked, _| {
             if let (Some(id), Some(rule)) = (picked, s.cfg.polish.apps.get_mut(i)) {
                 rule.translate = if id == DEFAULT { String::new() } else { id.to_string() };
                 s.changed();
