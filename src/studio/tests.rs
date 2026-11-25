@@ -734,3 +734,57 @@ fn the_dictionary_is_a_list_to_add_to_import_and_export() {
     rt.state.changed();
 }
 
+/// Say this, get that: written in two fields, changed by clicking it, taken
+/// out with its ✕, and in and out as plain text.
+#[test]
+fn replacements_are_a_list_to_add_to_change_and_share() {
+    let mut rt = window();
+    rt.state.cfg.polish.replacements.clear();
+    click(&mut rt, "cleanup");
+    click(&mut rt, "say-input");
+    type_text(&mut rt, "my email");
+    click(&mut rt, "says-input");
+    type_text(&mut rt, "ege@example.com");
+    click(&mut rt, "add-replacement");
+    let saved = |rt: &Runtime<Studio>| rt.state.cfg.polish.replacements.iter().map(|r| (r.say.clone(), r.text.clone())).collect::<Vec<_>>();
+    assert_eq!(saved(&rt), [("my email".to_string(), "ege@example.com".to_string())]);
+    assert!(rt.state.say.text.is_empty() && rt.state.says.text.is_empty());
+    // Several lines.
+    click(&mut rt, "say-input");
+    type_text(&mut rt, "sign off");
+    click(&mut rt, "says-input");
+    rt.paste("Thanks,\nEge");
+    rt.frame(1.0 / 60.0);
+    click(&mut rt, "add-replacement");
+    assert_eq!(saved(&rt)[1], ("sign off".to_string(), "Thanks,\nEge".to_string()));
+    assert!(rt.find("replacements/card/replacements-block/list/rep1/text").is_some());
+    // A click brings one back to change it; the button says Save.
+    click(&mut rt, "rep0");
+    assert_eq!(rt.state.say.text, "my email");
+    click(&mut rt, "says-input");
+    type_text(&mut rt, "!");
+    assert!(rt.find("add-replacement").is_some());
+    click(&mut rt, "add-replacement");
+    assert_eq!(saved(&rt)[0], ("my email".to_string(), "ege@example.com!".to_string()));
+    assert_eq!(saved(&rt).len(), 2);
+    assert_eq!(Config::load().polish.replacements, rt.state.cfg.polish.replacements, "written to the settings file");
+    click(&mut rt, "rep0/remove");
+    assert_eq!(saved(&rt).len(), 1);
+    // Out to a file and back in.
+    let dir = std::env::temp_dir().join(format!("wrat-reps-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("out.txt");
+    click(&mut rt, "export-replacements");
+    rt.resolve_file_dialog(Some(out.clone())).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "sign off => Thanks,\\nEge\n");
+    std::fs::write(&out, "my link => https://cal.com/ege\nsign off => Thanks,\\nEge\n").unwrap();
+    click(&mut rt, "import-replacements");
+    rt.resolve_file_dialog(Some(out)).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(saved(&rt).len(), 2);
+    assert_eq!(rt.state.note, "1 replacement added");
+    let _ = std::fs::remove_dir_all(dir);
+    rt.state.cfg.polish.replacements.clear();
+    rt.state.changed();
+}

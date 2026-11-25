@@ -192,7 +192,6 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
             s.changed();
         })),
         dictionary_block(s, p),
-        setting(p, "snippets", "Snippets", "spoken cues that expand to saved text", button(p, "open-snippets", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::snippets_path())), None),
         setting(p, "app-styles", "Style per app", "", button(p, "open-styles", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::app_styles_path())), None),
     ];
 
@@ -204,6 +203,7 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
         .child(section_tagged(p, "voice", "How it writes", (!on).then_some("Off"), voice))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(p, "words", "Words", words))
+        .child(replacements(s, p))
 }
 
 /// A hosted backend's key: a field while there is none (or a new one is

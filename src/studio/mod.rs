@@ -154,6 +154,9 @@ pub struct Studio {
     pub copy: fn(&str) -> Result<(), String>,
     /// What is being typed into the dictionary's add row.
     pub word: TextEdit,
+    /// A replacement being written: what is said, and what it becomes.
+    pub say: TextEdit,
+    pub says: TextEdit,
 }
 
 fn system_access() -> (State, bool) {
@@ -215,6 +218,8 @@ impl Studio {
             drop_over: false,
             copy: wrat_core::clipboard::copy,
             word: TextEdit::new(""),
+            say: TextEdit::new(""),
+            says: TextEdit::new(""),
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.reload();

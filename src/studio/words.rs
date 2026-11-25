@@ -173,3 +173,142 @@ impl Studio {
     }
 }
 
+/// One replacement in the list: what you say, the start of what it becomes,
+/// and its ✕. A click puts it back in the fields to change it.
+fn replacement_row(p: Ink, i: usize, r: &wrat_core::config::Replacement) -> El {
+    let lines = r.text.lines().count();
+    let first = r.text.lines().next().unwrap_or("").to_string();
+    let shown = if lines > 1 { format!("{first} … +{} lines", lines - 1) } else { first };
+    row()
+        .key(format!("rep{i}"))
+        .role("listitem")
+        .label(format!("{} becomes {}", r.say, r.text))
+        .min_h(34.0)
+        .px(space::S2)
+        .gap(space::S2)
+        .center_y()
+        .radius(radius::MD)
+        .hover(p.t.hover)
+        .on_press(move |s: &mut Studio| s.edit_replacement(i))
+        .child(text(r.say.clone()).key("say").font(TextStyle::new(12.5, 600.0)).color(p.t.text).max_w(170.0).truncate())
+        .child(text("→").font(type_::LABEL).color(p.t.text_secondary).a11y_hidden())
+        .child(text(shown).key("text").font(type_::LABEL).color(p.t.text_secondary).grow(1.0).min_w(0.0).truncate())
+        .child(remove_button(p, "remove", &r.say, move |s: &mut Studio| s.remove_replacement(i)))
+}
+
+pub(super) fn replacements(s: &Studio, p: Ink) -> El {
+    let list = &s.cfg.polish.replacements;
+    let mut rows = col().key("list").role("list").gap(2.0);
+    for (i, r) in list.iter().enumerate() {
+        rows = rows.child(replacement_row(p, i, r));
+    }
+    let ready = !s.say.text.trim().is_empty() && !s.says.text.trim().is_empty();
+    let known = polish::find_replacement(&s.cfg.polish.replacements, &s.say.text).is_some();
+    let label = if known { "Save" } else { "Add" };
+    // Several lines are fine: a signature, an address.
+    let body = text_input(&s.says, type_::BODY)
+        .key("says-input")
+        .label("Text")
+        .w_full()
+        .placeholder("Text", p.t.text_secondary.alpha(0.6))
+        .color(p.t.text)
+        .on_edit(|s: &mut Studio| &mut s.says);
+    let body_box = col()
+        .key("says-box")
+        .grow(1.0)
+        .min_w(0.0)
+        .px(10.0)
+        .py(6.0)
+        .radius(radius::MD)
+        .fill(p.t.bg)
+        .border(p.hair, if s.says.focused { p.accent } else { p.t.card_border })
+        .on_press_tx(|_: &mut Studio, tx: &mut Tx| tx.focus("says-input", false))
+        .child(rune::auto_grow(body, 1, 5));
+    let add = row()
+        .key("add")
+        .gap(space::S2)
+        .child(el().key("say-col").w(150.0).child(keyed_field(p, "say-input", &s.say, "When I say", |s: &mut Studio| &mut s.say, |_: &mut Studio| {})))
+        .child(body_box)
+        .child(if ready { primary_button(p, "add-replacement", label, Studio::add_replacement) } else { quiet_button(p, "add-replacement", label) });
+    let actions = vec![
+        button_tx(p, "import-replacements", "Import", |_: &mut Studio, tx: &mut Tx| {
+            let options = rune::FileDialogOptions { title: "Import replacements".into(), ..Default::default() }.filter("Plain text", &["txt", "text"]);
+            tx.open_file(options, |s: &mut Studio, picked, _| match picked {
+                Ok(Some(path)) => s.import_replacements_from(&path),
+                Ok(None) => {}
+                Err(e) => s.note = e.to_string(),
+            });
+        }),
+        button_tx(p, "export-replacements", "Export", |_: &mut Studio, tx: &mut Tx| {
+            let options = rune::FileDialogOptions { title: "Export replacements".into(), file_name: Some("wrat replacements.txt".into()), ..Default::default() }.filter("Plain text", &["txt"]);
+            tx.save_file(options, |s: &mut Studio, picked, _| match picked {
+                Ok(Some(path)) => s.export_replacements_to(&path),
+                Ok(None) => {}
+                Err(e) => s.note = e.to_string(),
+            });
+        }),
+    ];
+    let block = col()
+        .key("replacements-block")
+        .px(space::S3)
+        .py(10.0)
+        .gap(10.0)
+        .child(block_head(p, "Say this, get that", "a spoken phrase becomes saved text, exactly", actions))
+        .children((!list.is_empty()).then_some(rows))
+        .child(add);
+    section(p, "replacements", "Replacements", vec![block])
+}
+
+impl Studio {
+    pub(super) fn add_replacement(&mut self) {
+        let (say, text) = (self.say.text.trim().to_string(), self.says.text.trim_end().to_string());
+        if say.is_empty() || text.trim().is_empty() {
+            return;
+        }
+        let new = polish::set_replacement(&mut self.cfg.polish.replacements, &say, &text);
+        self.note = if new { String::new() } else { format!("“{say}” changed") };
+        self.say = TextEdit::new("");
+        self.says = TextEdit::new("");
+        self.changed();
+    }
+
+    /// Back into the fields, to be changed and saved again.
+    pub(super) fn edit_replacement(&mut self, i: usize) {
+        if let Some(r) = self.cfg.polish.replacements.get(i) {
+            self.say = TextEdit::new(r.say.clone());
+            self.says = TextEdit::new(r.text.clone());
+        }
+    }
+
+    pub(super) fn remove_replacement(&mut self, i: usize) {
+        if i < self.cfg.polish.replacements.len() {
+            self.cfg.polish.replacements.remove(i);
+            self.note.clear();
+            self.changed();
+        }
+    }
+
+    pub(super) fn import_replacements_from(&mut self, path: &std::path::Path) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let before = self.cfg.polish.replacements.clone();
+                let added = polish::import_replacements(&mut self.cfg.polish.replacements, &text);
+                self.note = match added {
+                    1 => "1 replacement added".to_string(),
+                    n => format!("{n} replacements added"),
+                };
+                if self.cfg.polish.replacements != before {
+                    self.changed();
+                }
+            }
+            Err(e) => self.note = format!("Could not read {}: {e}", wrat_core::media::file_name(path)),
+        }
+    }
+
+    pub(super) fn export_replacements_to(&mut self, path: &std::path::Path) {
+        self.note = match std::fs::write(path, polish::export_replacements(&self.cfg.polish.replacements)) {
+            Ok(()) => format!("Replacements saved to {}", wrat_core::media::file_name(path)),
+            Err(e) => format!("Could not save {}: {e}", wrat_core::media::file_name(path)),
+        };
+    }
+}
