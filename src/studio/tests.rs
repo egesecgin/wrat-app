@@ -690,3 +690,61 @@ fn search_history_is_a_shortcut_the_menu_and_never_a_take() {
     assert!(matches!(rx.try_recv(), Ok(Cmd::Fired(hotkeys::Fired::Press(None)))));
     assert!(rx.try_recv().is_err());
 }
+
+/// About sits at the bottom of the sidebar: the version, updates and where
+/// wrat comes from, at the smallest window too.
+#[test]
+fn about_shows_the_version_and_the_update_controls() {
+    for size in [REAL, SMALLEST] {
+        let mut rt = window_sized(size);
+        click(&mut rt, "about");
+        assert_eq!(rt.state.tab, Tab::About);
+        assert!(rt.state.update.line().contains(crate::update::VERSION));
+        assert!(rt.find("check-now").is_some(), "nothing found yet: Check now");
+        for key in ["open-source", "open-licence", "open-third-party"] {
+            reveal(&mut rt, key);
+        }
+
+        // Both switches flip their setting; installing by itself needs checking.
+        assert!(rt.state.cfg.updates.check && rt.state.cfg.updates.install, "both on by default");
+        click(&mut rt, "auto-install");
+        assert!(!rt.state.cfg.updates.install);
+        click(&mut rt, "auto-check");
+        assert!(!rt.state.cfg.updates.check);
+        click(&mut rt, "auto-install");
+        assert!(rt.state.cfg.updates.install && rt.state.cfg.updates.check);
+    }
+}
+
+#[test]
+fn an_update_offers_what_this_copy_can_do_with_it() {
+    let mut rt = window_sized(SMALLEST);
+    click(&mut rt, "about");
+    // A copy that can install it: one button that does.
+    rt.state.update = crate::update::demo("available");
+    click(&mut rt, "about"); // re-run the view on the changed state
+    assert_eq!(rt.state.update.line(), "0.3.1 available");
+    assert!(rt.find("install-update").is_some());
+    assert!(rt.find("release-notes").is_some());
+    // One that can't (ad hoc, say): the download page instead.
+    rt.state.update = crate::update::demo("manual");
+    click(&mut rt, "about"); // re-run the view on the changed state
+    assert!(rt.find("install-update").is_none());
+    assert!(rt.find("download-page").is_some());
+    // Refused: why, in one line, inside the window, and the page.
+    rt.state.update = crate::update::demo("failed");
+    click(&mut rt, "about"); // re-run the view on the changed state
+    let (line, _) = rt.presented("update-failure").expect("the reason is shown");
+    assert!(line[0] + line[2] <= SMALLEST.0, "{line:?}");
+    assert!(rt.find("download-page").is_some());
+    // Downloading: progress, and nothing to press twice.
+    rt.state.update = crate::update::demo("downloading");
+    click(&mut rt, "about"); // re-run the view on the changed state
+    assert_eq!(rt.state.update.line(), "Downloading 0.3.1 · 43%");
+    assert!(rt.find("install-update").is_none() && rt.find("check-now").is_none());
+}
+
+#[test]
+fn the_menu_bar_can_check_for_updates() {
+    assert!(crate::tray::has_item("update"));
+}

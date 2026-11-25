@@ -18,6 +18,7 @@ use wrat_core::access::{self, Pane, State};
 use wrat_core::search::{self, Hits, Index, Origin, Query};
 use wrat_core::{audio, engine, history, polish};
 
+mod about;
 mod cleanup;
 mod controls;
 mod history_page;
@@ -31,6 +32,7 @@ mod speech;
 #[cfg(test)]
 mod tests;
 
+use about::*;
 use cleanup::*;
 use history_page::*;
 use home::*;
@@ -49,6 +51,8 @@ pub enum Tab {
     Shortcuts,
     Cleanup,
     Access,
+    /// At the bottom of the sidebar, apart from the others.
+    About,
 }
 
 const TABS: [(Tab, &str, &str); 7] = [
@@ -150,6 +154,8 @@ pub struct Studio {
     pub drop_over: bool,
     /// Puts text on the clipboard: the system's, except under test.
     pub copy: fn(&str) -> Result<(), String>,
+    /// New versions: what the last check found, and how far an install is.
+    pub update: crate::update::Update,
 }
 
 fn system_access() -> (State, bool) {
@@ -210,6 +216,7 @@ impl Studio {
             probe_access: system_access,
             drop_over: false,
             copy: wrat_core::clipboard::copy,
+            update: Default::default(),
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.reload();
@@ -658,6 +665,7 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         Tab::Shortcuts => shortcuts(s, p),
         Tab::Cleanup => cleanup(s, p),
         Tab::Access => access_page(s, p),
+        Tab::About => about(s, p),
     };
     row()
         .key("window")
@@ -682,30 +690,34 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         )
 }
 
+/// One page in the sidebar.
+fn nav_item(s: &Studio, p: Ink, tab: Tab, key: &str, title: &'static str) -> El {
+    let t = p.t;
+    let on = s.tab == tab;
+    row()
+        .key(key)
+        .role("tab")
+        .label(title)
+        .checked(on)
+        .focusable(true)
+        .h(30.0)
+        .px(10.0)
+        .center_y()
+        .radius(radius::MD)
+        .fill(if on { t.hover } else { Color::TRANSPARENT })
+        .hover(t.hover)
+        .on_press_tx(move |s: &mut Studio, tx: &mut Tx| {
+            s.go(tab);
+            tx.color_motion(motion::SNAPPY);
+        })
+        .child(text(title).font(if on { type_::TITLE } else { type_::BODY }).color(if on { t.text } else { t.text_secondary }))
+}
+
 fn sidebar(s: &Studio, p: Ink) -> El {
     let t = p.t;
     let mut nav = col().key("nav").role("list").gap(2.0);
     for (tab, key, title) in TABS {
-        let on = s.tab == tab;
-        nav = nav.child(
-            row()
-                .key(key)
-                .role("tab")
-                .label(title)
-                .checked(on)
-                .focusable(true)
-                .h(30.0)
-                .px(10.0)
-                .center_y()
-                .radius(radius::MD)
-                .fill(if on { t.hover } else { Color::TRANSPARENT })
-                .hover(t.hover)
-                .on_press_tx(move |s: &mut Studio, tx: &mut Tx| {
-                    s.go(tab);
-                    tx.color_motion(motion::SNAPPY);
-                })
-                .child(text(title).font(if on { type_::TITLE } else { type_::BODY }).color(if on { t.text } else { t.text_secondary })),
-        );
+        nav = nav.child(nav_item(s, p, tab, key, title));
     }
     let (dot, state) = match &s.status.phase {
         Phase::Recording => (rune::oklch(0.66, 0.22, 25.0), "Recording".to_string()),
@@ -730,6 +742,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
         )
         .child(nav)
         .child(el().key("fill").grow(1.0))
+        .child(col().key("nav-end").role("list").child(nav_item(s, p, Tab::About, "about", "About")))
         .child(
             row()
                 .key("state")

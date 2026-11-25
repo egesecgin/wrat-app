@@ -7,6 +7,7 @@ mod icon;
 mod session;
 mod studio;
 mod tray;
+mod update;
 mod viz;
 
 use capsule::Capsule;
@@ -338,6 +339,7 @@ fn run() {
                 }
                 tray::Pick::Recordings => studio::open_recordings(),
                 tray::Pick::Display => set_mode(None),
+                tray::Pick::Update => update::from_menu(&files_main, &open_main),
                 tray::Pick::Quit => {
                     wrat_core::daemon::clear_app();
                     let _ = menu_tx.send(Cmd::Quit);
@@ -346,6 +348,10 @@ fn run() {
             }) {
                 Ok(tray) => s.tray = Some(tray),
                 Err(e) => eprintln!("wrat: no menu-bar item ({e})"),
+            }
+            // A look for a new version soon after launch, then daily.
+            if let Some(me) = s.me.clone() {
+                update::spawn_daily(me);
             }
             // The first run opens with the window showing.
             if first_run {
@@ -584,8 +590,12 @@ fn preview_studio() -> Studio {
         "shortcuts" => studio::Tab::Shortcuts,
         "cleanup" => studio::Tab::Cleanup,
         "access" => studio::Tab::Access,
+        "about" => studio::Tab::About,
         _ => studio::Tab::Home,
     };
+    if s.tab == studio::Tab::About {
+        s.update = update::demo(parts.get(5).copied().unwrap_or(""));
+    }
     if matches!(s.tab, studio::Tab::Engine | studio::Tab::Home) {
         if let Some(engine) = parts.get(5).filter(|e| !e.is_empty()) {
             // "none": no engine chosen, as on a fresh install.
@@ -680,6 +690,11 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    // Check for a new version and install it into this bundle, from a
+    // terminal: `--update`, or `--update --check` to only look.
+    if args.iter().any(|a| a == "--update") {
+        std::process::exit(update::cli(args.iter().any(|a| a == "--check")));
     }
     if let Some(i) = args.iter().position(|a| a == "--check") {
         let seconds = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(6);
