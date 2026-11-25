@@ -161,7 +161,7 @@ fn filter_chip(p: Ink, key: &str, title: &'static str, on: bool) -> El {
         .radius(12.0)
         .fill(if on { p.accent } else { p.t.control_track })
         .hover(if on { Color::TRANSPARENT } else { p.t.hover })
-        .child(text(title).font(TextStyle::new(11.5, 550.0)).color(if on { Color::WHITE } else { p.t.text }))
+        .child(text(title).font(TextStyle::new(11.5, 550.0)).color(if on { p.on_accent } else { p.t.text }))
 }
 
 /// One entry found: when and where from, its words with the matches

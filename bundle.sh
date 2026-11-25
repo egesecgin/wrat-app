@@ -30,7 +30,13 @@ APP=target/bundle/Wrat.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/wrat-app"
-"$APP/Contents/MacOS/wrat-app" --write-icon "$APP/Contents/Resources/AppIcon.icns"
+# The icon comes from brand/icon.svg; without rsvg-convert the app draws
+# the same shape itself.
+if command -v rsvg-convert >/dev/null; then
+    brand/make.sh --icns "$APP/Contents/Resources/AppIcon.icns"
+else
+    "$APP/Contents/MacOS/wrat-app" --write-icon "$APP/Contents/Resources/AppIcon.icns"
+fi
 
 # Audio and video files can be dropped on the app's icon or opened with it
 # (they are transcribed). Ranked Alternate: wrat is offered under "Open With",

@@ -20,6 +20,7 @@ use wrat_core::{audio, engine, history, polish};
 
 mod about;
 mod cleanup;
+mod colors;
 mod controls;
 mod history_page;
 mod home;
@@ -156,6 +157,11 @@ pub struct Studio {
     pub copy: fn(&str) -> Result<(), String>,
     /// New versions: what the last check found, and how far an install is.
     pub update: crate::update::Update,
+    /// The custom palette's colour being edited, and it as hue, saturation
+    /// and brightness (kept apart from the hex so a grey keeps its hue).
+    pub paint: usize,
+    pub hsv: (f32, f32, f32),
+    pub hex: TextEdit,
 }
 
 fn system_access() -> (State, bool) {
@@ -217,8 +223,12 @@ impl Studio {
             drop_over: false,
             copy: wrat_core::clipboard::copy,
             update: Default::default(),
+            paint: 0,
+            hsv: (0.0, 0.0, 0.0),
+            hex: TextEdit::new(""),
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
+        s.edit_paint(0);
         s.reload();
         s
     }
@@ -644,19 +654,28 @@ pub fn open_settings(cfg: &mut Config) {
 struct Ink {
     t: Theme,
     accent: Color,
+    /// Text on the accent: black or white, whichever reads.
+    on_accent: Color,
+    /// The logo's four bars, in the palette's colours.
+    marks: [Color; 4],
     hair: f32,
     dark: bool,
 }
 
 pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let dark = s.dark(cx);
-    let pal = wrat_core::palette::by_name(&s.cfg.theme);
+    let pal = wrat_core::palette::of(&s.cfg);
+    let accent = pal.accent(dark);
     let p = Ink {
         t: tok::theme(dark),
-        accent: srgb(pal.rgb(if dark { 0.72 } else { 0.62 })),
+        accent: srgb(accent),
+        on_accent: srgb(wrat_core::palette::text_on(accent)),
+        marks: crate::capsule::marks(&pal, dark),
         hair: 1.0 / cx.env().scale,
         dark,
     };
+    // Keyboard focus shows in the palette's accent too.
+    cx.focus_ring(2.0, 2.0, p.accent.alpha(0.85));
     let page = match s.tab {
         Tab::Home => home(s, p),
         Tab::History => history_page(s, p),
@@ -736,7 +755,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
         .gap(space::S3)
         .border_sides([0.0, p.hair, 0.0, 0.0], t.separator)
         .child(
-            row().key("brand").px(10.0).gap(8.0).center_y().child(crate::capsule::mark(p.accent, 17.0)).child(
+            row().key("brand").px(10.0).gap(8.0).center_y().child(crate::capsule::mark(p.marks, 18.0)).child(
                 text("wrat").font(TextStyle::new(15.0, 650.0)).color(t.text),
             ),
         )

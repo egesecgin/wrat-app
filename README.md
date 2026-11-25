@@ -24,7 +24,7 @@ This is the native app. The same engine also runs in a terminal: [wrat](https://
 
 - **Global shortcuts.** Tap to start and stop, or hold to talk. Any key or combination, a pair of modifiers, or a single modifier key such as right ⌥.
 - **Two shapes.** A capsule on the edge of the screen, or a display: a bigger card with the graph filling it. The display comes in when a take starts and leaves when it is done; the capsule does the same, or stays on screen between takes if you set it to.
-- **Twelve views, five palettes.** Wave, bars, aura, scope, waterfall, pixel, ridge, rings, lissa, swarm, plasma, warp.
+- **Twelve views, nine palettes, or your own.** Wave, bars, aura, scope, waterfall, pixel, ridge, rings, lissa, swarm, plasma, warp. Build a palette from two to four colours of your own; it colours the graph, the capsule, the window's buttons and switches, the logo, and the menu-bar icon if you like.
 - **On-device or cloud speech.** Whistle, Parakeet, MLX Whisper and whisper.cpp run locally; Groq, OpenAI, Mistral, Fireworks, ElevenLabs and Deepgram use your own API key. Models download in the app.
 - **Permissions, set up properly.** A page shows what is allowed and what is not, and follows the answers live. "Allow" makes macOS ask and put wrat in the right list by itself; there is a tile to drag into a list by hand, and a reset. wrat opens on that page when something it needs is missing.
 - **Post-processing.** Remove fillers instantly, or have a model rewrite the take: Groq, OpenAI, xAI Grok, Mistral or Fireworks in the cloud, or Ollama, MLX or any OpenAI-compatible server on your own machine. Pick a style, translate into another language, add your own instructions.
@@ -79,7 +79,10 @@ Rust, on [Rune](https://github.com/anomalyco/rune) for the windows and [wrat-cor
 | `studio/recorder.rs` | the shortcut recorder, and what runs between frames |
 | `studio/login.rs` | open at login |
 | `studio/tests.rs` | the window driven headlessly, at its real size |
-| `icon.rs` | the app icon, drawn from geometry |
+| `icon.rs` | the app icon, drawn from geometry in any palette's colours |
+| `studio/colors.rs` | the palettes and the custom palette editor |
+
+The icon and logo come from the SVGs in `brand/`: `brand/make.sh` renders the README images into `docs/brand/` (the icon, the mark, the logo for light and dark backgrounds, the menu-bar template), and `bundle.sh` builds the app's `.icns` from `brand/icon.svg` with it.
 
 `wrat-app --check 6` runs one whole take with no window and prints every step.
 

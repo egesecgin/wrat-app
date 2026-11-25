@@ -748,3 +748,102 @@ fn an_update_offers_what_this_copy_can_do_with_it() {
 fn the_menu_bar_can_check_for_updates() {
     assert!(crate::tray::has_item("update"));
 }
+
+/// Your own colours: picked, typed, dragged, saved, and painted on the
+/// window's accent and its logo, with text on the accent that reads.
+#[test]
+fn a_custom_palette_is_built_saved_and_painted() {
+    use wrat_core::palette::{self, CUSTOM};
+    let mut rt = window();
+    click(&mut rt, "look");
+    assert!(rt.find("hue-slider").is_none(), "the editor shows only for a custom palette");
+    click(&mut rt, "swatches/custom");
+    assert_eq!(rt.state.cfg.theme, CUSTOM);
+    assert_eq!(rt.state.cfg.desk.colors.len(), 4);
+    assert!(rt.find("add-paint").is_none(), "four colours is the most");
+
+    // A pale first colour by hex: the accent takes it, with black text on it.
+    click(&mut rt, "paint0");
+    rt.state.hex = TextEdit::new("FFE066");
+    click(&mut rt, "hex-apply");
+    assert_eq!(rt.state.cfg.desk.colors[0], "#ffe066");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let yellow = srgb([0xff, 0xe0, 0x66]);
+    let els = rt.elements();
+    let chip = els.iter().find(|e| e.role == "radio" && e.label.as_deref() == Some("Wave")).expect("the chosen view's chip");
+    assert_eq!(chip.fill, yellow, "the selected chip is in the accent");
+    let words = els.iter().find(|e| e.text.as_deref() == Some("Wave")).expect("the chip's words");
+    assert_eq!(words.text_color, Some(srgb([0, 0, 0])), "dark text on a pale accent");
+    let pal = palette::of(&rt.state.cfg);
+    let bar = els.iter().find(|e| e.path.contains("brand") && e.key.as_deref() == Some("bar0")).expect("the logo's first bar");
+    assert!([crate::capsule::marks(&pal, true)[0], crate::capsule::marks(&pal, false)[0]].contains(&bar.fill), "the logo follows the palette");
+
+    // The record button on the Dictate page, too.
+    click(&mut rt, "home");
+    let els = rt.elements();
+    let label = els.iter().find(|e| e.key.as_deref() == Some("record-label")).expect("the record button's words");
+    assert_eq!(label.text_color, Some(srgb([0, 0, 0])));
+    click(&mut rt, "look");
+
+    // A deep colour flips the text to white.
+    rt.state.hex = TextEdit::new("#1d2a6b");
+    click(&mut rt, "hex-apply");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let els = rt.elements();
+    let words = els.iter().find(|e| e.text.as_deref() == Some("Wave")).expect("the chip's words");
+    assert_eq!(words.text_color, Some(srgb([255, 255, 255])));
+
+    // Fewer colours, then one more again.
+    click(&mut rt, "remove-paint");
+    assert_eq!(rt.state.cfg.desk.colors.len(), 3);
+    click(&mut rt, "add-paint");
+    assert_eq!(rt.state.cfg.desk.colors.len(), 4);
+    assert_eq!(rt.state.paint, 3);
+
+    // Dragging the hue moves the colour live; letting go saves it.
+    let before = rt.state.cfg.desk.colors[3].clone();
+    let (x, y) = reveal(&mut rt, "hue-slider");
+    rt.pointer_down(x - 90.0, y);
+    rt.frame(1.0 / 60.0);
+    for k in 1..=10 {
+        rt.pointer_move(x - 90.0 + k as f32 * 12.0, y);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(x + 30.0, y);
+    rt.frame(1.0 / 60.0);
+    let after = rt.state.cfg.desk.colors[3].clone();
+    assert_ne!(after, before, "the hue moved");
+    let (h, _, _) = palette::to_hsv(palette::parse_hex(&after).unwrap());
+    assert!((h - 240.0).abs() < 25.0, "two thirds along is blue, got hue {h}");
+
+    // The menu-bar icon can take the colours too.
+    if cfg!(target_os = "macos") {
+        click(&mut rt, "tray-color");
+        assert!(rt.state.cfg.desk.tray_color);
+    }
+
+    // All of it is in the settings file.
+    let on_disk = Config::load();
+    assert_eq!(on_disk.theme, CUSTOM);
+    assert_eq!(on_disk.desk.colors, rt.state.cfg.desk.colors);
+    assert_eq!(on_disk.desk.tray_color, cfg!(target_os = "macos"));
+}
+
+/// Every palette, with a custom one among them, fits the smallest window
+/// with the editor open.
+#[test]
+fn the_palettes_and_the_editor_fit_the_smallest_window() {
+    let mut rt = window_sized(SMALLEST);
+    click(&mut rt, "look");
+    click(&mut rt, "swatches/custom");
+    let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
+    for key in ["graphite", "custom", "hue-slider", "hex-apply", "custom-colors", "remove-paint"] {
+        reveal(&mut rt, key);
+        let (r, _) = rt.presented(key).unwrap_or_else(|| panic!("{key} is not shown"));
+        assert!(r[0] + r[2] <= page[0] + page[2] + 0.5, "{key} runs off: {r:?} in {page:?}");
+    }
+}

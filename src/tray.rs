@@ -45,18 +45,30 @@ pub fn has_item(id: &str) -> bool {
     pick(id).is_some()
 }
 
-/// wrat's mark, the icon's five bars, as straight-alpha RGBA. Black with
-/// alpha: macOS tints a template image itself for light and dark menu bars.
-fn icon(px: usize, ink: [f32; 3]) -> Vec<u8> {
+/// wrat's mark, the icon's four bars, as straight-alpha RGBA, `px` square
+/// (18 pt: 36 px on a Retina menu bar). Drawn on a 36 grid where every edge
+/// lands on a pixel: bars 5 wide, 4 apart. `inks` colours each bar; one ink
+/// in black with alpha makes a template image, which macOS tints itself for
+/// light and dark menu bars.
+pub fn icon(px: usize, inks: [[f32; 3]; 4]) -> Vec<u8> {
     let mut c = Canvas::new(px, px);
-    let u = px as f32 / 18.0;
+    let u = px as f32 / 36.0;
     for (i, share) in crate::icon::BARS.into_iter().enumerate() {
-        let tall = 14.0 * share;
-        let x = (2.0 + i as f32 * 3.0) * u;
-        let y = (18.0 - tall) / 2.0 * u;
-        c.bar(x, y, x + 2.0 * u, y + tall * u, 1.0 * u, 1.0, |_| ink);
+        let tall = (32.0 * share / 2.0).round() * 2.0;
+        let x = (2.0 + i as f32 * 9.0) * u;
+        let y = (36.0 - tall) / 2.0 * u;
+        c.bar(x, y, x + 5.0 * u, y + tall * u, 2.5 * u, 1.0, |_| inks[i]);
     }
     c.into_rgba()
+}
+
+/// The menu-bar icon's inks: the palette's four marks, or black for the
+/// template.
+pub fn inks(colors: Option<[[u8; 3]; 4]>) -> [[f32; 3]; 4] {
+    match colors {
+        Some(c) => c.map(|c| c.map(|v| v as f32 / 255.0)),
+        None => [[0.0; 3]; 4],
+    }
 }
 
 /// The menu-bar item, alive for as long as this is.
@@ -64,6 +76,8 @@ pub struct Tray {
     _item: Box<dyn std::any::Any>,
     #[cfg(target_os = "macos")]
     toggle: tray_icon::menu::MenuItem,
+    #[cfg(target_os = "macos")]
+    item: tray_icon::TrayIcon,
     #[cfg(target_os = "macos")]
     update: Option<tray_icon::menu::MenuItem>,
 }
@@ -100,6 +114,17 @@ impl Tray {
         #[cfg(not(target_os = "macos"))]
         let _ = update_title(newer);
     }
+
+    /// The icon in the palette's colours (`Some`), or the plain template
+    /// macOS tints (`None`). Main thread only.
+    pub fn set_colors(&self, colors: Option<[[u8; 3]; 4]>) {
+        #[cfg(target_os = "macos")]
+        if let Ok(icon) = tray_icon::Icon::from_rgba(icon(36, inks(colors)), 36, 36) {
+            let _ = self.item.set_icon_with_as_template(Some(icon), colors.is_none());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = colors;
+    }
 }
 
 /// Put the item in the menu bar. Call on the main thread, once the event loop
@@ -128,7 +153,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
             on(p);
         }
     }));
-    let icon = Icon::from_rgba(icon(36, [0.0, 0.0, 0.0]), 36, 36).map_err(|e| e.to_string())?;
+    let icon = Icon::from_rgba(icon(36, inks(None)), 36, 36).map_err(|e| e.to_string())?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("wrat")
@@ -136,7 +161,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
         .with_icon_as_template(true)
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Tray { _item: Box::new(tray), toggle: toggle.ok_or("the menu has no first item")?, update })
+    Ok(Tray { _item: Box::new(()), toggle: toggle.ok_or("the menu has no first item")?, update, item: tray })
 }
 
 /// Windows and Linux: Rune's own tray. A click opens wrat, the menu does the
@@ -152,7 +177,7 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
         }
         menu.push(TrayItem::action(*id, *title));
     }
-    let spec = TraySpec::new("dev.wrat.desk", "wrat", TrayIcon::rgba(32, 32, icon(32, [1.0, 1.0, 1.0]))).tooltip("wrat").menu(menu);
+    let spec = TraySpec::new("dev.wrat.desk", "wrat", TrayIcon::rgba(32, 32, icon(32, [[1.0; 3]; 4]))).tooltip("wrat").menu(menu);
     let tray = RuneTray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => on(Pick::Open),
         TrayEvent::Menu(id) => {

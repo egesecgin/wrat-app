@@ -19,6 +19,8 @@ pub struct Capsule {
     pub size: String,
     /// The palette's name; the accent follows it.
     pub theme: String,
+    /// A custom palette's colours, see `Desk::colors`.
+    pub colors: Vec<String>,
     /// Keep a quiet pill on screen between takes.
     pub idle_pill: bool,
     /// The main hotkey, spelled for people, for the idle pill.
@@ -77,7 +79,7 @@ const TABULAR: TextStyle = TextStyle::new(12.5, 550.0).features("'tnum' 1");
 
 pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
     let (w, h) = capsule_size(&c.size);
-    let pal = wrat_core::palette::by_name(&c.theme);
+    let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
     let accent = srgb(pal.rgb(0.85));
     if c.mode == "stage" {
         return droppable(col().key("capsule").w_full().h_full().center().child(display(c, accent)));
@@ -151,7 +153,7 @@ fn state(c: &Capsule, accent: Color, words: TextStyle, recording: impl FnOnce() 
         Phase::Idle => row()
             .key("idle")
             .gap(8.0)
-            .child(mark(accent, 13.0))
+            .child(mark(marks(&wrat_core::palette::resolve(&c.theme, &c.colors), true), 13.0))
             .child(text("wrat").key("label").font(words).color(INK.alpha(0.9)))
             .children((!c.hint.is_empty()).then(|| text(c.hint.clone()).key("hint").font(words).color(INK.alpha(0.5)))),
     }
@@ -260,14 +262,36 @@ fn badge(glyph: &'static str, color: Color) -> El {
         .child(text(glyph).font(TextStyle::new(11.5, 700.0)).color(color))
 }
 
-/// wrat's mark, the icon's five bars, `tall` points high.
-pub fn mark(color: Color, tall: f32) -> El {
-    let wide = (tall / 6.0).max(2.0);
-    let mut r = row().key("mark").gap(wide * 0.8).center_y().h(tall);
+/// wrat's mark, the icon's four bars, `tall` points high, each bar its own
+/// colour.
+pub fn mark(colors: [Color; 4], tall: f32) -> El {
+    let wide = (tall / 4.5).max(2.0);
+    let mut r = row().key("mark").gap(wide / 2.0).center_y().h(tall);
     for (i, share) in crate::icon::BARS.into_iter().enumerate() {
-        r = r.child(el().key(format!("bar{i}")).size(wide, (tall * share).max(wide)).radius(wide / 2.0).fill(color));
+        r = r.child(el().key(format!("bar{i}")).size(wide, (tall * share).max(wide)).radius(wide / 2.0).fill(colors[i]));
     }
     r
+}
+
+/// A palette's four marks as the logo's colours. On a light background the
+/// palest are taken down a little, so no bar disappears into the window.
+pub fn marks(pal: &wrat_core::palette::Palette, dark: bool) -> [Color; 4] {
+    pal.marks().map(|c| {
+        if !dark && wrat_core::palette::luminance(c) > 0.55 {
+            srgb(c.map(|v| (v as f32 * 0.72) as u8))
+        } else {
+            srgb(c)
+        }
+    })
+}
+
+/// "custom=ff4f8b,4d9dff" in a preview spec: a custom palette; anything else
+/// is a palette's name.
+pub fn preview_theme(spec: &str) -> (String, Vec<String>) {
+    match spec.strip_prefix("custom=") {
+        Some(list) => (wrat_core::palette::CUSTOM.to_string(), list.split(',').map(|c| format!("#{}", c.trim_start_matches('#'))).collect()),
+        None => (spec.to_string(), Vec::new()),
+    }
 }
 
 /// Errors are sentences; the capsule has room for a few words.
@@ -292,6 +316,8 @@ fn droppable(root: El) -> El {
 }
 
 pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
+    let (theme, colors) = preview_theme(theme);
+    let pal = wrat_core::palette::resolve(&theme, &colors);
     let (gw, gh) = capsule_graph(size);
     let graph = Pixels::new();
     let signal = crate::viz::demo_signal(2.6);
@@ -299,14 +325,15 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
     graph.set(
         pw as u32,
         ph as u32,
-        crate::viz::render(view, &signal, wrat_core::palette::by_name(theme), pw, ph, 2.0),
+        crate::viz::render(view, &signal, &pal, pw, ph, 2.0),
     );
     Capsule {
         status: Status { phase, ..Status::default() },
         graph,
         clock: LiveText::new("0:07"),
         size: size.to_string(),
-        theme: theme.to_string(),
+        theme,
+        colors,
         idle_pill: true,
         hint: "⌃⇧".to_string(),
         tx: None,
@@ -325,7 +352,8 @@ pub fn demo_display(phase: Phase, view: &str, theme: &str, size: (f32, f32)) -> 
     let (gw, gh) = display_graph(size);
     let (pw, ph) = ((gw * 2.0) as usize, (gh * 2.0) as usize);
     let signal = crate::viz::demo_signal(2.6);
-    c.display_pixels.set(pw as u32, ph as u32, crate::viz::render(view, &signal, wrat_core::palette::by_name(theme), pw, ph, 2.0));
+    let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
+    c.display_pixels.set(pw as u32, ph as u32, crate::viz::render(view, &signal, &pal, pw, ph, 2.0));
     c.mode = "stage".to_string();
     c.display = size;
     c

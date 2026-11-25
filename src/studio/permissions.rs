@@ -71,7 +71,7 @@ pub(super) fn access_page(s: &Studio, p: Ink) -> El {
             .radius(10.0)
             .fill(rune::oklch(0.16, 0.012, 285.0))
             .border(p.hair, Color::WHITE.alpha(0.14))
-            .child(crate::capsule::mark(p.accent, 16.0))
+            .child(crate::capsule::mark(p.marks, 16.0))
             .child(text("Wrat").font(TextStyle::new(13.0, 600.0)).color(Color::WHITE))
             .drag_out(|s: &Studio| s.bundle.as_ref().map(|app| rune::DragItem::new().file(app)));
         by_hand.push(setting(
