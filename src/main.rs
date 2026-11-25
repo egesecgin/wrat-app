@@ -4,6 +4,7 @@
 
 mod capsule;
 mod icon;
+mod place;
 mod session;
 mod sheet;
 mod studio;
@@ -11,8 +12,8 @@ mod tray;
 mod update;
 mod viz;
 
-use capsule::Capsule;
-use rune::{Align, App, AppSpec, ConfiguredOverlay, DisplayTarget, KeyPolicy, LiveText, OverlayInput, OverlayPlacement, Pixels, ScreenEdge};
+use capsule::{Capsule, Moved};
+use rune::{App, AppSpec, ConfiguredOverlay, DisplayTarget, KeyPolicy, LiveText, OverlayHandle, OverlayInput, OverlayPlacement, Pixels};
 use session::{capsule_size, Cmd, Outputs, Phase, Status};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -21,19 +22,39 @@ use studio::Studio;
 use wrat_core::config::{Config, Desk};
 use wrat_core::onboard::Combo;
 
-/// Where the capsule goes for a look.
-fn placement(desk: &Desk) -> OverlayPlacement {
-    let (edge, margin) = match desk.edge.as_str() {
-        // Clear of the Dock at the bottom, of the menu bar and notch on top.
-        "bottom" => (ScreenEdge::Bottom, 96.0),
-        _ => (ScreenEdge::Top, 46.0),
-    };
-    let (align, inset) = match desk.align.as_str() {
-        "left" => (Align::Start, 24.0),
-        "right" => (Align::End, 24.0),
-        _ => (Align::Center, 0.0),
-    };
-    OverlayPlacement::Edge { edge, margin, align, inset }
+/// Where what a take shows goes, how big it is, and on which display: where
+/// it was dragged to on the displays there are now, else its preset.
+fn whereabouts(desk: &Desk) -> (OverlayPlacement, DisplayTarget, (f32, f32)) {
+    let displays = place::displays();
+    if let Some(spot) = place::spot_now(desk, &displays) {
+        let (min, max) = place::limits(&desk.mode);
+        let size = (spot.w.clamp(min.0, max.0), spot.h.clamp(min.1, max.1));
+        let r = place::kept_on_screen([spot.x, spot.y, size.0, size.1], &displays);
+        return (OverlayPlacement::Rect { x: r[0], y: r[1], width: r[2], height: r[3] }, DisplayTarget::Primary, (r[2], r[3]));
+    }
+    let size = overlay_size(desk);
+    let under = if desk.edge == "middle" { place::display_under_pointer(&displays) } else { None };
+    (place::preset(desk, size, under), DisplayTarget::UnderPointer, size)
+}
+
+/// Put what a take shows where `desk` says, at its size, and tell the
+/// capsule and the session how big it is now.
+fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk) {
+    let (placement, display, size) = whereabouts(desk);
+    overlay.set_display(display);
+    overlay.resize(size);
+    overlay.set_placement(Some(placement));
+    let stage = desk.mode == "stage";
+    let fit = (!stage && size != capsule_size(&desk.size)).then_some(size);
+    overlay.update(move |c: &mut Capsule, _| {
+        if stage {
+            c.display = size;
+        } else {
+            c.fit = fit;
+        }
+    });
+    let _ = tx.send(Cmd::CapsuleSize(fit));
+    let _ = tx.send(Cmd::Display(stage.then(|| session::display_graph(size))));
 }
 
 fn hint(cfg: &Config) -> String {
@@ -108,11 +129,13 @@ fn run() {
     }
     let main = app.handle();
 
+    let (first_place, first_display, _) = whereabouts(&cfg.desk);
     let mut overlay_spec: ConfiguredOverlay<Capsule> =
         rune::OverlaySpec::new("wrat", overlay_size(&cfg.desk), capsule::view).options(rune::OverlayOptions {
-            placement: Some(placement(&cfg.desk)),
-            // Wherever you are looking: the display the pointer is on.
-            display: DisplayTarget::UnderPointer,
+            placement: Some(first_place),
+            // Wherever you are looking: the display the pointer is on; or
+            // where it was dragged to.
+            display: first_display,
             input: OverlayInput::All,
             exclude_from_capture: cfg.desk.private,
             ..Default::default()
@@ -136,6 +159,13 @@ fn run() {
             display_pixels: display_pixels.clone(),
             set_mode: None,
             transcribe: None,
+            fit: None,
+            mover: None,
+            held: None,
+            dragged: false,
+            hover: place::Grip::default(),
+            pointer: place::pointer,
+            screens: place::displays,
         },
     );
 
@@ -170,7 +200,11 @@ fn run() {
             let cfg = Config::load();
             let groups = sheet::groups(&cfg);
             let size = sheet::size(&groups);
+            let displays = place::displays();
+            let mut middle = cfg.desk.clone();
+            middle.edge = "middle".into();
             overlay.resize(size);
+            overlay.set_placement(Some(place::preset(&middle, size, place::display_under_pointer(&displays))));
             overlay.set_exclude_from_capture(cfg.desk.private);
             overlay.update(move |s: &mut sheet::Sheet, _| {
                 s.groups = groups;
@@ -194,7 +228,7 @@ fn run() {
     // One place decides whether the capsule is on screen: while a take is in
     // any state but idle, or always if you asked for the idle pill.
     let sync = {
-        let (shown, overlay) = (shown.clone(), overlay.clone());
+        let (shown, overlay, tx) = (shown.clone(), overlay.clone(), tx.clone());
         move || {
             let Ok(mut s) = shown.lock() else { return };
             let peeking = s.peek.is_some_and(|until| std::time::Instant::now() < until);
@@ -204,6 +238,9 @@ fn run() {
             if want != s.visible {
                 s.visible = want;
                 if want {
+                    // The pointer may be on another display by now, or the
+                    // displays may have changed since it was dragged.
+                    locate(&overlay, &tx, &s.desk);
                     overlay.fade_in(Duration::from_millis(140));
                 } else {
                     overlay.fade_out(Duration::from_millis(220));
@@ -250,11 +287,10 @@ fn run() {
     let apply: Arc<dyn Fn(&Config) + Send + Sync> = {
         let (shown, overlay, sync, tx, main) = (shown.clone(), overlay.clone(), sync.clone(), tx.clone(), main.clone());
         Arc::new(move |cfg: &Config| {
-            let display = cfg.desk.mode == "stage";
             let moved = match shown.lock() {
                 Ok(mut s) => {
                     let (a, b) = (&s.desk, &cfg.desk);
-                    let moved = a.edge != b.edge || a.align != b.align || a.size != b.size || a.mode != b.mode || a.stage != b.stage;
+                    let moved = a.edge != b.edge || a.align != b.align || a.size != b.size || a.mode != b.mode || a.stage != b.stage || a.custom != b.custom || a.spots != b.spots;
                     s.desk = cfg.desk.clone();
                     if moved {
                         s.peek = Some(std::time::Instant::now() + Duration::from_millis(1800));
@@ -263,10 +299,8 @@ fn run() {
                 }
                 Err(_) => false,
             };
-            overlay.resize(overlay_size(&cfg.desk));
-            overlay.set_placement(Some(placement(&cfg.desk)));
+            locate(&overlay, &tx, &cfg.desk);
             overlay.set_exclude_from_capture(cfg.desk.private);
-            let _ = tx.send(Cmd::Display(display.then(|| session::display_graph(cfg.desk.stage))));
             let (desk, theme, hint_text) = (cfg.desk.clone(), cfg.theme.clone(), hint(cfg));
             // The menu-bar item names the main shortcut too.
             let menu_hint = hint_text.clone();
@@ -284,7 +318,6 @@ fn run() {
                 c.idle_pill = desk.show == "always";
                 c.hint = hint_text;
                 c.mode = desk.mode;
-                c.display = desk.stage;
             });
             sync();
             if moved {
@@ -310,6 +343,26 @@ fn run() {
                 s.cfg.desk.mode = next.to_string();
                 s.changed();
             });
+        })
+    };
+
+    // The capsule or the display being dragged: the window follows, and
+    // where it ends up is kept for these displays.
+    let mover: Arc<dyn Fn(Moved) + Send + Sync> = {
+        let (overlay, tx, main, shown) = (overlay.clone(), tx.clone(), main.clone(), shown.clone());
+        Arc::new(move |m: Moved| match m {
+            Moved::To(r) => {
+                overlay.set_display(DisplayTarget::Primary);
+                overlay.set_placement(Some(OverlayPlacement::Rect { x: r[0], y: r[1], width: r[2], height: r[3] }));
+                let stage = shown.lock().map(|s| s.desk.mode == "stage").unwrap_or(false);
+                let _ = tx.send(if stage { Cmd::Display(Some(session::display_graph((r[2], r[3])))) } else { Cmd::CapsuleSize(Some((r[2], r[3]))) });
+            }
+            Moved::Done(Some(r)) => main.update(move |s: &mut Studio, _| s.dragged_to(r)),
+            Moved::Done(None) => {
+                if let Ok(s) = shown.lock() {
+                    locate(&overlay, &tx, &s.desk);
+                }
+            }
         })
     };
 
@@ -360,6 +413,7 @@ fn run() {
                 c.open_main = Some(open_main);
                 c.set_mode = Some(set_mode);
                 c.transcribe = Some(transcribe);
+                c.mover = Some(mover);
             }
         });
         let (first_look, me, files_main) = (cfg.clone(), main.clone(), main.clone());
@@ -582,8 +636,10 @@ fn preview(what: &str) -> bool {
     let parts: Vec<&str> = what.split(':').collect();
     match parts.first().copied() {
         Some("capsule") => {
-            let size = capsule_size(parts.get(2).copied().unwrap_or("medium"));
-            rune::run(AppSpec::new("capsule", (size.0 + 28.0, size.1 + 28.0), preview_capsule, capsule::view));
+            let size = preview_capsule().shape();
+            // Room to be dragged wider in a scripted run.
+            let room = if std::env::var_os("WRAT_PREVIEW_ROOM").is_some() { 140.0 } else { 0.0 };
+            rune::run(AppSpec::new("capsule", (size.0 + 28.0 + room, size.1 + 28.0 + room / 4.0), preview_capsule, capsule::view));
             true
         }
         Some("display") => {
@@ -620,7 +676,15 @@ fn preview_capsule() -> Capsule {
     let size = parts.next().unwrap_or("medium").to_string();
     let view = parts.next().unwrap_or("wave").to_string();
     let theme = parts.next().unwrap_or("magma").to_string();
-    let mut c = capsule::demo(phase, &size, &theme, &view);
+    // A size as `300x48`: where it was dragged to.
+    let fit = size.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)));
+    let mut c = capsule::demo(phase, if fit.is_some() { "medium" } else { &size }, &theme, &view);
+    c.fit = fit;
+    if let Some(fit) = fit {
+        let (gw, gh) = session::graph_of(fit);
+        let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
+        c.graph.set((gw * 2.0) as u32, (gh * 2.0) as u32, viz::render(&view, &viz::demo_signal(2.6), &pal, (gw * 2.0) as usize, (gh * 2.0) as usize, 2.0));
+    }
     // `capsule:<phase>:<size>:<view>:<theme>:<style>:locked:marked`: the
     // style a take is written in, a take locked on hands-free, one the clean
     // key marked.
@@ -628,6 +692,11 @@ fn preview_capsule() -> Capsule {
     let rest: Vec<&str> = parts.collect();
     c.status.locked = rest.contains(&"locked");
     c.status.marked = rest.contains(&"marked");
+    // A scripted drag has no desktop: it moves on the window's points, and
+    // says where it would put the capsule.
+    c.pointer = || None;
+    c.screens = || vec![[0.0, 0.0, 1512.0, 982.0]];
+    c.mover = Some(Arc::new(|m| eprintln!("capsule: {m:?}")));
     c
 }
 
@@ -755,6 +824,11 @@ fn preview_studio() -> Studio {
         s.cfg.polish.clean = wrat_core::config::CleanMode::Key;
         s.cfg.take_keys.stop = Some("ctrl+enter".into());
         s.cfg.hotkey_sheet = Some("f19".into());
+    }
+    // `studio:look:…:custom`: it was dragged somewhere.
+    if s.tab == studio::Tab::Look && parts.get(5) == Some(&"custom") {
+        s.cfg.desk.custom = true;
+        s.cfg.desk.set_spot(wrat_core::config::Spot { screens: String::new(), mode: "pill".into(), x: 600.0, y: 500.0, w: 320.0, h: 48.0 });
     }
     // Never the real history in a picture: a few lines that show the shape.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

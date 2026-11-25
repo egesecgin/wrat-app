@@ -1358,12 +1358,49 @@ fn clean_mode_is_set_at_the_top_of_the_rewrite_card() {
     assert_eq!(about(&rt), "no backend chosen below");
 }
 
+/// Position: the presets one click each, Custom once it was dragged, and
+/// Reset back to the start.
+#[test]
+fn the_capsule_goes_to_a_preset_or_where_it_was_dragged() {
+    let mut rt = window();
+    click(&mut rt, "look");
+    assert!(rt.find("place-chips/place-custom").is_none(), "nothing dragged yet");
+    for (id, _, edge, align) in crate::place::PRESETS {
+        click(&mut rt, &format!("place-chips/place-{id}"));
+        assert_eq!((rt.state.cfg.desk.edge.as_str(), rt.state.cfg.desk.align.as_str()), (edge, align), "{id}");
+        assert!(!rt.state.cfg.desk.custom);
+    }
+    // Dragged: Custom, and where it went is kept.
+    rt.state.dragged_to([300.0, 400.0, 320.0, 48.0]);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.cfg.desk.custom);
+    assert!(rt.find("place-chips/place-custom").is_some());
+    let disk = Config::load();
+    assert!(disk.desk.custom && disk.desk.spots.len() == 1);
+    assert_eq!((disk.desk.spots[0].x, disk.desk.spots[0].w), (300.0, 320.0));
+    // A preset size while dragged: the spot takes it where it is.
+    click(&mut rt, "size-control/segments/large");
+    assert_eq!((rt.state.cfg.desk.spots[0].x, rt.state.cfg.desk.spots[0].w, rt.state.cfg.desk.spots[0].h), (300.0, 348.0, 52.0));
+    // A preset again, then Custom again: it goes back where it was.
+    click(&mut rt, "place-chips/place-bottom");
+    assert!(!rt.state.cfg.desk.custom);
+    click(&mut rt, "place-chips/place-custom");
+    assert!(rt.state.cfg.desk.custom);
+    // Reset: as it started.
+    click(&mut rt, "reset-place");
+    let d = &rt.state.cfg.desk;
+    assert!(!d.custom && d.spots.is_empty());
+    assert_eq!((d.edge.as_str(), d.align.as_str(), d.size.as_str()), ("top", "center", "medium"));
+}
+
 /// The new cards fit beside the others, at both window sizes.
 #[test]
 fn the_shortcuts_and_look_cards_fit_the_page() {
     for size in [REAL, SMALLEST] {
         let mut rt = window_sized(size);
-        for (tab, cards) in [("shortcuts", &["hotkeys", "during", "behaviour", "show-sheet"][..]), ("cleanup", &["clean-mode"][..])] {
+        rt.state.cfg.desk.custom = true;
+        for (tab, cards) in [("shortcuts", &["hotkeys", "during", "behaviour", "show-sheet"][..]), ("look", &["on-screen", "position", "reset-place"][..]), ("cleanup", &["clean-mode"][..])] {
             click(&mut rt, tab);
             let (page, _) = rt.presented(&format!("content-{:?}", rt.state.tab)).expect("page");
             for key in cards {

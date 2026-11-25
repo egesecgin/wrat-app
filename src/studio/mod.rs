@@ -607,6 +607,17 @@ impl Studio {
         }
     }
 
+    /// The capsule (or the display) was dragged here: it stays here, on
+    /// these displays, and the Look page says Custom.
+    pub fn dragged_to(&mut self, r: [f32; 4]) {
+        self.cfg.refresh();
+        let screens = crate::place::arrangement(&crate::place::displays());
+        let mode = self.cfg.desk.mode.clone();
+        self.cfg.desk.custom = true;
+        self.cfg.desk.set_spot(wrat_core::config::Spot { screens, mode, x: r[0], y: r[1], w: r[2], h: r[3] });
+        self.changed();
+    }
+
     /// Open the shortcut sheet, or put it away.
     pub fn toggle_sheet(&self) {
         if let Some(sheet) = &self.sheet {

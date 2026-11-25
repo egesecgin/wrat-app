@@ -36,6 +36,8 @@ pub enum Cmd {
     /// What a take shows is the display, with a graph this many points
     /// across; or it is the capsule.
     Display(Option<(f32, f32)>),
+    /// The capsule was dragged to this size (points), or is a preset's.
+    CapsuleSize(Option<(f32, f32)>),
     /// A shortcut is being recorded in the window: hotkeys mean nothing until
     /// it is done.
     Hold(bool),
@@ -154,7 +156,11 @@ pub fn capsule_size(size: &str) -> (f32, f32) {
 
 /// Points. The part of the capsule the graph gets.
 pub fn capsule_graph(size: &str) -> (f32, f32) {
-    let (w, h) = capsule_size(size);
+    graph_of(capsule_size(size))
+}
+
+/// Points. The part of a capsule this big the graph gets.
+pub fn graph_of((w, h): (f32, f32)) -> (f32, f32) {
     (w - 86.0, h - 14.0)
 }
 
@@ -324,6 +330,8 @@ struct Session {
     /// before it was copied, to put back once the edit is pasted.
     selection: Option<String>,
     give_back: Option<String>,
+    /// The capsule's size when it was dragged to one, not a preset's.
+    capsule_fit: Option<(f32, f32)>,
     run_take: RunTake,
 }
 
@@ -397,6 +405,7 @@ impl Session {
             grab: grab_selection,
             selection: None,
             give_back: None,
+            capsule_fit: None,
             run_take,
         }
     }
@@ -450,6 +459,7 @@ impl Session {
             Cmd::Fired(Fired::Press(source)) if !wrat_core::hotkeys::records(source) => {}
             Cmd::Fired(Fired::Press(source)) => self.pressed(source, true),
             Cmd::Fired(Fired::Take(key)) => self.take_key(key),
+            Cmd::CapsuleSize(size) => self.capsule_fit = size,
             // A click or the menu: never the second tap of a hands-free lock.
             Cmd::Toggle(source) => self.pressed(source, false),
             // Push-to-talk let go: only ever ends a take, never starts one;
@@ -1137,7 +1147,7 @@ impl Session {
     }
 
     fn draw(&mut self) {
-        let (w, h) = capsule_graph(&self.cfg.desk.size);
+        let (w, h) = self.capsule_fit.map(graph_of).unwrap_or_else(|| capsule_graph(&self.cfg.desk.size));
         let (w, h) = ((w * SCALE) as usize, (h * SCALE) as usize);
         let rgba = self.compose(CAPSULE, w, h, SCALE);
         self.out.capsule.set(w as u32, h as u32, rgba);
