@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wrat_core::audio::{self, Capture, SystemState};
 use wrat_core::config::Config;
-use wrat_core::hotkeys::Fired;
+use wrat_core::hotkeys::{Fired, TakeKey};
 use wrat_core::take::{self, FileJob, TakeDone, TakeJob};
-use wrat_core::{clipboard, history, paste};
+use wrat_core::{clipboard, history, paste, polish};
 
 /// Our own bundle id: dictating into wrat's own window isn't a thing.
 pub const BUNDLE_ID: &str = "dev.wrat.desk";
@@ -36,6 +36,8 @@ pub enum Cmd {
     /// What a take shows is the display, with a graph this many points
     /// across; or it is the capsule.
     Display(Option<(f32, f32)>),
+    /// The capsule was dragged to this size (points), or is a preset's.
+    CapsuleSize(Option<(f32, f32)>),
     /// A shortcut is being recorded in the window: hotkeys mean nothing until
     /// it is done.
     Hold(bool),
@@ -106,6 +108,9 @@ pub struct Status {
     pub destination: String,
     /// The take was locked on hands-free: it goes on until the next press.
     pub locked: bool,
+    /// The clean key was pressed during the take (clean mode "On a key"):
+    /// it will be cleaned up.
+    pub marked: bool,
 }
 
 impl Default for Status {
@@ -125,6 +130,7 @@ impl Default for Status {
             style: None,
             destination: String::new(),
             locked: false,
+            marked: false,
         }
     }
 }
@@ -153,7 +159,11 @@ pub fn capsule_size(size: &str) -> (f32, f32) {
 
 /// Points. The part of the capsule the graph gets.
 pub fn capsule_graph(size: &str) -> (f32, f32) {
-    let (w, h) = capsule_size(size);
+    graph_of(capsule_size(size))
+}
+
+/// Points. The part of a capsule this big the graph gets.
+pub fn graph_of((w, h): (f32, f32)) -> (f32, f32) {
     (w - 86.0, h - 14.0)
 }
 
@@ -229,6 +239,33 @@ type RunFile = fn(FileJob, &AtomicU8, &AtomicBool) -> Result<TakeDone, String>;
 
 fn run_file(job: FileJob, stage: &AtomicU8, cancel: &AtomicBool) -> Result<TakeDone, String> {
     job.run(stage, cancel)
+}
+
+/// Runs a take's job: the engine, or a stand-in under test.
+type RunTake = fn(TakeJob, &AtomicU8) -> Result<TakeDone, String>;
+
+fn run_take(job: TakeJob, stage: &AtomicU8) -> Result<TakeDone, String> {
+    job.run(stage)
+}
+
+/// `WRAT_STAND_IN="what was said"`: a scripted run of the whole app with no
+/// device, engine or clipboard of the system's. A take records a made-up
+/// voice, its words are these, and what would go on the clipboard is added
+/// to `$HOME/stand-in-clipboard.txt`. The rewrite is whatever the settings
+/// say (point it at a stand-in server).
+pub fn stand_in_words() -> Option<String> {
+    std::env::var("WRAT_STAND_IN").ok()
+}
+
+/// Two seconds of something like speech: a tone in syllables.
+fn stand_in_voice() -> Vec<f32> {
+    (0..32_000)
+        .map(|i| {
+            let t = i as f32 / 16_000.0;
+            let syllable = ((t * 4.3 * std::f32::consts::TAU).sin() * 0.5 + 0.5).powi(2);
+            (t * 180.0 * std::f32::consts::TAU).sin() * 0.35 * syllable
+        })
+        .collect()
 }
 
 /// The file in flight.
@@ -323,6 +360,9 @@ struct Session {
     /// before it was copied, to put back once the edit is pasted.
     selection: Option<String>,
     give_back: Option<String>,
+    /// The capsule's size when it was dragged to one, not a preset's.
+    capsule_fit: Option<(f32, f32)>,
+    run_take: RunTake,
 }
 
 /// How long a done effect plays.
@@ -398,7 +438,32 @@ impl Session {
             grab: grab_selection,
             selection: None,
             give_back: None,
+            capsule_fit: None,
+            run_take,
         }
+        .with_stand_in()
+    }
+
+    /// Everything from outside swapped for stand-ins, when asked for
+    /// (`stand_in_words`).
+    fn with_stand_in(mut self) -> Session {
+        if stand_in_words().is_none() {
+            return self;
+        }
+        self.open = |_, path, _| Capture::stand_in(path, stand_in_voice());
+        self.run_take = |job, stage| {
+            let words = stand_in_words().unwrap_or_default();
+            job.run_with(stage, move |_, _| Ok(words.clone()))
+        };
+        self.copy = |text| {
+            use std::io::Write;
+            let home = std::env::var_os("HOME").ok_or_else(|| "no HOME".to_string())?;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(PathBuf::from(home).join("stand-in-clipboard.txt")).map_err(|e| e.to_string())?;
+            writeln!(f, "{text}").map_err(|e| e.to_string())
+        };
+        self.paste = |_| Ok(());
+        self.grab = || Ok(None);
+        self
     }
 
     fn run(mut self, rx: Receiver<Cmd>) {
@@ -445,9 +510,12 @@ impl Session {
             Cmd::Hold(on) => self.held = on,
             // The keys being pressed right now are a shortcut being chosen.
             Cmd::Fired(_) if self.held => {}
-            // Brings up the history (the window sees to it), never a take.
-            Cmd::Fired(Fired::Press(Some(wrat_core::hotkeys::SEARCH))) => {}
+            // Brings up the history or the shortcut sheet (the window sees
+            // to it), never a take.
+            Cmd::Fired(Fired::Press(source)) if !wrat_core::hotkeys::records(source) => {}
             Cmd::Fired(Fired::Press(source)) => self.pressed(source, true),
+            Cmd::Fired(Fired::Take(key)) => self.take_key(key),
+            Cmd::CapsuleSize(size) => self.capsule_fit = size,
             // A click or the menu: never the second tap of a hands-free lock.
             Cmd::Toggle(source) => self.pressed(source, false),
             // Push-to-talk let go: only ever ends a take, never starts one;
@@ -457,19 +525,7 @@ impl Session {
                     self.stop();
                 }
             }
-            Cmd::Cancel => {
-                if self.status.phase == Phase::Recording {
-                    // An unfinished capture deletes its own recording when
-                    // dropped; the path goes too, in case there was none.
-                    self.capture = None;
-                    if let Some(wav) = self.wav.take() {
-                        let _ = std::fs::remove_file(wav);
-                    }
-                    self.selection = None;
-                    self.give_back_clipboard(Duration::ZERO);
-                    self.set_phase(Phase::Idle);
-                }
-            }
+            Cmd::Cancel => self.cancel(),
             Cmd::ConfigChanged => {
                 self.cfg = Config::load();
                 // The look may have changed: show it talking.
@@ -503,23 +559,7 @@ impl Session {
                 self.settle_display = Some(Instant::now() + Duration::from_millis(600));
                 self.display_peek = Some(Instant::now() + DISPLAY_PEEK);
             }
-            Cmd::NextView | Cmd::NextColors => {
-                self.cfg.refresh();
-                if matches!(cmd, Cmd::NextView) {
-                    let ids: Vec<&str> = viz::VIEWS.iter().map(|(id, _)| *id).collect();
-                    let at = ids.iter().position(|id| *id == self.cfg.desk.viz).unwrap_or(0);
-                    self.cfg.desk.viz = ids[(at + 1) % ids.len()].to_string();
-                } else {
-                    let names: Vec<&str> = wrat_core::palette::PALETTES.iter().map(|p| p.name).collect();
-                    let at = names.iter().position(|n| *n == self.cfg.theme).unwrap_or(0);
-                    self.cfg.theme = names[(at + 1) % names.len()].to_string();
-                }
-                // Chosen by hand: it stays until you choose again.
-                self.cfg.randomize = false;
-                self.cfg.save();
-                (self.out.look_changed)(&self.cfg);
-                self.settle_display = Some(Instant::now() + Duration::from_millis(900));
-            }
+            Cmd::NextView | Cmd::NextColors => self.next_look(matches!(cmd, Cmd::NextView)),
             Cmd::Files(paths) => self.queue_files(paths),
             Cmd::CancelFiles => {
                 self.files.clear();
@@ -540,6 +580,75 @@ impl Session {
             }
         }
         true
+    }
+
+    /// Throw the take being recorded away.
+    fn cancel(&mut self) {
+        if self.status.phase == Phase::Recording {
+            // An unfinished capture deletes its own recording when
+            // dropped; the path goes too, in case there was none.
+            self.capture = None;
+            if let Some(wav) = self.wav.take() {
+                let _ = std::fs::remove_file(wav);
+            }
+            self.selection = None;
+            self.give_back_clipboard(Duration::ZERO);
+            self.set_phase(Phase::Idle);
+        }
+    }
+
+    /// The next view, or the next colours.
+    fn next_look(&mut self, view: bool) {
+        self.cfg.refresh();
+        if view {
+            let ids: Vec<&str> = viz::VIEWS.iter().map(|(id, _)| *id).collect();
+            let at = ids.iter().position(|id| *id == self.cfg.desk.viz).unwrap_or(0);
+            self.cfg.desk.viz = ids[(at + 1) % ids.len()].to_string();
+        } else {
+            let names: Vec<&str> = wrat_core::palette::PALETTES.iter().map(|p| p.name).collect();
+            let at = names.iter().position(|n| *n == self.cfg.theme).unwrap_or(0);
+            self.cfg.theme = names[(at + 1) % names.len()].to_string();
+        }
+        // Chosen by hand: it stays until you choose again.
+        self.cfg.randomize = false;
+        self.cfg.save();
+        (self.out.look_changed)(&self.cfg);
+        self.settle_display = Some(Instant::now() + Duration::from_millis(900));
+    }
+
+    /// A during-a-take shortcut. They are registered only while a take
+    /// records, but one may land just after it stopped: then nothing.
+    fn take_key(&mut self, key: TakeKey) {
+        if self.status.phase != Phase::Recording {
+            return;
+        }
+        match key {
+            TakeKey::Stop => self.stop(),
+            TakeKey::Cancel => self.cancel(),
+            TakeKey::Clean => {
+                if polish::clean_on_key(&self.cfg) && !self.command {
+                    self.status.marked = !self.status.marked;
+                    self.status.style = self.style_shown();
+                    self.publish();
+                }
+            }
+            TakeKey::View => self.next_look(true),
+            TakeKey::Colors => self.next_look(false),
+            // The window's to bring up, not the session's.
+            TakeKey::Open | TakeKey::History => {}
+        }
+    }
+
+    /// What the take in flight will be written as, while it will be
+    /// rewritten: the style's name, or Edit.
+    fn style_shown(&self) -> Option<String> {
+        if self.command {
+            return Some("Edit".into());
+        }
+        if !polish::cleans(&self.cfg, self.status.marked) {
+            return None;
+        }
+        polish::style_shown(&self.cfg, self.front.as_deref()).map(str::to_string)
     }
 
     /// A shortcut was pressed (`key`), or the capsule or menu clicked.
@@ -754,10 +863,12 @@ impl Session {
                     file: self.status.file.take(),
                     file_problem: self.status.file_problem.take(),
                     last_file: self.status.last_file.take(),
-                    style: if self.command { Some("Edit".into()) } else { wrat_core::polish::style_shown(&self.cfg, self.front.as_deref()).map(str::to_string) },
+                    style: None,
                     destination: wrat_core::take::destination(&self.cfg),
                     locked: false,
+                    marked: false,
                 };
+                self.status.style = self.style_shown();
                 self.capture = Some(cap);
                 self.take_started = Instant::now();
                 self.last_checkpoint = Instant::now();
@@ -846,12 +957,15 @@ impl Session {
         self.settle_display = Some(Instant::now() + Duration::from_millis(2500));
         let mut job = TakeJob::from_cfg(&self.cfg, wav, self.front.clone(), self.command);
         job.selection = self.selection.take();
+        // Clean mode "On a key": cleaned when the key was pressed during it.
+        job.clean = polish::cleans(&self.cfg, self.status.marked);
         self.kept = job.archive.clone();
         let progress = self.progress.clone();
         progress.store(take::STAGE_TRANSCRIBING, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
+        let run = self.run_take;
         std::thread::spawn(move || {
-            let _ = tx.send(job.run(&progress));
+            let _ = tx.send(run(job, &progress));
         });
         self.job = Some(rx);
         self.set_phase(Phase::Transcribing { polishing: false });
@@ -1105,7 +1219,7 @@ impl Session {
     }
 
     fn draw(&mut self) {
-        let (w, h) = capsule_graph(&self.cfg.desk.size);
+        let (w, h) = self.capsule_fit.map(graph_of).unwrap_or_else(|| capsule_graph(&self.cfg.desk.size));
         let (w, h) = ((w * SCALE) as usize, (h * SCALE) as usize);
         let rgba = self.compose(CAPSULE, w, h, SCALE);
         self.out.capsule.set(w as u32, h as u32, rgba);
@@ -1526,6 +1640,105 @@ mod tests {
         if let Some(path) = history::file_path() {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// What the stand-in engine was handed: whether the take was to be
+    /// cleaned.
+    static CLEANED: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+    fn noted(job: TakeJob, _: &AtomicU8) -> Result<TakeDone, String> {
+        CLEANED.lock().unwrap().push(job.clean);
+        Ok(TakeDone { text: "words".into(), raw: None, warning: None })
+    }
+
+    /// A take that really records (a stand-in voice, no device), stopped
+    /// and finished: whether its job was to be cleaned.
+    fn record(s: &mut Session, keys: &[TakeKey]) -> bool {
+        s.open = |_, path, _| Capture::stand_in(path, vec![0.2; 1600]);
+        s.run_take = noted;
+        s.set_phase(Phase::Idle);
+        s.handle(Cmd::Toggle(None));
+        assert_eq!(s.status.phase, Phase::Recording);
+        for key in keys {
+            s.handle(Cmd::Fired(Fired::Take(*key)));
+        }
+        // Long enough to be a take, not a slipped finger.
+        while s.capture.as_ref().is_some_and(|c| c.seconds() < take::MIN_RECORDING_SECS + 0.1) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        s.handle(Cmd::Fired(Fired::Take(TakeKey::Stop)));
+        assert!(matches!(s.status.phase, Phase::Transcribing { .. }), "{:?}", s.status.phase);
+        for _ in 0..200 {
+            s.tick(0.0);
+            if matches!(s.status.phase, Phase::Done { .. }) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        CLEANED.lock().unwrap().pop().expect("the job ran")
+    }
+
+    /// Clean mode On a key: a take is raw until the clean key marks it (the
+    /// capsule then shows the style), pressed again it is raw once more.
+    /// Always and Off: the key changes nothing. The decision reaches the job.
+    #[test]
+    fn the_clean_key_marks_a_take_only_on_a_key() {
+        use wrat_core::config::CleanMode;
+        let (mut s, _) = session();
+        s.copy = |_| Ok(());
+        s.cfg.polish.backend = "ollama".into();
+        s.cfg.polish.clean = CleanMode::Key;
+        s.cfg.save();
+        // Not marked: raw, and no style on the capsule.
+        assert!(!record(&mut s, &[]));
+        // Marked: shown, and cleaned.
+        s.open = |_, path, _| Capture::stand_in(path, vec![0.2; 1600]);
+        s.set_phase(Phase::Idle);
+        s.handle(Cmd::Toggle(None));
+        assert_eq!((s.status.marked, s.status.style.as_deref()), (false, None));
+        s.handle(Cmd::Fired(Fired::Take(TakeKey::Clean)));
+        assert_eq!((s.status.marked, s.status.style.as_deref()), (true, Some("Clean")));
+        s.handle(Cmd::Fired(Fired::Take(TakeKey::Clean)));
+        assert_eq!((s.status.marked, s.status.style.as_deref()), (false, None), "pressed again: unmarked");
+        s.handle(Cmd::Cancel);
+        assert!(record(&mut s, &[TakeKey::Clean]));
+        assert!(!record(&mut s, &[TakeKey::Clean, TakeKey::Clean]));
+        // Always: cleaned, the key means nothing. Off: never.
+        s.cfg.polish.clean = CleanMode::Always;
+        s.cfg.save();
+        assert!(record(&mut s, &[TakeKey::Clean]));
+        assert!(!s.status.marked);
+        s.cfg.polish.clean = CleanMode::Off;
+        s.cfg.save();
+        assert!(!record(&mut s, &[TakeKey::Clean]));
+        // No backend: nothing to clean with, whatever the mode.
+        s.cfg.polish.clean = CleanMode::Key;
+        s.cfg.polish.backend.clear();
+        s.cfg.save();
+        assert!(!record(&mut s, &[TakeKey::Clean]));
+        if let Some(path) = history::file_path() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// The other keys of a take: stop and discard act on it; after it has
+    /// stopped, a late one does nothing.
+    #[test]
+    fn take_keys_act_on_the_take_being_recorded_only() {
+        let (mut s, _) = session();
+        let path = wav("take-keys");
+        s.wav = Some(path.clone());
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Fired(Fired::Take(TakeKey::Cancel)));
+        assert_eq!(s.status.phase, Phase::Idle);
+        assert!(!path.exists(), "discarded");
+        s.handle(Cmd::Fired(Fired::Take(TakeKey::Stop)));
+        s.handle(Cmd::Fired(Fired::Take(TakeKey::Clean)));
+        assert_eq!(s.status.phase, Phase::Idle, "nothing to stop");
+        assert!(!s.status.marked);
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::Fired(Fired::Take(TakeKey::Stop)));
+        assert_ne!(s.status.phase, Phase::Recording);
     }
 
     #[test]

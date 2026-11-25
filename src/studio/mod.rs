@@ -73,16 +73,27 @@ const TABS: [(Tab, &str, &str); 7] = [
 ];
 
 /// The hotkeys, in config order.
-const SLOTS: [(&str, &str); 5] = [
+const SLOTS: [(&str, &str); 6] = [
     ("Dictate", "the source set under Speech"),
     ("System audio", "what the computer is playing"),
     ("Mic + system", "both at once"),
     ("Edit selection", "say how to change the selected text"),
     ("Search history", "brings up History, ready to type"),
+    ("Show shortcuts", "lists every shortcut"),
 ];
 
 /// Push the look to the capsule and the menu after a change.
 pub type Apply = Arc<dyn Fn(&Config) + Send + Sync>;
+
+/// The during-a-take shortcuts follow the global ones in the recorder's
+/// numbering: slot `TAKE + i` is `hotkeys::TAKE_KEYS[i]`.
+pub(super) const TAKE: usize = SLOTS.len();
+const ALL_SLOTS: usize = TAKE + hotkeys::TAKE_KEYS.len();
+
+/// What a slot is called.
+pub(super) fn slot_title(i: usize) -> &'static str {
+    if i < TAKE { SLOTS[i].0 } else { hotkeys::TAKE_KEYS[i - TAKE].2 }
+}
 
 pub struct Studio {
     pub cfg: Config,
@@ -182,6 +193,8 @@ pub struct Studio {
     pub says: TextEdit,
     /// Each app rule's instructions field, in the rules' order.
     pub app_notes: Vec<TextEdit>,
+    /// Open or put away the shortcut sheet.
+    pub sheet: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The apps that were open when "Add current app…" was pressed, and
     /// where that list comes from (the system's, except under test).
     pub running: Vec<(String, String)>,
@@ -256,6 +269,7 @@ impl Studio {
             say: TextEdit::new(""),
             says: TextEdit::new(""),
             app_notes: Vec::new(),
+            sheet: None,
             running: Vec::new(),
             list_apps: system_apps,
         };
@@ -542,15 +556,20 @@ impl Studio {
         self.listener = None;
         self.send(Cmd::Hold(false));
         let Some(tx) = self.tx.clone() else { return };
+        let me = self.me.clone();
+        let on = move |fired| {
+            route(fired, &tx, me.as_ref());
+        };
         // The terminal app's daemon already holds these keys and passes them
-        // on to us (see wrat-core's daemon). Listening as well would fire twice.
+        // on to us (see wrat-core's daemon). Listening as well would fire
+        // twice. The during-a-take shortcuts are never the daemon's: this
+        // app registers them itself, whoever has the others.
         if wrat_core::daemon::daemon_alive() {
+            self.listener = Some(Listener::idle(on));
+            self.arm_take_keys();
             return;
         }
-        let me = self.me.clone();
-        match hotkeys::listen(&self.cfg, move |fired| {
-            route(fired, &tx, me.as_ref());
-        }) {
+        match hotkeys::listen(&self.cfg, on.clone()) {
             Ok(listener) => {
                 if let Some(skipped) = listener.skipped.first() {
                     self.note = format!("Could not register {skipped}");
@@ -562,6 +581,56 @@ impl Studio {
                 self.note = "No shortcut set".into();
             }
             Err(e) => self.note = e,
+        }
+        if self.listener.is_none() {
+            self.listener = Some(Listener::idle(on));
+        }
+        self.arm_take_keys();
+    }
+
+    /// What a take is doing changed. Its shortcuts are registered the
+    /// moment it starts recording and let go the moment it stops, so they
+    /// never stand in the way of typing outside a take.
+    pub fn set_status(&mut self, status: Status) {
+        let was = self.status.phase == Phase::Recording;
+        self.status = status;
+        if was != (self.status.phase == Phase::Recording) {
+            self.arm_take_keys();
+        }
+    }
+
+    /// Register the during-a-take shortcuts while a take records (and no
+    /// shortcut is being recorded in the window); none otherwise.
+    pub fn arm_take_keys(&mut self) {
+        let recording = self.status.phase == Phase::Recording && self.capturing.is_none();
+        let keys = if recording { hotkeys::take_keys_for(&self.cfg) } else { Vec::new() };
+        if let Some(listener) = self.listener.as_mut() {
+            let skipped = listener.set_take_keys(&keys);
+            if crate::session::stand_in_words().is_some() {
+                let names: Vec<String> = keys.iter().map(|(c, k)| format!("{} {}", c.canonical(), k.id())).collect();
+                eprintln!("take keys: {} registered [{}], skipped {skipped:?}", listener.take_keys_registered(), names.join(", "));
+            }
+            if let Some(skipped) = skipped.first() {
+                self.note = format!("Could not register {skipped}");
+            }
+        }
+    }
+
+    /// The capsule (or the display) was dragged here: it stays here, on
+    /// these displays, and the Look page says Custom.
+    pub fn dragged_to(&mut self, r: [f32; 4]) {
+        self.cfg.refresh();
+        let screens = crate::place::arrangement(&crate::place::displays());
+        let mode = self.cfg.desk.mode.clone();
+        self.cfg.desk.custom = true;
+        self.cfg.desk.set_spot(wrat_core::config::Spot { screens, mode, x: r[0], y: r[1], w: r[2], h: r[3] });
+        self.changed();
+    }
+
+    /// Open the shortcut sheet, or put it away.
+    pub fn toggle_sheet(&self) {
+        if let Some(sheet) = &self.sheet {
+            sheet();
         }
     }
 
@@ -588,6 +657,8 @@ impl Studio {
             2 => &self.cfg.hotkey_both,
             3 => &self.cfg.hotkey_command,
             4 => &self.cfg.hotkey_search,
+            5 => &self.cfg.hotkey_sheet,
+            i if i >= TAKE => self.cfg.take_keys.get(hotkeys::TAKE_KEYS[(i - TAKE).min(hotkeys::TAKE_KEYS.len() - 1)].0),
             _ => &self.cfg.hotkey,
         }
     }
@@ -598,16 +669,26 @@ impl Studio {
             2 => &mut self.cfg.hotkey_both,
             3 => &mut self.cfg.hotkey_command,
             4 => &mut self.cfg.hotkey_search,
+            5 => &mut self.cfg.hotkey_sheet,
+            i if i >= TAKE => self.cfg.take_keys.get_mut(hotkeys::TAKE_KEYS[(i - TAKE).min(hotkeys::TAKE_KEYS.len() - 1)].0),
             _ => &mut self.cfg.hotkey,
         }
     }
 
     fn set_slot(&mut self, i: usize, combo: Option<Combo>) {
+        // A during-a-take shortcut is registered, not watched for: it needs
+        // a key with it.
+        if i >= TAKE && combo.as_ref().is_some_and(Combo::is_modifier_only) {
+            self.capturing = None;
+            self.note = format!("{} needs a key, like {}", slot_title(i), if cfg!(target_os = "macos") { "⌃C" } else { "Ctrl+C" });
+            self.listen();
+            return;
+        }
         let text = combo.as_ref().map(Combo::canonical);
         // One combo, one job: binding it here takes it away from wherever else
         // it was, or two hotkeys would fight over the same keys.
         if let Some(t) = &text {
-            for other in 0..SLOTS.len() {
+            for other in 0..ALL_SLOTS {
                 if self.slot(other).as_deref() == Some(t.as_str()) {
                     *self.slot_mut(other) = None;
                 }
@@ -615,8 +696,8 @@ impl Studio {
         }
         *self.slot_mut(i) = text;
         self.note = match &combo {
-            Some(c) => format!("{} is now {}", SLOTS[i].0, crate::capsule::pretty(c)),
-            None => format!("{} has no shortcut", SLOTS[i].0),
+            Some(c) => format!("{} is now {}", slot_title(i), crate::capsule::pretty(c)),
+            None => format!("{} has no shortcut", slot_title(i)),
         };
         self.capturing = None;
         self.changed();
@@ -636,13 +717,32 @@ impl Studio {
 /// ready to type; the others are takes, for the session. False once the
 /// session is gone.
 pub fn route(fired: hotkeys::Fired, tx: &Sender<Cmd>, me: Option<&rune::AppHandle<Studio>>) -> bool {
-    if fired == hotkeys::Fired::Press(Some(hotkeys::SEARCH)) {
-        if let Some(me) = me {
-            search_from_anywhere(me);
+    use hotkeys::{Fired, TakeKey};
+    match fired {
+        Fired::Press(Some(hotkeys::SEARCH)) | Fired::Take(TakeKey::History) => {
+            if let Some(me) = me {
+                search_from_anywhere(me);
+            }
+            true
         }
-        return true;
+        Fired::Press(Some(hotkeys::SHEET)) => {
+            if let Some(me) = me {
+                me.update(|s: &mut Studio, _| s.toggle_sheet());
+            }
+            true
+        }
+        Fired::Take(TakeKey::Open) => {
+            if let Some(me) = me {
+                me.update(|s: &mut Studio, _| {
+                    if let Some(open) = s.open_main.clone() {
+                        open();
+                    }
+                });
+            }
+            true
+        }
+        _ => tx.send(Cmd::Fired(fired)).is_ok(),
     }
-    tx.send(Cmd::Fired(fired)).is_ok()
 }
 
 /// The window comes forward on History with the search field ready, from

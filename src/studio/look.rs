@@ -57,22 +57,55 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
     place.push(if display {
         setting(p, "display-size", "Size", "", segmented(p, "display-size", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], display_id(d.stage), |s, v| {
             s.cfg.desk.stage = DISPLAYS.iter().find(|(id, _)| *id == v).map(|(_, size)| *size).unwrap_or(DISPLAYS[1].1);
+            s.resize_spot(s.cfg.desk.stage);
             s.changed();
         }), None)
     } else {
         setting(p, "size", "Size", "", segmented(p, "size", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], &d.size, |s, v| {
             s.cfg.desk.size = v.to_string();
+            s.resize_spot(crate::session::capsule_size(v));
             s.changed();
         }), None)
     });
-    place.push(setting(p, "edge", "Edge", "", segmented(p, "edge", &[("top", "Top"), ("bottom", "Bottom")], &d.edge, |s, v| {
-        s.cfg.desk.edge = v.to_string();
-        s.changed();
-    }), None));
-    place.push(setting(p, "align", "Position", "", segmented(p, "align", &[("left", "Left"), ("center", "Center"), ("right", "Right")], &d.align, |s, v| {
-        s.cfg.desk.align = v.to_string();
-        s.changed();
-    }), None));
+    // One click to a preset; dragging it anywhere makes it Custom.
+    let mut spots: Vec<(&'static str, &'static str)> = crate::place::PRESETS.iter().map(|(id, name, ..)| (*id, *name)).collect();
+    if d.custom || !d.spots.is_empty() {
+        spots.push(("custom", "Custom"));
+    }
+    let current = if d.custom { "custom" } else { crate::place::preset_id(d) };
+    place.push(
+        col()
+            .key("position")
+            .px(space::S3)
+            .py(10.0)
+            .gap(8.0)
+            .child(
+                row()
+                    .key("position-top")
+                    .center_y()
+                    .gap(space::S2)
+                    .child(
+                        col()
+                            .key("words")
+                            .gap(1.0)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(text("Position").font(type_::BODY).color(p.t.text))
+                            .child(text("drag it anywhere, or by an edge or corner to resize it").key("about").font(TextStyle::new(11.5, 400.0)).color(p.t.text_secondary).truncate()),
+                    )
+                    .child(button(p, "reset-place", "Reset", |s: &mut Studio| s.reset_place())),
+            )
+            .child(chips(p, "place", &spots, current, false, |s: &mut Studio, id| {
+                if id == "custom" {
+                    s.cfg.desk.custom = true;
+                } else if let Some((_, _, edge, align)) = crate::place::PRESETS.iter().find(|(p, ..)| *p == id) {
+                    s.cfg.desk.custom = false;
+                    s.cfg.desk.edge = edge.to_string();
+                    s.cfg.desk.align = align.to_string();
+                }
+                s.changed();
+            })),
+    );
     if !display {
         place.push(setting(p, "show", "Visible", "", segmented(p, "show", &[("recording", "While recording"), ("always", "Always")], &d.show, |s, v| {
             s.cfg.desk.show = v.to_string();
@@ -112,6 +145,28 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
         .child(section(p, "on-screen", "During a take", place))
         .child(section(p, "app", "App", app))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
+}
+
+impl Studio {
+    /// A size picked on the page while it sits where it was dragged: the
+    /// spot on these displays takes the size, and stays where it is.
+    pub(super) fn resize_spot(&mut self, size: (f32, f32)) {
+        let screens = crate::place::arrangement(&crate::place::displays());
+        let mode = self.cfg.desk.mode.clone();
+        if let Some(spot) = self.cfg.desk.spots.iter_mut().find(|s| s.screens == screens && s.mode == mode) {
+            (spot.w, spot.h) = size;
+        }
+    }
+
+    /// Back to where and how big it starts: top centre, medium, nothing
+    /// dragged.
+    pub(super) fn reset_place(&mut self) {
+        let fresh = wrat_core::config::Desk::default();
+        let d = &mut self.cfg.desk;
+        (d.edge, d.align, d.size, d.stage, d.custom) = (fresh.edge, fresh.align, fresh.size, fresh.stage, false);
+        d.spots.clear();
+        self.changed();
+    }
 }
 
 /// The display's sizes, in points.

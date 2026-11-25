@@ -60,6 +60,11 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.open_search(tx);
             return true;
         }
+        // ? anywhere no text is being typed: every shortcut.
+        if matches!(&ev.key, Key::Text(t) if t == "?") {
+            s.toggle_sheet();
+            return true;
+        }
         return false;
     };
     if ev.key == Key::Escape {

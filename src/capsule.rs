@@ -4,9 +4,10 @@
 //! you three things: it hears you, how long you have been going, and what
 //! became of your words.
 
-use crate::session::{capsule_graph, capsule_size, display_graph, display_size, Cmd, Phase, Status, DISPLAY_BAR, DISPLAY_PAD};
+use crate::place::{self, Grip, Rect};
+use crate::session::{capsule_graph, capsule_size, display_graph, display_size, graph_of, Cmd, Phase, Status, DISPLAY_BAR, DISPLAY_PAD};
 use rune::tok::{type_, TextStyle};
-use rune::{col, el, row, text, Color, Cx, El, LiveText, LoopSpec, Pixels, PopupItem, PopupMenu, Tx};
+use rune::{col, el, row, text, Color, Cursor, Cx, Drag, El, LiveText, LoopSpec, Pixels, PopupItem, PopupMenu, Tx};
 
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -37,12 +38,130 @@ pub struct Capsule {
     pub set_mode: Option<Arc<dyn Fn(Option<&'static str>) + Send + Sync>>,
     /// Transcribe files dropped on it.
     pub transcribe: Option<Arc<dyn Fn(Vec<std::path::PathBuf>) + Send + Sync>>,
+    /// The capsule's size when it was dragged to one; None is the preset
+    /// `size` names. (The display's is `display`.)
+    pub fit: Option<(f32, f32)>,
+    /// Where it is being dragged to, for the window that holds it to follow.
+    pub mover: Option<Arc<dyn Fn(Moved) + Send + Sync>>,
+    /// A drag in progress.
+    pub held: Option<Held>,
+    /// The press that just ended was a drag: it is not also a click.
+    pub dragged: bool,
+    /// What a press where the pointer is would hold: shown as the pointer.
+    pub hover: Grip,
+    /// Where the pointer is on the desktop, and the displays there are: the
+    /// system's, except under test.
+    pub pointer: fn() -> Option<(f32, f32)>,
+    pub screens: fn() -> Vec<Rect>,
 }
+
+/// A drag of the capsule or the display, as the window holding it hears it:
+/// where it is now, in the desktop's points; at the end, where it stays, or
+/// None when the drag was called off and it went back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Moved {
+    To(Rect),
+    Done(Option<Rect>),
+}
+
+/// A drag held: what it holds, where the pointer and the shape were when it
+/// started, the displays it can go to, and whether it has gone anywhere.
+#[derive(Clone, Debug)]
+pub struct Held {
+    grip: Grip,
+    pointer: (f32, f32),
+    start: Rect,
+    now: Rect,
+    displays: Vec<Rect>,
+    moved: bool,
+}
+
+/// Points. A press that travels less than this is a click.
+const STILL: f32 = 3.0;
 
 impl Capsule {
     pub fn send(&self, cmd: Cmd) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(cmd);
+        }
+    }
+
+    /// Points. The size of what a take shows, as the window holding it is.
+    pub fn shape(&self) -> (f32, f32) {
+        if self.mode == "stage" {
+            display_size(self.display)
+        } else {
+            self.fit.unwrap_or_else(|| capsule_size(&self.size))
+        }
+    }
+
+    /// Take a new size, as a drag or the settings give it.
+    pub fn set_shape(&mut self, size: (f32, f32)) {
+        if self.mode == "stage" {
+            self.display = size;
+        } else {
+            self.fit = Some(size);
+        }
+    }
+
+    /// A step of a drag on it: `drag` from Rune, `pointer` where the pointer
+    /// is on the desktop now (the window moves under it, so Rune's own
+    /// points can't say how far it went).
+    pub fn drag(&mut self, drag: &Drag, pointer: Option<(f32, f32)>, displays: impl FnOnce() -> Vec<Rect>) {
+        match drag.phase {
+            rune::Phase::Down => {
+                self.dragged = false;
+                let [wx, wy] = drag.window_point();
+                // No desktop to ask (a headless run): the window stays put
+                // under the pointer, so its own points serve.
+                let p = pointer.unwrap_or((wx, wy));
+                let (w, h) = self.shape();
+                let start = [p.0 - wx, p.1 - wy, w, h];
+                // Between takes the pill is smaller than its window: it moves, never resizes.
+                let idle = self.mode != "stage" && self.status.phase == Phase::Idle;
+                let grip = if idle { Grip::default() } else { place::grip_at(drag.x, drag.y, drag.w, drag.h) };
+                self.held = Some(Held { grip, pointer: p, start, now: start, displays: displays(), moved: false });
+            }
+            rune::Phase::Move => {
+                let Some(held) = self.held.as_mut() else { return };
+                let [wx, wy] = drag.window_point();
+                let p = pointer.unwrap_or((wx, wy));
+                let (dx, dy) = (p.0 - held.pointer.0, p.1 - held.pointer.1);
+                if !held.moved && dx.abs().max(dy.abs()) < STILL {
+                    return;
+                }
+                held.moved = true;
+                let to = place::dragged(held.start, held.grip, dx, dy, place::limits(&self.mode), &held.displays);
+                if to == held.now {
+                    return;
+                }
+                held.now = to;
+                if !held.grip.moves() {
+                    self.set_shape((to[2], to[3]));
+                }
+                if let Some(mover) = &self.mover {
+                    mover(Moved::To(to));
+                }
+            }
+            rune::Phase::Up => {
+                let Some(held) = self.held.take() else { return };
+                if !held.moved {
+                    return;
+                }
+                self.dragged = true;
+                let done = if drag.cancelled() {
+                    self.set_shape((held.start[2], held.start[3]));
+                    if let Some(mover) = &self.mover {
+                        mover(Moved::To(held.start));
+                    }
+                    None
+                } else {
+                    Some(held.now)
+                };
+                if let Some(mover) = &self.mover {
+                    mover(Moved::Done(done));
+                }
+            }
         }
     }
 }
@@ -78,18 +197,18 @@ const INK: Color = Color::WHITE;
 const TABULAR: TextStyle = TextStyle::new(12.5, 550.0).features("'tnum' 1");
 
 pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
-    let (w, h) = capsule_size(&c.size);
+    let (w, h) = c.shape();
     let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
     let accent = srgb(pal.rgb(0.85));
     if c.mode == "stage" {
         return droppable(col().key("capsule").w_full().h_full().center().child(display(c, accent)));
     }
-    let big = c.size == "large";
+    let big = h >= 48.0;
     let words = if big { type_::BODY } else { type_::LABEL };
     let body = state(c, accent, words, || {
-        let (gw, gh) = capsule_graph(&c.size);
+        let (gw, gh) = graph_of((w, h));
         // The style the words will be written in takes its room from the graph.
-        let tag = c.status.style.as_deref().map(|name| style_tag(name, accent));
+        let tag = c.status.style.as_deref().map(|name| style_tag(name, accent, c.status.marked));
         let gw = gw - c.status.style.as_deref().map_or(0.0, |n| tag_width(n) + 9.0);
         // Locked on hands-free: the dot gets a ring, and says so in words
         // where the graph can spare the room.
@@ -131,7 +250,7 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
         .motion(rune::tok::motion::SNAPPY)
         .child(body);
-    droppable(col().key("capsule").w_full().h_full().center().child(interactive(pill)))
+    droppable(col().key("capsule").w_full().h_full().center().child(interactive(pill.cursor(grip_cursor(c.hover)))))
 }
 
 /// What a take is doing, as one centred row: the same on the capsule and the
@@ -175,11 +294,12 @@ fn tag_width(name: &str) -> f32 {
     name.chars().count() as f32 * 6.4 + 14.0
 }
 
-/// The style a take is written in, as a small tag: "Email".
-fn style_tag(name: &str, accent: Color) -> El {
+/// The style a take is written in, as a small tag: "Email". `marked`: the
+/// clean key was pressed for it.
+fn style_tag(name: &str, accent: Color, marked: bool) -> El {
     row()
         .key("style")
-        .label(format!("Written as {name}"))
+        .label(if marked { format!("Will be cleaned, written as {name}") } else { format!("Written as {name}") })
         .w(tag_width(name))
         .h(18.0)
         .center()
@@ -242,7 +362,7 @@ fn display(c: &Capsule, accent: Color) -> El {
             .child(if c.status.locked { locked_dot(accent) } else { recording_dot() })
             .child(text("0:00").key("clock").live_text(&c.clock).font(figures).color(INK.alpha(0.92)))
             .children(c.status.locked.then(|| lock_tag(accent)))
-            .children(c.status.style.as_deref().map(|name| style_tag(name, accent)))
+            .children(c.status.style.as_deref().map(|name| style_tag(name, accent, c.status.marked)))
             .children((!c.status.destination.is_empty()).then(|| text(c.status.destination.clone()).key("destination").font(TextStyle::new(px - 2.0, 500.0)).color(INK.alpha(0.6)).truncate()))
     });
     let card = col()
@@ -260,13 +380,28 @@ fn display(c: &Capsule, accent: Color) -> El {
         .items_center()
         .child(el().key("top").h(DISPLAY_PAD).w_full())
         .child(el().key("graph").size(gw, gh).pixels(&c.display_pixels))
-        .child(row().key("bar").h(DISPLAY_BAR).w_full().px(14.0).center().child(state));
+        .child(row().key("bar").h(DISPLAY_BAR).w_full().px(14.0).center().child(state))
+        .cursor(grip_cursor(c.hover));
     interactive(card)
 }
 
-/// What a click and a right-click do, the same on the capsule and the display.
+/// What a click, a drag and a right-click do, the same on the capsule and
+/// the display. A drag moves it (or, from an edge or corner, resizes it) and
+/// is never also a click: it neither starts nor stops a take.
 fn interactive(el: El) -> El {
-    el.on_press(|c: &mut Capsule| c.send(Cmd::Toggle(None))).on_secondary_press(|c: &mut Capsule, press, tx: &mut Tx| {
+    el.on_drag(|c: &mut Capsule, d: &mut Drag, _: &mut Tx| c.drag(d, (c.pointer)(), c.screens))
+        .on_pointer_move_local(|c: &mut Capsule, p: rune::PointerEvent, _: &mut Tx| {
+            let (w, h) = c.shape();
+            let idle = c.mode != "stage" && c.status.phase == Phase::Idle;
+            c.hover = if idle { Grip::default() } else { place::grip_at(p.x, p.y, w, h) };
+        })
+        .on_press(|c: &mut Capsule| {
+            if std::mem::take(&mut c.dragged) {
+                return;
+            }
+            c.send(Cmd::Toggle(None))
+        })
+        .on_secondary_press(|c: &mut Capsule, press, tx: &mut Tx| {
         let recording = c.status.phase == Phase::Recording;
         let display = c.mode == "stage";
         let menu = PopupMenu::new()
@@ -366,11 +501,26 @@ fn short(why: &str) -> String {
 /// Files dropped on the capsule or the display are transcribed, as they are
 /// on the main window.
 fn droppable(root: El) -> El {
+    // A scripted run (`WRAT_STAND_IN`) says where on the desktop it is.
+    let root = if crate::session::stand_in_words().is_some() {
+        root.on_screen_layout(|c: &mut Capsule, r| eprintln!("capsule: on screen at {:?}, {}", r.map(f32::round), c.mode))
+    } else {
+        root
+    };
     root.on_drop_files(|c: &mut Capsule, files, _| {
         if let Some(transcribe) = &c.transcribe {
             transcribe(files.to_vec());
         }
     })
+}
+
+/// The pointer over a grip: the shape it would take.
+fn grip_cursor(g: Grip) -> Cursor {
+    match (g.x, g.y) {
+        (0, 0) => Cursor::Default,
+        (0, _) => Cursor::ResizeRow,
+        _ => Cursor::ResizeColumn,
+    }
 }
 
 pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
@@ -401,6 +551,13 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         display_pixels: Pixels::new(),
         set_mode: None,
         transcribe: None,
+        fit: None,
+        mover: None,
+        held: None,
+        dragged: false,
+        hover: Grip::default(),
+        pointer: place::pointer,
+        screens: place::displays,
     }
 }
 
@@ -461,6 +618,93 @@ mod tests {
                     assert!(tag[0] + tag[2] <= pill[0] + pill[2], "{size}: the tags fit: {tag:?} {pill:?}");
                     assert_eq!(rt.find("locked").is_some(), size == "large", "{size}");
                 }
+            }
+        }
+    }
+
+    /// Where the stand-in pointer is on the desktop.
+    static POINTER: Mutex<(f32, f32)> = Mutex::new((0.0, 0.0));
+    /// Where the window was told to go.
+    static MOVED: Mutex<Vec<Moved>> = Mutex::new(Vec::new());
+
+    /// A drag moves it, from an edge resizes it, and is never a click: no
+    /// take starts or stops. A click without moving is still a click.
+    #[test]
+    fn a_drag_moves_or_resizes_and_is_never_a_click() {
+        for mode in ["pill", "stage"] {
+            let mut c = demo(Phase::Recording, "medium", "magma", "wave");
+            c.mode = mode.into();
+            let (tx, rx) = std::sync::mpsc::channel();
+            c.tx = Some(tx);
+            c.pointer = || Some(*POINTER.lock().unwrap());
+            c.screens = || vec![[0.0, 0.0, 1512.0, 982.0]];
+            c.mover = Some(Arc::new(|m| MOVED.lock().unwrap().push(m)));
+            let (w, h) = c.shape();
+            let mut rt = rune::Runtime::new(c, view, (w, h), rune::Env::new(true, 2.0));
+            rt.frame(0.0);
+            // The window is at (500, 300) on the desktop: the pointer there
+            // is the window's point plus that.
+            let at = |x: f32, y: f32| *POINTER.lock().unwrap() = (500.0 + x, 300.0 + y);
+            MOVED.lock().unwrap().clear();
+            // Moved by its middle, 40 right and 30 down.
+            // Rune runs the handlers on the next frame: one per step.
+            let step = |rt: &mut rune::Runtime<Capsule>| rt.frame(1.0 / 60.0);
+            at(w / 2.0, h / 2.0);
+            rt.pointer_down(w / 2.0, h / 2.0);
+            step(&mut rt);
+            at(w / 2.0 + 40.0, h / 2.0 + 30.0);
+            rt.pointer_move(w / 2.0 + 1.0, h / 2.0 + 1.0);
+            step(&mut rt);
+            rt.pointer_up(w / 2.0 + 1.0, h / 2.0 + 1.0);
+            step(&mut rt);
+            let moved = MOVED.lock().unwrap().clone();
+            assert_eq!(moved, vec![Moved::To([540.0, 330.0, w, h]), Moved::Done(Some([540.0, 330.0, w, h]))], "{mode}");
+            assert!(rx.try_recv().is_err(), "{mode}: a drag is not a click");
+            // Resized from the right edge: wider, the left edge stays.
+            MOVED.lock().unwrap().clear();
+            at(w - 2.0, h / 2.0);
+            rt.pointer_down(w - 2.0, h / 2.0);
+            step(&mut rt);
+            at(w + 58.0, h / 2.0);
+            rt.pointer_move(w - 1.0, h / 2.0);
+            step(&mut rt);
+            rt.pointer_up(w - 1.0, h / 2.0);
+            step(&mut rt);
+            assert_eq!(MOVED.lock().unwrap().last(), Some(&Moved::Done(Some([500.0, 300.0, w + 60.0, h]))), "{mode}");
+            assert_eq!(rt.state.shape(), (w + 60.0, h), "{mode}: drawn at the new size");
+            assert!(rx.try_recv().is_err());
+            // A click that doesn't move: a click, as ever.
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            at(30.0, h / 2.0);
+            rt.pointer_down(30.0, h / 2.0);
+            step(&mut rt);
+            rt.pointer_up(30.0, h / 2.0);
+            step(&mut rt);
+            assert!(matches!(rx.try_recv(), Ok(Cmd::Toggle(None))), "{mode}");
+        }
+    }
+
+    /// At every size it can be dragged to, the capsule keeps its layout: the
+    /// graph some room, the tags and the clock inside it.
+    #[test]
+    fn the_capsule_keeps_its_layout_at_any_size() {
+        let ((min_w, min_h), (max_w, max_h)) = crate::place::limits("pill");
+        for (w, h) in [(min_w, min_h), (min_w, max_h), (max_w, min_h), (max_w, max_h), (300.0, 48.0)] {
+            let mut c = demo(Phase::Recording, "medium", "magma", "wave");
+            c.fit = Some((w, h));
+            c.status.style = Some("Email".into());
+            c.status.locked = true;
+            let mut rt = rune::Runtime::new(c, view, (w, h), rune::Env::new(true, 2.0));
+            rt.frame(0.0);
+            let (pill, _) = rt.presented("pill").unwrap();
+            let (graph, _) = rt.presented("graph").unwrap();
+            let (tag, _) = rt.presented("style").unwrap();
+            let (clock, _) = rt.presented("clock-box").unwrap();
+            assert_eq!((pill[2], pill[3]), (w, h));
+            assert!(graph[2] >= 40.0, "{w}x{h}: {graph:?}");
+            for r in [tag, clock] {
+                assert!(r[0] >= pill[0] && r[0] + r[2] <= pill[0] + pill[2] + 0.5 && r[1] >= pill[1] && r[1] + r[3] <= pill[1] + pill[3] + 0.5, "{w}x{h}: {r:?} in {pill:?}");
             }
         }
     }
