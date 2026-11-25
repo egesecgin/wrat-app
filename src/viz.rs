@@ -1437,17 +1437,37 @@ mod tests {
     }
 
     /// The median time of one frame, in milliseconds.
+    /// The quickest of `frames` draws, in ms. The quickest, not the
+    /// middle: a machine busy with something else only ever makes a frame
+    /// slower, so the best one is the closest to what the view costs.
     fn frame_ms(frames: usize, mut draw: impl FnMut() -> Vec<u8>) -> f64 {
         std::hint::black_box(draw());
-        let mut took: Vec<f64> = (0..frames)
+        (0..frames)
             .map(|_| {
                 let started = std::time::Instant::now();
                 std::hint::black_box(draw());
                 started.elapsed().as_secs_f64() * 1000.0
             })
-            .collect();
-        took.sort_by(f64::total_cmp);
-        took[took.len() / 2]
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// A fixed piece of work much like drawing (a float per channel over a
+    /// display-sized canvas, packed to bytes), timed the same way, in ms:
+    /// what this machine can do right now. A frame budget that grows with it
+    /// holds on a machine busy with something else (a build, other tests)
+    /// and still catches a view that got several times slower than drawing
+    /// a canvas once. Around 1 to 3.5 ms where it was written.
+    fn calibration_ms() -> f64 {
+        let work = || {
+            let mut px = vec![[0f32; 4]; 960 * 720];
+            for (i, p) in px.iter_mut().enumerate() {
+                let x = (i % 960) as f32 * 0.01;
+                let y = (i / 960) as f32 * 0.01;
+                *p = [x.sin().abs(), (x * y).fract(), (y * 0.5).cos().abs(), 1.0];
+            }
+            px.iter().flat_map(|p| p.map(|c| (c * 255.0) as u8)).collect::<Vec<u8>>()
+        };
+        frame_ms(7, work)
     }
 
     #[test]
@@ -1533,7 +1553,20 @@ mod tests {
             let ms = frame_ms(15, || render(id, &s, palette(), 520, 80, 2.0));
             // Measured well under 1 ms; the slack is for a machine busy with
             // something else while the tests run.
-            assert!(ms < 4.0, "a capsule frame of {id} took {ms:.2} ms");
+            let budget = (2.0 * calibration_ms()).max(4.0);
+            assert!(ms < budget, "a capsule frame of {id} took {ms:.2} ms (budget {budget:.1} ms here)");
+        }
+    }
+
+    /// `cargo test frame_costs -- --ignored --nocapture`: the numbers the
+    /// budgets above come from.
+    #[test]
+    #[ignore]
+    fn frame_costs() {
+        let s = demo_signal(2.0);
+        eprintln!("calibration {:.2} ms", calibration_ms());
+        for (id, _) in VIEWS {
+            eprintln!("{id}: display {:.2} ms", frame_ms(9, || render(id, &s, palette(), 960, 720, 2.0)));
         }
     }
 
@@ -1544,8 +1577,11 @@ mod tests {
         let s = demo_signal(2.0);
         for (id, _) in VIEWS {
             let ms = frame_ms(9, || render(id, &s, palette(), 960, 720, 2.0));
-            // Measured at about 2 ms.
-            assert!(ms < 10.0, "a display frame of {id} took {ms:.2} ms");
+            // Measured at 1 to 3.5 ms, about as long as the calibration. On a
+            // busy machine the budget grows with the calibration, measured
+            // just before each view.
+            let budget = (5.0 * calibration_ms()).max(10.0);
+            assert!(ms < budget, "a display frame of {id} took {ms:.2} ms (budget {budget:.1} ms here)");
         }
     }
 
