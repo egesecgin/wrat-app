@@ -936,7 +936,7 @@ impl Session {
     }
 
     fn compose_on(&self, c: &mut viz::Canvas, w: usize, h: usize, scale: f32) -> Vec<u8> {
-        let pal = wrat_core::palette::by_name(&self.cfg.theme);
+        let pal = &wrat_core::palette::of(&self.cfg);
         let view = self.cfg.desk.viz.as_str();
         if !self.split() {
             return viz::render_on(c, view, &self.signals[0], pal, w, h, scale);
@@ -969,7 +969,7 @@ impl Session {
     /// The display's graph, at whatever size the display is.
     fn draw_display(&mut self) {
         let Some((w, h)) = self.display_px else { return };
-        let pal = wrat_core::palette::by_name(&self.cfg.theme);
+        let pal = &wrat_core::palette::of(&self.cfg);
         let scale = SCALE.min(w as f32 / 180.0).max(1.0);
         let mut rgba = self.compose(DISPLAY, w, h, scale);
         if let Some((fx, roll, at)) = &self.done_fx {

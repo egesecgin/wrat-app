@@ -15,6 +15,8 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
         _ if hint.is_empty() => "Start dictation".to_string(),
         _ => format!("Start dictation  ·  {hint}"),
     };
+    // White on the red of a take; on the accent, whichever reads.
+    let ink = if recording { Color::WHITE } else { p.on_accent };
     let panel = preview_panel(s, p, "home-preview").py(18.0).gap(14.0).child(
             row()
                 .key("record")
@@ -30,10 +32,10 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
                 .opacity(if busy { 0.6 } else { 1.0 })
                 .press(Color::BLACK.alpha(0.12))
                 .on_press(|s: &mut Studio| s.send(Cmd::Toggle(None)))
-                .child(el().key("record-dot").size(9.0, 9.0).radius(if recording { 2.0 } else { 4.5 }).fill(Color::WHITE))
-                .child(text(label).key("record-label").font(TextStyle::new(13.5, 600.0)).color(Color::WHITE))
+                .child(el().key("record-dot").size(9.0, 9.0).radius(if recording { 2.0 } else { 4.5 }).fill(ink))
+                .child(text(label).key("record-label").font(TextStyle::new(13.5, 600.0)).color(ink))
                 .children(recording.then(|| {
-                    text("0:00").key("record-clock").live_text(&s.clock).font(TextStyle::new(13.5, 600.0).features("'tnum' 1")).color(Color::WHITE.alpha(0.85))
+                    text("0:00").key("record-clock").live_text(&s.clock).font(TextStyle::new(13.5, 600.0).features("'tnum' 1")).color(ink.alpha(0.85))
                 })),
         );
 

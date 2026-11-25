@@ -83,7 +83,7 @@ pub(super) fn chip(p: Ink, key: &str, title: &'static str, on: bool, muted: bool
         .radius(13.0)
         .fill(fill)
         .hover(if on { Color::TRANSPARENT } else { p.t.hover })
-        .child(text(title).font(type_::LABEL).color(if on && !muted { Color::WHITE } else { p.t.text }))
+        .child(text(title).font(type_::LABEL).color(if on && !muted { p.on_accent } else { p.t.text }))
 }
 
 /// A block of choices, all in sight, one of them on.
@@ -390,7 +390,7 @@ pub(super) fn primary_button(p: Ink, key: &str, label: &str, f: fn(&mut Studio))
         .hover(Color::WHITE.alpha(0.12))
         .press(Color::BLACK.alpha(0.12))
         .on_press(f)
-        .child(text(label).font(type_::LABEL).color(Color::WHITE))
+        .child(text(label).font(type_::LABEL).color(p.on_accent))
 }
 
 /// A button that can't be pressed yet (nothing typed to save).

@@ -124,6 +124,7 @@ fn run() {
             clock: clock.clone(),
             size: cfg.desk.size.clone(),
             theme: cfg.theme.clone(),
+            colors: cfg.desk.colors.clone(),
             idle_pill: cfg.desk.show == "always",
             hint: hint(&cfg),
             tx: Some(tx.clone()),
@@ -216,14 +217,17 @@ fn run() {
             let (desk, theme, hint_text) = (cfg.desk.clone(), cfg.theme.clone(), hint(cfg));
             // The menu-bar item names the main shortcut too.
             let menu_hint = hint_text.clone();
+            let tray_colors = cfg.desk.tray_color.then(|| wrat_core::palette::of(cfg).marks());
             main.update(move |s: &mut Studio, _| {
                 if let Some(tray) = &s.tray {
                     tray.set_hint(&menu_hint);
+                    tray.set_colors(tray_colors);
                 }
             });
             overlay.update(move |c: &mut Capsule, _| {
                 c.size = desk.size;
                 c.theme = theme;
+                c.colors = desk.colors.clone();
                 c.idle_pill = desk.show == "always";
                 c.hint = hint_text;
                 c.mode = desk.mode;
@@ -344,7 +348,12 @@ fn run() {
                     main_quit.quit();
                 }
             }) {
-                Ok(tray) => s.tray = Some(tray),
+                Ok(tray) => {
+                    if s.cfg.desk.tray_color {
+                        tray.set_colors(Some(wrat_core::palette::of(&s.cfg).marks()));
+                    }
+                    s.tray = Some(tray);
+                }
                 Err(e) => eprintln!("wrat: no menu-bar item ({e})"),
             }
             // The first run opens with the window showing.
@@ -567,7 +576,7 @@ fn preview_studio() -> Studio {
     cfg.engine = "parakeet".into();
     cfg.hotkey = Some("ctrl+shift".into());
     cfg.hotkey_desktop = Some("ctrl+k".into());
-    cfg.theme = get(4, "magma");
+    (cfg.theme, cfg.desk.colors) = capsule::preview_theme(&get(4, "magma"));
     cfg.desk.viz = get(3, "wave");
     cfg.desk.appearance = get(2, "dark");
     cfg.keep_recordings = true;
@@ -575,7 +584,7 @@ fn preview_studio() -> Studio {
     let preview = Pixels::new();
     let (w, h) = ((session::PREVIEW.0 * 2.0) as usize, (session::PREVIEW.1 * 2.0) as usize);
     let signal = viz::demo_signal(2.6);
-    preview.set(w as u32, h as u32, viz::render(&cfg.desk.viz, &signal, wrat_core::palette::by_name(&cfg.theme), w, h, 2.0));
+    preview.set(w as u32, h as u32, viz::render(&cfg.desk.viz, &signal, &wrat_core::palette::of(&cfg), w, h, 2.0));
     let mut s = Studio::new(cfg, preview, LiveText::new("0:07"));
     s.tab = match get(1, "home").as_str() {
         "history" => studio::Tab::History,

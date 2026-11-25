@@ -5,27 +5,6 @@ use super::controls::*;
 
 pub(super) fn look(s: &Studio, p: Ink) -> El {
     let d = &s.cfg.desk;
-    let mut swatches = row().key("swatches").role("radiogroup").gap(8.0);
-    for pal in wrat_core::palette::PALETTES.iter() {
-        let name = pal.name;
-        let on = s.cfg.theme == name;
-        swatches = swatches.child(
-            el().key(name)
-                .role("radio")
-                .label(name)
-                .checked(on)
-                .focusable(true)
-                .size(34.0, 22.0)
-                .radius(11.0)
-                .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, srgb(pal.rgb(0.3))), (0.55, srgb(pal.rgb(0.7))), (1.0, srgb(pal.rgb(0.97)))])
-                .outline(if on { 2.0 } else { 0.0 }, 2.0, p.t.text)
-                .on_press(move |s: &mut Studio| {
-                    s.cfg.theme = name.to_string();
-                    s.cfg.randomize = false;
-                    s.changed();
-                }),
-        );
-    }
     // Twelve views don't fit a segmented control: a block of chips instead.
     let mut views = row().key("views").role("radiogroup").flex_wrap().gaps(6.0, 6.0);
     for (id, title) in viz::VIEWS {
@@ -39,13 +18,14 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
         "off" => "Off".to_string(),
         id => viz::DONE_FX.iter().find(|(fx, _)| *fx == id).map(|(_, name)| name.to_string()).unwrap_or_else(|| "Random".into()),
     };
-    let graph = section(
-        p,
-        "graph",
-        "Graph",
-        vec![
-            col().key("view").px(space::S3).py(10.0).gap(8.0).child(text("View").font(type_::BODY).color(p.t.text)).child(views),
-            setting(p, "colors", "Colors", "", swatches, None),
+    let mut rows = vec![
+        col().key("view").px(space::S3).py(10.0).gap(8.0).child(text("View").font(type_::BODY).color(p.t.text)).child(views),
+        col().key("colors").px(space::S3).py(10.0).gap(10.0).child(text("Colors").font(type_::BODY).color(p.t.text)).child(super::colors::swatches(s, p)),
+    ];
+    if s.cfg.theme == wrat_core::palette::CUSTOM {
+        rows.extend(super::colors::editor(s, p));
+    }
+    rows.extend([
             setting(p, "split", "Mic and system audio", "when both are recorded", segmented(p, "split", &[("one", "One graph"), ("two", "Side by side")], if s.cfg.desk.split { "two" } else { "one" }, |s, v| {
                 s.cfg.desk.split = v == "two";
                 s.changed();
@@ -65,8 +45,8 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
                     }
                 });
             }), None),
-        ],
-    );
+    ]);
+    let graph = section(p, "graph", "Graph", rows);
 
     // What a take shows, and where: one card, whichever shape it is.
     let display = d.mode == "stage";
@@ -110,6 +90,12 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
                 Ok(()) => s.at_login = !s.at_login,
                 Err(why) => s.note = why,
             }
+        })));
+    }
+    if cfg!(target_os = "macos") {
+        app.push(setting(p, "tray-color", "Menu-bar icon in color", "", toggle(p, d.tray_color), Some(|s: &mut Studio| {
+            s.cfg.desk.tray_color = !s.cfg.desk.tray_color;
+            s.changed();
         })));
     }
     app.push(setting(p, "private", "Hide from screen sharing", "keeps it out of recordings and shared screens", toggle(p, d.private), Some(|s: &mut Studio| {
