@@ -582,6 +582,7 @@ fn preview_display() -> Capsule {
     };
     let mut c = capsule::demo_display(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), preview_display_size(&parts));
     c.status.style = parts.get(6).filter(|s| !s.is_empty()).map(|s| s.to_string());
+    c.status.destination = parts.get(7).map(|s| s.to_string()).unwrap_or_default();
     c
 }
 

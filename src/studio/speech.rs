@@ -110,6 +110,10 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
             s.tab = Tab::Access;
         }
     })));
+    audio.push(setting(p, "keep-clipboard", "Keep my clipboard", "what was copied before comes back after a paste", toggle(p, s.cfg.keep_clipboard), Some(|s: &mut Studio| {
+        s.cfg.keep_clipboard = !s.cfg.keep_clipboard;
+        s.changed();
+    })));
 
     let library = (!cloud).then(|| {
         let used = wrat_core::engine::library::disk_use();

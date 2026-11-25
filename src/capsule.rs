@@ -243,6 +243,7 @@ fn display(c: &Capsule, accent: Color) -> El {
             .child(text("0:00").key("clock").live_text(&c.clock).font(figures).color(INK.alpha(0.92)))
             .children(c.status.locked.then(|| lock_tag(accent)))
             .children(c.status.style.as_deref().map(|name| style_tag(name, accent)))
+            .children((!c.status.destination.is_empty()).then(|| text(c.status.destination.clone()).key("destination").font(TextStyle::new(px - 2.0, 500.0)).color(INK.alpha(0.6)).truncate()))
     });
     let card = col()
         .key("display")
