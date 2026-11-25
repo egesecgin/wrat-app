@@ -161,7 +161,7 @@ fn download(s: &mut Studio) {
         let progress_to = me.clone();
         let got = update::download(&release, &mut |done, total| {
             // A redraw per percent, not per packet.
-            let pct = if total > 0 { done * 100 / total } else { done >> 20 };
+            let pct = (done * 100).checked_div(total).unwrap_or(done >> 20);
             if pct != shown {
                 shown = pct;
                 progress_to.update(move |s: &mut Studio, _| {

@@ -21,11 +21,9 @@ pub(super) fn about(s: &Studio, p: Ink) -> El {
     if let Some(why) = u.failure() {
         rows.push(hint_row(p, "update-failure", why));
     }
-    if let Some(r) = newer.filter(|_| !matches!(u.stage, Stage::Failed(_))) {
-        if !r.notes.is_empty() {
-            let notes: Vec<&str> = r.notes.lines().filter(|l| !l.trim().is_empty()).take(6).collect();
-            rows.push(hint_row(p, "release-notes", &notes.join("\n")));
-        }
+    if let Some(r) = newer.filter(|r| !r.notes.is_empty() && !matches!(u.stage, Stage::Failed(_))) {
+        let notes: Vec<&str> = r.notes.lines().filter(|l| !l.trim().is_empty()).take(6).collect();
+        rows.push(hint_row(p, "release-notes", &notes.join("\n")));
     }
     rows.push(setting(
         p,
