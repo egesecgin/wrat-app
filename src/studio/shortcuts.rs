@@ -64,6 +64,7 @@ pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
             el().key(format!("clear{i}-space")).size(REMOVE, REMOVE).a11y_hidden()
         };
         let control = row().key("control").gap(6.0).center_y().child(chip).child(remove);
+        let what = slot_about(s, i, what);
         rows.push(setting(p, &format!("slot{i}"), title, what, control, None));
     }
     let mut behaviour = vec![setting(p, "hold", "Hold to talk", "records while the shortcut is held", toggle(p, s.cfg.push_to_talk()), Some(|s: &mut Studio| {
@@ -93,6 +94,19 @@ pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(p, "behaviour", "Behaviour", behaviour))
 }
+
+/// The line under a shortcut's name. Edit selection is the rewrite at
+/// work: without one, it says so.
+pub(super) fn slot_about(s: &Studio, i: usize, what: &'static str) -> &'static str {
+    if i == EDIT && s.cfg.polish.backend.is_empty() {
+        "needs an AI rewrite, under Post-processing"
+    } else {
+        what
+    }
+}
+
+/// The Edit selection shortcut's place in `SLOTS`.
+const EDIT: usize = 3;
 
 /// Points. The remove button beside a shortcut.
 pub(super) const REMOVE: f32 = 28.0;

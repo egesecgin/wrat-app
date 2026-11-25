@@ -70,7 +70,7 @@ const SLOTS: [(&str, &str); 5] = [
     ("Dictate", "the source set under Speech"),
     ("System audio", "what the computer is playing"),
     ("Mic + system", "both at once"),
-    ("Voice command", "an instruction for the selected text"),
+    ("Edit selection", "say how to change the selected text"),
     ("Search history", "brings up History, ready to type"),
 ];
 

@@ -673,6 +673,21 @@ fn history_is_searched_as_you_type_from_any_page() {
     assert_eq!(rt.state.hits.ids.len(), 4);
 }
 
+/// Edit selection is the rewrite at work: its row says when there is none.
+#[test]
+fn edit_selection_says_when_it_needs_a_rewrite() {
+    let mut rt = window();
+    click(&mut rt, "shortcuts");
+    let about = |rt: &Runtime<Studio>| super::shortcuts::slot_about(&rt.state, 3, SLOTS[3].1);
+    assert_eq!(SLOTS[3].0, "Edit selection");
+    assert!(rt.find("slot3/words/about").is_some());
+    assert_eq!(about(&rt), "needs an AI rewrite, under Post-processing");
+    rt.state.cfg.polish.backend = "ollama".into();
+    click(&mut rt, "shortcuts");
+    assert_eq!(about(&rt), "say how to change the selected text");
+    assert_eq!(super::shortcuts::slot_about(&rt.state, 0, SLOTS[0].1), SLOTS[0].1);
+}
+
 #[test]
 fn search_history_is_a_shortcut_the_menu_and_never_a_take() {
     let mut rt = window();
