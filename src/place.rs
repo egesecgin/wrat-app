@@ -93,6 +93,83 @@ pub fn spot_now<'a>(desk: &'a Desk, displays: &[Rect]) -> Option<&'a Spot> {
     desk.spot(&arrangement(displays), &desk.mode)
 }
 
+/// Where a take's capsule or display goes and how big it is, given the
+/// displays there are and the one the pointer is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placed {
+    /// Where it was dragged to: a rect in the desktop's points, wholly on a
+    /// display.
+    Dragged(Rect),
+    /// The preset, on the display under the pointer, at this size.
+    Preset((f32, f32)),
+}
+
+/// Where a take shows it: where it was dragged to on these displays, else the
+/// preset. A spot is never trusted blindly: one with a size or place that is
+/// not a number, or too big for every display, gives way to the preset; one
+/// half off a display is pulled back on. A spot dragged on one display shows
+/// on the display the pointer is on (where you are looking), at the same
+/// place relative to that display, so it never opens on a screen you are not
+/// looking at.
+pub fn where_to(
+    desk: &Desk,
+    preset_size: (f32, f32),
+    displays: &[Rect],
+    pointer: Option<(f32, f32)>,
+) -> Placed {
+    let preset = Placed::Preset(preset_size);
+    let Some(spot) = spot_now(desk, displays) else {
+        return preset;
+    };
+    let (min, max) = limits(&desk.mode);
+    if ![spot.x, spot.y, spot.w, spot.h]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return preset;
+    }
+    let size = (spot.w.clamp(min.0, max.0), spot.h.clamp(min.1, max.1));
+    let r = [spot.x, spot.y, size.0, size.1];
+    let Some(home) = display_of(r, displays) else {
+        return preset;
+    };
+    let target = pointer
+        .and_then(|p| displays.iter().find(|d| contains(**d, p)).copied())
+        .unwrap_or(home);
+    if target[2] < size.0 || target[3] < size.1 {
+        return preset;
+    }
+    let r = kept_on_screen(r, &[home]);
+    if target == home {
+        return Placed::Dragged(r);
+    }
+    // The same place on the display the pointer is on: as far across and
+    // down the room it has there as it was on its own.
+    let along = |at: f32, lo: f32, room: f32| {
+        if room <= 0.0 {
+            0.5
+        } else {
+            ((at - lo) / room).clamp(0.0, 1.0)
+        }
+    };
+    let fx = along(r[0], home[0], home[2] - r[2]);
+    let fy = along(r[1], home[1], home[3] - r[3]);
+    Placed::Dragged(
+        [
+            target[0] + fx * (target[2] - r[2]),
+            target[1] + fy * (target[3] - r[3]),
+            r[2],
+            r[3],
+        ]
+        .map(f32::round),
+    )
+}
+
+/// `p` is on display `d`.
+fn contains(d: Rect, p: (f32, f32)) -> bool {
+    p.0 >= d[0] && p.1 >= d[1] && p.0 < d[0] + d[2] && p.1 < d[1] + d[3]
+}
+
 /// Points. How small and how large each shape may be dragged: the capsule
 /// keeps its graph, clock and tags readable at its smallest and stays a
 /// capsule at its largest; the display the same as its presets allow.
@@ -324,10 +401,10 @@ pub use system::{displays, pointer};
 
 /// The display the pointer is on, as the overlay picks it.
 pub fn display_under_pointer(displays: &[Rect]) -> Option<Rect> {
-    let (x, y) = pointer()?;
+    let p = pointer()?;
     displays
         .iter()
-        .find(|d| x >= d[0] && y >= d[1] && x < d[0] + d[2] && y < d[1] + d[3])
+        .find(|d| contains(**d, p))
         .copied()
         .or(displays.first().copied())
 }
@@ -452,6 +529,112 @@ mod tests {
         assert_eq!(
             kept_on_screen([1400.0, 960.0, 300.0, 48.0], &[LAPTOP]),
             [1212.0, 934.0, 300.0, 48.0]
+        );
+    }
+
+    /// The settings and displays of the report: a display dragged to the
+    /// top of a monitor with the laptop below it. It shows there, on the
+    /// laptop when the pointer is there, and on any other arrangement (or a
+    /// spot that could never be seen) the preset, never nowhere.
+    #[test]
+    fn a_dragged_spot_shows_where_you_look_or_gives_way_to_the_preset() {
+        const EXTERNAL: Rect = [0.0, 0.0, 2560.0, 1600.0];
+        const BUILT_IN: Rect = [416.0, 1600.0, 1710.0, 1112.0];
+        const ALONE: Rect = [0.0, 0.0, 1470.0, 956.0];
+        let spot = |screens: &[Rect], x: f32, y: f32, w: f32, h: f32| Spot {
+            mode: "stage".into(),
+            screens: arrangement(screens),
+            x,
+            y,
+            w,
+            h,
+        };
+        let mut desk = Desk {
+            mode: "stage".into(),
+            show: "recording".into(),
+            size: "large".into(),
+            edge: "top".into(),
+            align: "center".into(),
+            custom: true,
+            stage: (540.0, 400.0),
+            ..Desk::default()
+        };
+        desk.set_spot(spot(&[EXTERNAL, BUILT_IN], 998.0, 28.0, 540.0, 400.0));
+        desk.set_spot(spot(&[ALONE], 564.0, 34.0, 540.0, 400.0));
+        let both = [EXTERNAL, BUILT_IN];
+        let preset = Placed::Preset((540.0, 400.0));
+        let on = |r: Rect, d: Rect| {
+            r[0] >= d[0] && r[1] >= d[1] && r[0] + r[2] <= d[0] + d[2] && r[1] + r[3] <= d[1] + d[3]
+        };
+
+        // Pointer on the monitor: just where it was dragged.
+        assert_eq!(
+            where_to(&desk, (540.0, 400.0), &both, Some((1239.0, 831.0))),
+            Placed::Dragged([998.0, 28.0, 540.0, 400.0])
+        );
+        // No pointer to go by: where it was dragged.
+        assert_eq!(
+            where_to(&desk, (540.0, 400.0), &both, None),
+            Placed::Dragged([998.0, 28.0, 540.0, 400.0])
+        );
+        // Pointer on the laptop: the same place there, wholly on it.
+        let Placed::Dragged(r) = where_to(&desk, (540.0, 400.0), &both, Some((900.0, 2000.0)))
+        else {
+            panic!("a spot on the laptop")
+        };
+        assert!(on(r, BUILT_IN), "{r:?}");
+        assert_eq!((r[2], r[3]), (540.0, 400.0));
+        assert!(
+            (r[0] + r[2] / 2.0 - (BUILT_IN[0] + BUILT_IN[2] / 2.0)).abs() < 12.0,
+            "centred: {r:?}"
+        );
+        assert!(r[1] - BUILT_IN[1] < 30.0, "at the top: {r:?}");
+        // The laptop alone, as it was when dragged there.
+        assert_eq!(
+            where_to(&desk, (540.0, 400.0), &[ALONE], Some((700.0, 500.0))),
+            Placed::Dragged([564.0, 34.0, 540.0, 400.0])
+        );
+        // The laptop alone at another resolution: nothing dragged there.
+        assert_eq!(
+            where_to(
+                &desk,
+                (540.0, 400.0),
+                &[[0.0, 0.0, 1710.0, 1112.0]],
+                Some((5.0, 5.0))
+            ),
+            preset
+        );
+        // No displays known: the preset, which Rune places itself.
+        assert_eq!(where_to(&desk, (540.0, 400.0), &[], None), preset);
+
+        // A spot that went off the side of its display is pulled back on.
+        let mut far = desk.clone();
+        far.set_spot(spot(&both, 2400.0, -300.0, 540.0, 400.0));
+        let Placed::Dragged(r) = where_to(&far, (540.0, 400.0), &both, None) else {
+            panic!("pulled back on")
+        };
+        assert!(on(r, EXTERNAL), "{r:?}");
+        // One that is not a number, or too big for the display under the
+        // pointer: the preset.
+        let mut broken = desk.clone();
+        broken.set_spot(spot(&both, f32::NAN, 28.0, 540.0, 400.0));
+        assert_eq!(where_to(&broken, (540.0, 400.0), &both, None), preset);
+        let small = [0.0, 0.0, 400.0, 300.0];
+        let mut big = desk.clone();
+        big.set_spot(spot(&[small], 0.0, 0.0, 540.0, 400.0));
+        assert_eq!(where_to(&big, (540.0, 400.0), &[small], None), preset);
+        // A size out of bounds comes back within them.
+        let mut huge = desk.clone();
+        huge.set_spot(spot(&both, 100.0, 100.0, 5000.0, 0.0));
+        assert_eq!(
+            where_to(&huge, (540.0, 400.0), &both, None),
+            Placed::Dragged([100.0, 100.0, 640.0, 160.0])
+        );
+        // Presets again: never the spot.
+        desk.custom = false;
+        assert_eq!(
+            where_to(&desk, (540.0, 400.0), &both, Some((1239.0, 831.0))),
+            preset
         );
     }
 

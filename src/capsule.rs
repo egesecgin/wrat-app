@@ -55,6 +55,8 @@ pub struct Capsule {
     pub dragged: bool,
     /// What a press where the pointer is would hold: shown as the pointer.
     pub hover: Grip,
+    /// The pointer is over it: the resize grip shows.
+    pub hovering: bool,
     /// Where the pointer is on the desktop, and the displays there are: the
     /// system's, except under test.
     pub pointer: fn() -> Option<(f32, f32)>,
@@ -316,7 +318,8 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
         .border(1.0, INK.alpha(0.13))
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
         .motion(rune::tok::motion::SNAPPY)
-        .child(body);
+        .child(body)
+        .children((c.hovering && !idle).then(|| pill_grip(ph)));
     droppable(
         col()
             .key("capsule")
@@ -560,6 +563,7 @@ fn display(c: &Capsule, accent: Color) -> El {
                 .center()
                 .child(state),
         )
+        .children(c.hovering.then(corner_grip))
         .cursor(grip_cursor(c.hover));
     interactive(card)
 }
@@ -568,7 +572,8 @@ fn display(c: &Capsule, accent: Color) -> El {
 /// the display. A drag moves it (or, from an edge or corner, resizes it) and
 /// is never also a click: it neither starts nor stops a take.
 fn interactive(el: El) -> El {
-    el.on_drag(|c: &mut Capsule, d: &mut Drag, _: &mut Tx| c.drag(d, (c.pointer)(), c.screens))
+    el.on_hover_change(|c: &mut Capsule, inside, _: &mut Tx| c.hovering = inside)
+        .on_drag(|c: &mut Capsule, d: &mut Drag, _: &mut Tx| c.drag(d, (c.pointer)(), c.screens))
         .on_pointer_move_local(|c: &mut Capsule, p: rune::PointerEvent, _: &mut Tx| {
             let (w, h) = c.shape();
             let idle = c.mode != "stage" && c.status.phase == Phase::Idle;
@@ -716,6 +721,34 @@ fn droppable(root: El) -> El {
     })
 }
 
+/// Under the pointer, the capsule's right end shows it can be pulled wider.
+fn pill_grip(h: f32) -> El {
+    let tall = (h * 0.4).clamp(10.0, 18.0);
+    el().key("grip")
+        .size(3.0, tall)
+        .radius(1.5)
+        .fill(INK.alpha(0.32))
+        .pin(None, Some(((h - tall) / 2.0).round()), Some(5.0), None)
+}
+
+/// Under the pointer, the display's bottom-right corner shows it can be
+/// pulled larger: three dots in a corner.
+fn corner_grip() -> El {
+    let dot = |key: &'static str, right: f32, bottom: f32| {
+        el().key(key)
+            .size(3.0, 3.0)
+            .radius(1.5)
+            .fill(INK.alpha(0.38))
+            .pin(None, None, Some(right), Some(bottom))
+    };
+    el().key("grip")
+        .size(20.0, 20.0)
+        .pin(None, None, Some(6.0), Some(6.0))
+        .child(dot("grip-a", 2.0, 2.0))
+        .child(dot("grip-b", 8.0, 2.0))
+        .child(dot("grip-c", 2.0, 8.0))
+}
+
 /// The pointer over a grip: the shape it would take.
 fn grip_cursor(g: Grip) -> Cursor {
     match (g.x, g.y) {
@@ -761,6 +794,7 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         held: None,
         dragged: false,
         hover: Grip::default(),
+        hovering: false,
         pointer: place::pointer,
         screens: place::displays,
     }

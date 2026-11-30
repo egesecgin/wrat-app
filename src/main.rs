@@ -29,22 +29,21 @@ use wrat_core::onboard::Combo;
 /// it was dragged to on the displays there are now, else its preset.
 fn whereabouts(desk: &Desk) -> (OverlayPlacement, DisplayTarget, (f32, f32)) {
     let displays = place::displays();
-    if let Some(spot) = place::spot_now(desk, &displays) {
-        let (min, max) = place::limits(&desk.mode);
-        let size = (spot.w.clamp(min.0, max.0), spot.h.clamp(min.1, max.1));
-        let r = place::kept_on_screen([spot.x, spot.y, size.0, size.1], &displays);
-        return (
-            OverlayPlacement::Rect {
-                x: r[0],
-                y: r[1],
-                width: r[2],
-                height: r[3],
-            },
-            DisplayTarget::Primary,
-            (r[2], r[3]),
-        );
-    }
-    let size = overlay_size(desk);
+    let size = match place::where_to(desk, overlay_size(desk), &displays, place::pointer()) {
+        place::Placed::Dragged(r) => {
+            return (
+                OverlayPlacement::Rect {
+                    x: r[0],
+                    y: r[1],
+                    width: r[2],
+                    height: r[3],
+                },
+                DisplayTarget::Primary,
+                (r[2], r[3]),
+            );
+        }
+        place::Placed::Preset(size) => size,
+    };
     let under = if desk.edge == "middle" {
         place::display_under_pointer(&displays)
     } else {
@@ -59,14 +58,16 @@ fn whereabouts(desk: &Desk) -> (OverlayPlacement, DisplayTarget, (f32, f32)) {
 
 /// Put what a take shows where `desk` says, at its size, and tell the
 /// capsule and the session how big it is now.
-fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk) {
+/// Says where it went, for the log.
+fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk) -> String {
     let (placement, display, size) = whereabouts(desk);
+    let said = format!(
+        "placed: {placement:?} on {display:?}; displays {:?}, pointer {:?}",
+        place::displays(),
+        place::pointer().map(|(x, y)| (x.round(), y.round()))
+    );
     if session::stand_in_words().is_some() {
-        eprintln!(
-            "placed: {placement:?} on {display:?}; displays {:?}, pointer {:?}",
-            place::displays(),
-            place::pointer().map(|(x, y)| (x.round(), y.round()))
-        );
+        eprintln!("{said}");
     }
     overlay.set_display(display);
     overlay.resize(size);
@@ -82,6 +83,35 @@ fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk)
     });
     let _ = tx.send(Cmd::CapsuleSize(fit));
     let _ = tx.send(Cmd::Display(stage.then(|| session::display_graph(size))));
+    said
+}
+
+/// A line in `~/Library/Logs/Wrat/capsule.log`: where the capsule was put
+/// and whether it could be shown, so a capsule that did not appear leaves a
+/// trace. Places and sizes only; never what was said. Kept small.
+fn capsule_log(line: &str) {
+    use std::io::Write;
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(home).join("Library/Logs/Wrat");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("capsule.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::rename(&path, dir.join("capsule.old.log"));
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{at} {line}");
+    }
 }
 
 fn hint(cfg: &Config) -> String {
@@ -97,11 +127,39 @@ struct Shown {
     desk: Desk,
     /// A take is in some state other than idle.
     active: bool,
-    /// The capsule is on screen right now.
+    /// The capsule is on screen right now, as far as this side knows.
     visible: bool,
+    /// A take just started: it goes on screen, in place, even if it is
+    /// thought to be there already. Asking again costs nothing, and a show
+    /// that went missing never leaves a take without its capsule.
+    started: bool,
     /// Show the capsule until then regardless: it just moved, and where it
     /// landed is the whole point of having moved it.
     peek: Option<std::time::Instant>,
+}
+
+impl Shown {
+    /// Whether the capsule should now be shown (Some(true)), put away
+    /// (Some(false)) or left as it is (None). The display is there for a take
+    /// and gone after it; only the capsule can be asked to stay. A take that
+    /// just started always shows it, even if it is thought to be up already.
+    fn next(&mut self, now: std::time::Instant) -> Option<bool> {
+        let peeking = self.peek.is_some_and(|until| now < until);
+        let want =
+            self.active || peeking || (self.desk.mode != "stage" && self.desk.show == "always");
+        let started = std::mem::take(&mut self.started);
+        if want == self.visible && !(want && started) {
+            return None;
+        }
+        self.visible = want;
+        Some(want)
+    }
+
+    /// A take is in some state other than idle, or not.
+    fn set_active(&mut self, active: bool) {
+        self.started |= active && !self.active;
+        self.active = active;
+    }
 }
 
 /// Points. What a take shows: the capsule, or the display.
@@ -208,6 +266,7 @@ fn run() {
             held: None,
             dragged: false,
             hover: place::Grip::default(),
+            hovering: false,
             pointer: place::pointer,
             screens: place::displays,
         },
@@ -301,6 +360,7 @@ fn run() {
         desk: cfg.desk.clone(),
         active: false,
         visible: false,
+        started: false,
         peek: None,
     }));
     // One place decides whether the capsule is on screen: while a take is in
@@ -309,19 +369,24 @@ fn run() {
         let (shown, overlay, tx) = (shown.clone(), overlay.clone(), tx.clone());
         move || {
             let Ok(mut s) = shown.lock() else { return };
-            let peeking = s
-                .peek
-                .is_some_and(|until| std::time::Instant::now() < until);
-            // The display is there for a take and gone after it; only the
-            // capsule can be asked to stay.
-            let want = s.active || peeking || (s.desk.mode != "stage" && s.desk.show == "always");
-            if want != s.visible {
-                s.visible = want;
+            let started = s.started;
+            if let Some(want) = s.next(std::time::Instant::now()) {
                 if want {
                     // The pointer may be on another display by now, or the
                     // displays may have changed since it was dragged.
-                    locate(&overlay, &tx, &s.desk);
+                    let said = locate(&overlay, &tx, &s.desk);
                     overlay.fade_in(Duration::from_millis(140));
+                    // Whether it made it: Rune knows a moment later.
+                    let overlay = overlay.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(400));
+                        capsule_log(&format!(
+                            "show{}: {said}; {:?} {}",
+                            if started { " for a take" } else { "" },
+                            overlay.availability(),
+                            overlay.failure().unwrap_or_default()
+                        ));
+                    });
                 } else {
                     overlay.fade_out(Duration::from_millis(220));
                 }
@@ -492,7 +557,7 @@ fn run() {
                         );
                     }
                     if let Ok(mut s) = shown.lock() {
-                        s.active = status.phase != Phase::Idle;
+                        s.set_active(status.phase != Phase::Idle);
                     }
                     let for_capsule = status.clone();
                     overlay.update(move |c: &mut Capsule, _| c.status = for_capsule);
@@ -1334,4 +1399,62 @@ fn main() {
         return;
     }
     run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every take puts the capsule on screen, whatever this side thought was
+    /// up before; and it goes once the take is over.
+    #[test]
+    fn every_take_shows_it_and_it_goes_after() {
+        let now = std::time::Instant::now();
+        for (mode, show) in [
+            ("stage", "recording"),
+            ("pill", "recording"),
+            ("pill", "always"),
+        ] {
+            let mut s = Shown {
+                desk: Desk {
+                    mode: mode.into(),
+                    show: show.into(),
+                    ..Desk::default()
+                },
+                active: false,
+                visible: false,
+                started: false,
+                peek: None,
+            };
+            let always = show == "always";
+            assert_eq!(
+                s.next(now),
+                always.then_some(true),
+                "{mode} {show}: at launch"
+            );
+            for take in 0..3 {
+                s.set_active(true);
+                assert_eq!(s.next(now), Some(true), "{mode} {show}: take {take} starts");
+                // Later states of the same take: no need to ask again.
+                s.set_active(true);
+                assert_eq!(s.next(now), None, "{mode} {show}: take {take} goes on");
+                s.set_active(false);
+                assert_eq!(
+                    s.next(now),
+                    (!always).then_some(false),
+                    "{mode} {show}: take {take} ends"
+                );
+            }
+            // Thought to be on screen when a take starts (a peek, or a show
+            // that went missing): it is shown again all the same.
+            s.peek = Some(now + Duration::from_secs(2));
+            s.next(now);
+            assert!(s.visible);
+            s.set_active(true);
+            assert_eq!(s.next(now), Some(true), "{mode} {show}: shown again");
+            s.set_active(false);
+            s.peek = None;
+            assert_eq!(s.next(now), (!always).then_some(false));
+        }
+    }
 }
