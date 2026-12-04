@@ -11,6 +11,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/shots/hero-views.gif" alt="Wrat displays reacting live to a voice in warp (synthwave) and rings (spectrum) side by side">
+</p>
+
+<p align="center">
   <img src="docs/shots/hero.png" alt="The Wrat window, a capsule recording a take, and displays in different palettes">
 </p>
 
