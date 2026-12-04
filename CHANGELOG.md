@@ -6,6 +6,11 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 
 ## Unreleased
 
+### Changed
+
+- First-run setup now offers a clean Local (MLX) vs. Cloud choice, defaulting to MLX Whisper on Apple Silicon instead of whisper.cpp.
+- First-run setup pre-fills `Control+X` as the default dictation shortcut (still customizable in one click).
+
 ## 0.3.0 - 2026-11-25
 
 ### New

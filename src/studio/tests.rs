@@ -1339,6 +1339,7 @@ fn the_first_run_setup_walks_four_steps_and_can_be_skipped() {
     let mut rt = window();
     rt.poll = Some(poll);
     rt.state.cfg.engine = String::new();
+    rt.state.cfg.hotkey = None;
     rt.update(|s, _| s.open_setup());
     rt.frame(1.0 / 60.0);
     assert!(
@@ -1350,15 +1351,27 @@ fn the_first_run_setup_walks_four_steps_and_can_be_skipped() {
     assert_eq!(rt.state.setup, Some(1));
     // The recommended model is first, and nothing to continue with yet.
     let engine = rt.state.setup_engine();
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        assert_eq!(engine, "mlx", "Apple Silicon defaults to MLX");
+    }
+    assert_eq!(
+        rt.state.cfg.hotkey.as_deref(),
+        Some("ctrl+x"),
+        "onboarding sets ctrl+x as default shortcut"
+    );
     let recommended = library::recommended(&engine);
     assert!(rt.find("model0").is_some() && rt.find("recommended").is_some());
-    let dest = library::whisper_cpp_path(recommended);
-    let _ = std::fs::remove_file(&dest);
+    let files = library::files(&engine, recommended).unwrap_or_default();
+    for f in &files {
+        let _ = std::fs::remove_file(&f.dest);
+    }
     click(&mut rt, "next");
     assert_eq!(rt.state.setup, Some(1), "Continue waits for a model");
     // A model arrives (made up here; the download itself is tested above).
-    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-    std::fs::write(&dest, b"stand-in").unwrap();
+    for f in &files {
+        std::fs::create_dir_all(f.dest.parent().unwrap()).unwrap();
+        std::fs::write(&f.dest, b"stand-in").unwrap();
+    }
     rt.update(|s, _| s.use_model(&engine, recommended));
     rt.frame(1.0 / 60.0);
     click(&mut rt, "next");
@@ -1380,7 +1393,9 @@ fn the_first_run_setup_walks_four_steps_and_can_be_skipped() {
         "the engine of the model is the one in use"
     );
     assert!(Config::load().setup_done);
-    let _ = std::fs::remove_file(&dest);
+    for f in &files {
+        let _ = std::fs::remove_file(&f.dest);
+    }
 
     // Back from the Speech page, and skipped.
     click(&mut rt, "engine");
@@ -1398,18 +1413,21 @@ fn the_try_out_runs_the_engine_the_model_step_listed() {
     rt.update(|s, _| s.setup_step(1));
     let engine = rt.state.setup_engine();
     let recommended = library::recommended(&engine);
-    let dest = library::whisper_cpp_path(recommended);
-    let made = engine == "whispercpp" && !dest.exists();
-    if made {
-        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        std::fs::write(&dest, b"stand-in").unwrap();
+    let files = library::files(&engine, recommended).unwrap_or_default();
+    let mut created = Vec::new();
+    for f in &files {
+        if !f.dest.exists() {
+            std::fs::create_dir_all(f.dest.parent().unwrap()).unwrap();
+            std::fs::write(&f.dest, b"stand-in").unwrap();
+            created.push(f.dest.clone());
+        }
     }
     // A model already here, never picked by hand: still the one in use.
     rt.update(|s, _| s.setup_step(2));
     assert_eq!(rt.state.cfg.engine, engine);
     assert_eq!(rt.state.engine_id(), engine);
-    if made {
-        let _ = std::fs::remove_file(&dest);
+    for p in created {
+        let _ = std::fs::remove_file(p);
     }
 }
 

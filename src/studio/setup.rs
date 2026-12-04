@@ -17,6 +17,11 @@ impl Studio {
         self.end_capture();
         self.note.clear();
         self.refresh_access();
+        if self.cfg.hotkey.is_none() {
+            self.cfg.hotkey = Some("ctrl+x".into());
+            self.changed();
+            self.listen();
+        }
         self.setup = Some(0);
         self.sync_preview();
     }
@@ -35,22 +40,31 @@ impl Studio {
     }
 
     pub fn setup_step(&mut self, to: usize) {
-        // Leaving the model step with a model here but another one chosen:
-        // the one that is here.
+        // Leaving the model step: make the chosen engine and model active so
+        // the try-out and every take after it run what was picked here.
         if self.setup == Some(1) && to == 2 {
             let e = self.setup_engine();
-            let models = library::list(&e);
-            let chosen = self.cfg.model_for(&e);
-            // And the engine this step listed becomes the one in use, so the
-            // try-out and every take after it run the model picked here.
-            let pick = if models.iter().any(|m| m.ready() && m.id == chosen) {
-                Some(chosen)
+            if engine::is_cloud(&e) {
+                self.cfg.engine = e;
+                self.models = engine::models(&self.engine_id());
+                self.changed();
             } else {
-                models.iter().find(|m| m.ready()).map(|m| m.id.clone())
-            };
-            if let Some(id) = pick {
-                self.use_model(&e, &id);
+                let models = library::list(&e);
+                let chosen = self.cfg.model_for(&e);
+                let pick = if models.iter().any(|m| m.ready() && m.id == chosen) {
+                    Some(chosen)
+                } else {
+                    models.iter().find(|m| m.ready()).map(|m| m.id.clone())
+                };
+                if let Some(id) = pick {
+                    self.use_model(&e, &id);
+                }
             }
+        }
+        if to == 2 && self.cfg.hotkey.is_none() {
+            self.cfg.hotkey = Some("ctrl+x".into());
+            self.changed();
+            self.listen();
         }
         self.end_capture();
         self.note.clear();
@@ -58,16 +72,25 @@ impl Studio {
         self.setup = Some(to.min(STEPS.len() - 1));
     }
 
-    /// The engine the setup offers models for: the one chosen, else
-    /// whisper.cpp when it is built in (it needs nothing installed), else
-    /// the one wrat would pick.
-    pub fn setup_engine(&self) -> String {
-        if engine::ENGINES.contains(&self.cfg.engine.as_str()) {
-            self.cfg.engine.clone()
+    /// Default local engine for this machine: MLX Whisper on Apple Silicon,
+    /// otherwise whisper.cpp when built in.
+    pub fn default_local_engine(&self) -> String {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "mlx".into()
         } else if engine::WHISPER_LINKED {
             "whispercpp".into()
         } else {
             self.engine_id()
+        }
+    }
+
+    /// The engine the setup offers models for: the one chosen, else MLX on
+    /// Apple Silicon (or whisper.cpp on Intel).
+    pub fn setup_engine(&self) -> String {
+        if engine::ENGINES.contains(&self.cfg.engine.as_str()) {
+            self.cfg.engine.clone()
+        } else {
+            self.default_local_engine()
         }
     }
 }
@@ -95,32 +118,131 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
         ),
         1 => {
             let e = s.setup_engine();
-            let rows: Vec<El> = {
-                let recommended = library::recommended(&e);
-                let mut list = shown_models(s, &e, false);
-                // The recommended one first, preselected.
-                list.sort_by_key(|m| m.id != recommended);
-                list.truncate(4);
-                list.iter().enumerate().map(|(i, m)| model_row(s, p, &e, m, i)).collect()
+            let is_cloud = engine::is_cloud(&e);
+            let local_label = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                "Local (MLX)"
+            } else {
+                "Local"
             };
-            let ready = library::list(&e).iter().any(|m| m.ready());
-            let mut cards = Vec::new();
-            if let Err(m) = engine::check(&e, None)
-                && !engine::is_cloud(&e)
-            {
-                cards.push(section(p, "runtime-card", engine::label(&e), vec![runtime_row(s, p, &e, &m)]));
-            }
-            cards.push(section(p, "setup-models", &format!("{} models", engine::label(&e)), rows));
+            let mode_row = setting(
+                p,
+                "setup-mode",
+                "Run speech",
+                if is_cloud {
+                    "fast hosted API with your own key"
+                } else {
+                    "on this Mac, fast and private"
+                },
+                segmented(
+                    p,
+                    "setup-mode-seg",
+                    &[("local", local_label), ("cloud", "Cloud")],
+                    if is_cloud { "cloud" } else { "local" },
+                    |s: &mut Studio, v| {
+                        let next = if v == "cloud" {
+                            if engine::is_cloud(&s.cfg.engine) {
+                                s.cfg.engine.clone()
+                            } else {
+                                "groq".into()
+                            }
+                        } else {
+                            s.default_local_engine()
+                        };
+                        s.cfg.engine = next;
+                        s.models = engine::models(&s.engine_id());
+                        s.api_key = TextEdit::new("");
+                        s.key_editing = false;
+                        s.lib.install_failed = None;
+                        s.note.clear();
+                        s.changed();
+                    },
+                ),
+                None,
+            );
+            let mut cards = vec![section(p, "setup-where", "Where it runs", vec![mode_row])];
+            let ready = if is_cloud {
+                let provider_row = setting(
+                    p,
+                    "setup-cloud-provider",
+                    "Provider",
+                    "bring your own API key",
+                    picker(
+                        p,
+                        "setup-cloud-pick",
+                        engine::label(&e),
+                        |s: &mut Studio, tx: &mut Tx| {
+                            let options: Vec<(String, String)> = engine::ENGINES
+                                .iter()
+                                .filter(|id| engine::is_cloud(id))
+                                .map(|id| (id.to_string(), engine::label(id).to_string()))
+                                .collect();
+                            let current = s.setup_engine();
+                            tx.popup_menu(
+                                PopupMenu::picker(options, &current),
+                                "setup-cloud-pick",
+                                |s: &mut Studio, picked, _| {
+                                    if let Some(id) = picked {
+                                        s.cfg.engine = id.to_string();
+                                        s.models = engine::models(&s.engine_id());
+                                        s.api_key = TextEdit::new("");
+                                        s.key_editing = false;
+                                        s.note.clear();
+                                        s.changed();
+                                    }
+                                },
+                            );
+                        },
+                    ),
+                    None,
+                );
+                cards.push(section(
+                    p,
+                    "setup-cloud",
+                    engine::label(&e),
+                    vec![provider_row, cloud_key_row(s, p, &e)],
+                ));
+                s.cfg.api_key_for(&e).is_some()
+            } else {
+                let rows: Vec<El> = {
+                    let recommended = library::recommended(&e);
+                    let mut list = shown_models(s, &e, false);
+                    // The recommended one first, preselected.
+                    list.sort_by_key(|m| m.id != recommended);
+                    list.truncate(4);
+                    list.iter()
+                        .enumerate()
+                        .map(|(i, m)| model_row(s, p, &e, m, i))
+                        .collect()
+                };
+                if let Err(m) = engine::check(&e, None) {
+                    cards.push(section(
+                        p,
+                        "runtime-card",
+                        engine::label(&e),
+                        vec![runtime_row(s, p, &e, &m)],
+                    ));
+                }
+                cards.push(section(
+                    p,
+                    "setup-models",
+                    &format!("{} models", engine::label(&e)),
+                    rows,
+                ));
+                library::list(&e).iter().any(|m| m.ready())
+            };
             (
                 "Pick a speech model",
-                format!("Recommended for this Mac ({}). Models run on this device; more engines and cloud services are under Speech.", machine()),
+                format!(
+                    "Recommended for this Mac ({}). Run locally with MLX or pick a cloud provider; more engines are under Speech.",
+                    machine()
+                ),
                 cards,
                 ready,
             )
         }
         2 => (
             "Choose a shortcut",
-            "Press it anywhere to start dictating, press it again to stop.".into(),
+            "Default is Control+X. Press it anywhere to start dictating, press it again to stop.".into(),
             vec![section(
                 p,
                 "setup-keys",

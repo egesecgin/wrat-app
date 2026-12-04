@@ -83,7 +83,11 @@ impl Studio {
         if self.lib.install.is_some() {
             return;
         }
-        let id = self.engine_id();
+        let id = if self.setup.is_some() {
+            self.setup_engine()
+        } else {
+            self.engine_id()
+        };
         let Some((bin, args)) = wrat_core::onboard::install_command(&id) else {
             return;
         };
@@ -415,7 +419,12 @@ pub(super) fn cloud_key_row(s: &Studio, p: Ink, engine: &str) -> El {
         return el().key("no-key");
     };
     let get = button_tx(p, "get-key", "Get a key", |s: &mut Studio, tx: &mut Tx| {
-        if let Some(provider) = engine::cloud::provider(&s.engine_id()) {
+        let id = if s.setup.is_some() {
+            s.setup_engine()
+        } else {
+            s.engine_id()
+        };
+        if let Some(provider) = engine::cloud::provider(&id) {
             let url = if provider.key_url.contains("://") {
                 provider.key_url.to_string()
             } else {
@@ -450,7 +459,11 @@ pub(super) fn cloud_key_row(s: &Studio, p: Ink, engine: &str) -> El {
         if key.is_empty() {
             return;
         }
-        let engine = s.engine_id();
+        let engine = if s.setup.is_some() {
+            s.setup_engine()
+        } else {
+            s.engine_id()
+        };
         s.cfg.api_keys.insert(engine, key);
         s.api_key = TextEdit::new("");
         s.key_editing = false;
