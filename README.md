@@ -20,13 +20,21 @@ It is an open-source alternative to Wispr Flow and superwhisper. It is also the 
 
 ## Install
 
-**Download.** Get `Wrat.dmg` from the [latest release](https://github.com/egesecgin/wrat-app/releases/latest), open it and drag Wrat to Applications. It keeps itself up to date from then on.
-
-**Homebrew** (from the first public release):
+**Homebrew:**
 
 ```sh
 brew install --cask egesecgin/wrat/wrat-app
 ```
+
+Update later with `brew upgrade --cask wrat-app`.
+
+**One-line installer** (downloads the latest release, verifies its SHA-256 checksum, and installs into `/Applications`; run again to update):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/egesecgin/wrat-app/main/install.sh | sh
+```
+
+**Download.** Get `Wrat.dmg` from the [latest release](https://github.com/egesecgin/wrat-app/releases/latest), open it and drag Wrat to Applications. On first launch, macOS may ask you to allow it under **System Settings → Privacy & Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Wrat.app`).
 
 **From source.** You need [Rust](https://rustup.rs); the right toolchain is fetched for you.
 

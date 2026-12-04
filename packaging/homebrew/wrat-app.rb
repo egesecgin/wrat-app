@@ -16,12 +16,16 @@ cask "wrat-app" do
   desc "Menu-bar dictation with a floating capsule"
   homepage "https://github.com/egesecgin/wrat-app"
 
-  # The app installs its own updates (About > Updates); brew should not
-  # fight it over the version.
-  auto_updates true
-  depends_on macos: ">= :monterey"
+  # Remove auto_updates once signed with a Developer ID and notarized.
+  depends_on macos: :monterey
 
   app "Wrat.app"
+
+  postflight do
+    system_command "/usr/bin/xattr",
+                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Wrat.app"],
+                   must_succeed: false
+  end
 
   zap trash: [
     "~/Library/Application Support/wrat",
