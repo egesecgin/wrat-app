@@ -6,6 +6,8 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-04
+
 ### Changed
 
 - First-run setup now offers a clean Local (MLX) vs. Cloud choice, defaulting to MLX Whisper on Apple Silicon instead of whisper.cpp.
