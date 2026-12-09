@@ -181,6 +181,9 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
                 Some(|s: &mut Studio| s.free_only = !s.free_only),
             ));
         }
+        if c.backend == "mlx" {
+            rewrite.push(mlx_picks_block(p, &model));
+        }
         // Said only once the backend has been asked and had nothing: not
         // while it is being asked, and not before there is anywhere to ask.
         let nowhere = c.backend == "custom" && c.base_url.trim().is_empty();
@@ -280,6 +283,16 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
         None,
     ));
     let dirty = s.instructions.text.trim() != c.instructions.trim();
+    let has_instructions =
+        !s.instructions.text.trim().is_empty() || !c.instructions.trim().is_empty();
+    let active_preset = PROMPT_PRESETS
+        .iter()
+        .find(|pr| style == pr.style && s.instructions.text.trim() == pr.prompt)
+        .map_or("", |pr| pr.id);
+    let preset_options: Vec<(&'static str, &'static str)> = PROMPT_PRESETS
+        .iter()
+        .map(|pr| (pr.id, pr.label))
+        .collect();
     // A text input is a text element: in a row it is only as wide as what
     // it holds (a few points when empty), so it must be told to fill.
     let field = text_input(&s.instructions, type_::BODY)
@@ -304,6 +317,34 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
             .py(10.0)
             .gap(8.0)
             .child(text("Instructions").font(type_::BODY).color(p.t.text))
+            .child(
+                col()
+                    .key("prompt-presets")
+                    .gap(5.0)
+                    .child(
+                        text("Quick presets")
+                            .key("presets-label")
+                            .font(TextStyle::new(11.5, 500.0))
+                            .color(p.t.text_secondary),
+                    )
+                    .child(chips(
+                        p,
+                        "preset",
+                        &preset_options,
+                        active_preset,
+                        !on,
+                        |s: &mut Studio, id| {
+                            if let Some(pr) = PROMPT_PRESETS.iter().find(|p| p.id == id) {
+                                s.cfg.polish.style = pr.style.to_string();
+                                s.cfg.polish.instructions = pr.prompt.to_string();
+                                s.instructions = TextEdit::new(pr.prompt.to_string());
+                                s.trial = None;
+                                s.note = format!("Preset applied: {}", pr.label);
+                                s.changed();
+                            }
+                        },
+                    )),
+            )
             .child(
                 col()
                     .key("instructions-field")
@@ -337,6 +378,15 @@ pub(super) fn cleanup(s: &Studio, p: Ink) -> El {
                     } else {
                         state_label(p, "save-instructions", "Saved")
                     })
+                    .children(has_instructions.then(|| {
+                        button(p, "clear-instructions", "Clear", |s: &mut Studio| {
+                            s.instructions = TextEdit::new("");
+                            s.cfg.polish.instructions.clear();
+                            s.trial = None;
+                            s.note = "Instructions cleared".into();
+                            s.changed();
+                        })
+                    }))
                     .children(on.then(|| {
                         button(
                             p,
@@ -486,6 +536,179 @@ pub(super) fn api_key_row(s: &Studio, p: Ink, b: &'static polish::Backend) -> El
         save,
     )
     .child(get)
+}
+
+/// Ready-to-use 1-click prompt preset for Custom Instructions.
+pub(super) struct PromptPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub style: &'static str,
+    pub prompt: &'static str,
+}
+
+/// Curated 1-click pre-prompts that pair a rewrite style with crisp instructions.
+pub(super) const PROMPT_PRESETS: [PromptPreset; 7] = [
+    PromptPreset {
+        id: "email",
+        label: "Email",
+        style: "email",
+        prompt: "Write a clear, natural email with a brief greeting and sign-off. Preserve the speaker's intent and remove filler words.",
+    },
+    PromptPreset {
+        id: "casual",
+        label: "Casual",
+        style: "casual",
+        prompt: "Keep it relaxed and conversational, like a quick chat message. Drop filler words and fix spoken false starts.",
+    },
+    PromptPreset {
+        id: "notes",
+        label: "Bullet notes",
+        style: "notes",
+        prompt: "Turn this into crisp bullet points, one idea per line, keeping action items, names, and numbers exact.",
+    },
+    PromptPreset {
+        id: "code",
+        label: "Dev & code",
+        style: "code",
+        prompt: "Preserve technical terms, identifiers, flags, and file paths verbatim. Wrap code or commands cleanly in backticks.",
+    },
+    PromptPreset {
+        id: "ai-prompt",
+        label: "AI prompt",
+        style: "clean",
+        prompt: "Structure this as a clear, direct prompt for an AI assistant with explicit constraints and desired output format.",
+    },
+    PromptPreset {
+        id: "concise",
+        label: "Concise",
+        style: "clean",
+        prompt: "Cut repetition and fluff. Keep every fact and decision in as few clear sentences as possible.",
+    },
+    PromptPreset {
+        id: "grammar",
+        label: "Light grammar",
+        style: "clean",
+        prompt: "Fix only grammar, punctuation, and spoken self-corrections. Do not rephrase or change word choice.",
+    },
+];
+
+/// Curated ultra-fast Apple Silicon MLX cleanup models: (Hugging Face repo, label, speed/size blurb).
+pub(super) const MLX_FAST_PICKS: [(&str, &str, &str); 4] = [
+    (
+        "mlx-community/Qwen3-0.6B-4bit",
+        "Qwen3 0.6B",
+        "~400 MB · fastest",
+    ),
+    (
+        "mlx-community/LFM2.5-1.2B-Instruct-4bit",
+        "LFM2.5 1.2B",
+        "~750 MB · ultra-fast",
+    ),
+    (
+        "mlx-community/gemma-3-1b-it-4bit",
+        "Gemma 3 1B",
+        "~700 MB · crisp prose",
+    ),
+    (
+        "mlx-community/Qwen3-1.7B-4bit",
+        "Qwen3 1.7B",
+        "~1.1 GB · sharpest",
+    ),
+];
+
+/// Curated fast MLX cleanup picks with 1-click select and install/copy hints.
+fn mlx_picks_block(p: Ink, current: &str) -> El {
+    let mut list = col().key("mlx-picks-list").gap(6.0);
+    for (i, &(id, name, blurb)) in MLX_FAST_PICKS.iter().enumerate() {
+        let active = current == id;
+        let pick_id = id.to_string();
+        let copy_cmd = format!("mlx_lm.generate --model {id} --prompt \"hi\"");
+        list = list.child(
+            row()
+                .key(format!("mlx-pick-{i}"))
+                .gap(space::S2)
+                .center_y()
+                .child(
+                    col()
+                        .key("info")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(name)
+                                .key("name")
+                                .font(TextStyle::new(12.5, 600.0))
+                                .color(p.t.text)
+                                .truncate(),
+                        )
+                        .child(
+                            text(format!("{blurb} · {id}"))
+                                .key("blurb")
+                                .font(TextStyle::new(11.0, 400.0))
+                                .color(p.t.text_secondary)
+                                .truncate(),
+                        ),
+                )
+                .child(small_button(p, "copy", "Copy cmd", move |s: &mut Studio| {
+                    match (s.copy)(&copy_cmd) {
+                        Ok(()) => s.note = format!("Copied warm-up command for {name}"),
+                        Err(e) => s.note = e,
+                    }
+                }))
+                .child(if active {
+                    state_label(p, "active", "Active")
+                } else {
+                    small_button(p, "use", "Use", move |s: &mut Studio| {
+                        s.cfg
+                            .polish
+                            .models
+                            .insert("mlx".to_string(), pick_id.clone());
+                        s.trial = None;
+                        s.note = format!("Cleanup model: {name}");
+                        s.changed();
+                    })
+                }),
+        );
+    }
+    col()
+        .key("mlx-picks")
+        .px(space::S3)
+        .py(10.0)
+        .gap(8.0)
+        .child(
+            row()
+                .key("mlx-picks-head")
+                .gap(space::S2)
+                .center_y()
+                .child(
+                    col()
+                        .key("words")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text("Fastest local MLX models")
+                                .font(type_::BODY)
+                                .color(p.t.text),
+                        )
+                        .child(
+                            text("4-bit Apple Silicon picks; downloads on first use")
+                                .font(TextStyle::new(11.5, 400.0))
+                                .color(p.t.text_secondary)
+                                .truncate(),
+                        ),
+                )
+                .child(small_button(
+                    p,
+                    "copy-mlx-install",
+                    "Copy install",
+                    |s: &mut Studio| match (s.copy)("uv tool install mlx-lm") {
+                        Ok(()) => s.note = "Copied: uv tool install mlx-lm".into(),
+                        Err(e) => s.note = e,
+                    },
+                )),
+        )
+        .child(list)
 }
 
 /// What "Try it" cleans up.

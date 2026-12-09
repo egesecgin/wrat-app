@@ -121,7 +121,8 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
                     "Transcribe a file…",
                     |_: &mut Studio, tx: &mut Tx| pick_file(tx),
                 )),
-        );
+        )
+        .child(quick_style_row(s, p));
     if let Some(f) = &s.status.file {
         let stage = match f.stage {
             FileStage::Converting => "Converting",
@@ -245,40 +246,57 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
         let mut actions = row().key("last-actions").gap(space::S2).child(button(
             p,
             "copy-last",
-            "Copy again",
-            |s: &mut Studio| {
-                if let Some(t) = &s.status.last {
-                    let _ = wrat_core::clipboard::copy(t);
-                    s.note = "Copied".into();
-                }
+            if s.show_raw && s.status.raw.is_some() {
+                "Copy raw (c)"
+            } else {
+                "Copy again (c)"
             },
+            |s: &mut Studio| s.copy_latest(),
         ));
         if s.status.raw.is_some() {
             actions = actions.child(button(
                 p,
                 "raw",
                 if s.show_raw {
-                    "Show cleaned up"
+                    "Show cleaned (u)"
                 } else {
-                    "Show what I said"
+                    "Show raw (u)"
                 },
-                |s: &mut Studio| s.show_raw = !s.show_raw,
+                |s: &mut Studio| s.toggle_raw(),
+            ));
+        }
+        let mut header = row()
+            .key("last-head")
+            .gap(space::S2)
+            .center_y()
+            .child(
+                text(match &s.status.last_file {
+                    Some(name) => format!("Last take  ·  from {name}"),
+                    None => "Last take".to_string(),
+                })
+                .key("last-title")
+                .font(type_::SECTION)
+                .color(t.text_secondary)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+            );
+        if s.status.raw.is_some() {
+            header = header.child(pill(
+                "last-mode",
+                if s.show_raw { "Raw" } else { "Cleaned" },
+                if s.show_raw {
+                    t.text_secondary
+                } else {
+                    p.accent
+                },
             ));
         }
         page = page.child(
             card(p, "last")
                 .padding(14.0)
                 .gap(12.0)
-                .child(
-                    text(match &s.status.last_file {
-                        Some(name) => format!("Last take  ·  from {name}"),
-                        None => "Last take".to_string(),
-                    })
-                    .key("last-title")
-                    .font(type_::SECTION)
-                    .color(t.text_secondary)
-                    .truncate(),
-                )
+                .child(header)
                 .child(
                     text(showing.to_string())
                         .key("last-text")
@@ -298,7 +316,184 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
                 .wrap(),
         );
     }
+    page = page.child(stats_card(s, p));
     page.children((!s.note.is_empty()).then(|| note(p, &s.note)))
+}
+
+/// Local-only dictation statistics derived from `history.jsonl` (zero telemetry).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DictationStats {
+    pub words: usize,
+    pub takes: usize,
+    /// Words per minute: live pace of the last take when its duration is known,
+    /// otherwise average speaking pace estimate (140 WPM) once takes exist.
+    pub wpm: usize,
+    pub live_wpm: bool,
+    /// Estimated seconds saved compared to ~40 WPM typing (at ~140 WPM speaking).
+    pub saved_secs: u64,
+}
+
+/// Compute local dictation stats from the history index and latest take.
+pub(super) fn dictation_stats(s: &Studio) -> DictationStats {
+    let takes = s.index.len();
+    let words: usize = s
+        .index
+        .newest()
+        .map(|e| e.text.split_whitespace().count())
+        .sum();
+    // Typing at 40 WPM takes 1.5 s/word; speaking at 140 WPM takes ~0.4286 s/word.
+    // Net time saved ≈ 1.0714 s/word = words * 15 / 14 seconds.
+    let saved_secs = ((words as u64) * 15) / 14;
+    let last_words = s
+        .status
+        .last
+        .as_deref()
+        .map(|t| t.split_whitespace().count())
+        .unwrap_or(0);
+    let (wpm, live_wpm) = if s.status.seconds >= 1.0 && last_words > 0 {
+        let pace = (last_words as f32 / (s.status.seconds / 60.0)).round() as usize;
+        (pace.clamp(1, 400), true)
+    } else if words > 0 {
+        (140, false)
+    } else {
+        (0, false)
+    };
+    DictationStats {
+        words,
+        takes,
+        wpm,
+        live_wpm,
+        saved_secs,
+    }
+}
+
+pub(super) fn format_saved(secs: u64) -> String {
+    if secs == 0 {
+        "0 min".into()
+    } else if secs < 60 {
+        format!("{secs} sec")
+    } else if secs < 3600 {
+        format!("{} min", secs / 60)
+    } else {
+        format!("{:.1} hr", secs as f64 / 3600.0)
+    }
+}
+
+fn stat_cell(p: Ink, key: &str, value: String, label: &str) -> El {
+    col()
+        .key(key)
+        .grow(1.0)
+        .min_w(82.0)
+        .gap(2.0)
+        .child(
+            text(value)
+                .key("value")
+                .font(TextStyle::new(17.0, 650.0).features("'tnum' 1"))
+                .color(p.t.text),
+        )
+        .child(
+            text(label.to_string())
+                .key("label")
+                .font(TextStyle::new(11.5, 450.0))
+                .color(p.t.text_secondary),
+        )
+}
+
+fn stats_card(s: &Studio, p: Ink) -> El {
+    let st = dictation_stats(s);
+    let pace = if st.wpm == 0 {
+        "—".to_string()
+    } else if st.live_wpm {
+        format!("{} WPM", st.wpm)
+    } else {
+        format!("~{} WPM", st.wpm)
+    };
+    card(p, "stats")
+        .padding(14.0)
+        .gap(10.0)
+        .child(
+            row()
+                .key("stats-head")
+                .gap(space::S2)
+                .center_y()
+                .child(
+                    text("Your dictation")
+                        .key("stats-title")
+                        .font(type_::SECTION)
+                        .color(p.t.text_secondary)
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    text("Local · zero telemetry")
+                        .key("stats-privacy")
+                        .font(TextStyle::new(11.0, 500.0))
+                        .color(p.t.text_secondary.alpha(0.75)),
+                ),
+        )
+        .child(
+            row()
+                .key("stats-grid")
+                .flex_wrap()
+                .gaps(space::S3, space::S2)
+                .child(stat_cell(p, "stat-words", thousands(st.words), "Words dictated"))
+                .child(stat_cell(p, "stat-takes", thousands(st.takes), "Takes"))
+                .child(stat_cell(p, "stat-saved", format_saved(st.saved_secs), "Est. time saved"))
+                .child(stat_cell(
+                    p,
+                    "stat-wpm",
+                    pace,
+                    if st.live_wpm { "Last take pace" } else { "Avg. pace" },
+                )),
+        )
+}
+
+/// Compact 1-click rewrite style selector right on Home.
+fn quick_style_row(s: &Studio, p: Ink) -> El {
+    let polish_on = !s.cfg.polish.backend.is_empty();
+    let current = if s.cfg.polish.style.is_empty() {
+        "clean"
+    } else {
+        s.cfg.polish.style.as_str()
+    };
+    let styles: Vec<(&'static str, &'static str)> = polish::STYLE_LABELS
+        .iter()
+        .map(|l| (l.id, l.name))
+        .collect();
+    row()
+        .key("home-style")
+        .gap(space::S2)
+        .center_y()
+        .child(
+            text("Style")
+                .key("home-style-label")
+                .font(type_::LABEL)
+                .color(p.t.text_secondary),
+        )
+        .child(
+            el().key("home-style-chips")
+                .grow(1.0)
+                .min_w(0.0)
+                .child(chips(
+                    p,
+                    "home-style",
+                    &styles,
+                    current,
+                    !polish_on,
+                    |s: &mut Studio, id| {
+                        s.cfg.polish.style = id.to_string();
+                        s.trial = None;
+                        if let Some(l) = polish::style_label(id) {
+                            s.note = if s.cfg.polish.backend.is_empty() {
+                                format!("Style: {} (turn on AI rewrite in Post-processing)", l.name)
+                            } else {
+                                format!("Style: {}", l.name)
+                            };
+                        }
+                        s.changed();
+                    },
+                )),
+        )
 }
 
 /// The dark panel the preview graph sits in, always dark like the capsule:

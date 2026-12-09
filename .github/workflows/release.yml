@@ -16,6 +16,11 @@ on:
       tag:
         description: "Existing tag to build, e.g. v0.3.0"
         required: true
+      bundle_whistle:
+        description: "Bundle pinned Apache-2.0 Cactus Whistle binary and weights"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -80,6 +85,7 @@ jobs:
         env:
           SIGNED: ${{ steps.cert.outputs.signed }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          WRAT_BUNDLE_WHISTLE: ${{ (github.event.inputs.bundle_whistle == 'false' || vars.BUNDLE_WHISTLE == 'false') && '0' || '1' }}
         run: |
           export WRAT_BINARY=target/universal/wrat-app
           if [ "$SIGNED" = yes ]; then
@@ -90,6 +96,11 @@ jobs:
             export WRAT_SIGN_ID=-
           fi
           ./bundle.sh
+          if [ "$WRAT_BUNDLE_WHISTLE" = "1" ]; then
+            test -x target/bundle/Wrat.app/Contents/Resources/whistle/cactus
+            test -f target/bundle/Wrat.app/Contents/Resources/whistle/whistle.cact
+            grep -q "Cactus Whistle" target/bundle/Wrat.app/Contents/Resources/THIRD-PARTY-LICENSES.txt
+          fi
           codesign --verify --deep --strict target/bundle/Wrat.app
           codesign -dv --verbose=2 target/bundle/Wrat.app 2>&1 | grep -E '^(Identifier|TeamIdentifier|Authority|Runtime)'
           plutil -extract CFBundleShortVersionString raw target/bundle/Wrat.app/Contents/Info.plist | grep -qx "$VERSION"

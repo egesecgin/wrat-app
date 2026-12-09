@@ -248,7 +248,14 @@ pub(super) fn setting(
         .key("words")
         .gap(1.0)
         .grow(1.0)
-        .child(text(label).key("label").font(type_::BODY).color(p.t.text));
+        .min_w(0.0)
+        .child(
+            text(label)
+                .key("label")
+                .font(type_::BODY)
+                .color(p.t.text)
+                .truncate(),
+        );
     if !about.is_empty() {
         words = words.child(
             text(about.to_string())

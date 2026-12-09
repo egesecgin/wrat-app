@@ -136,6 +136,9 @@ struct Shown {
     /// Show the capsule until then regardless: it just moved, and where it
     /// landed is the whole point of having moved it.
     peek: Option<std::time::Instant>,
+    /// Unlocked for positioning/resizing (onboarding or user toggle): kept on
+    /// screen until locked again.
+    adjusting: bool,
 }
 
 impl Shown {
@@ -145,8 +148,10 @@ impl Shown {
     /// just started always shows it, even if it is thought to be up already.
     fn next(&mut self, now: std::time::Instant) -> Option<bool> {
         let peeking = self.peek.is_some_and(|until| now < until);
-        let want =
-            self.active || peeking || (self.desk.mode != "stage" && self.desk.show == "always");
+        let want = self.active
+            || self.adjusting
+            || peeking
+            || (self.desk.mode != "stage" && self.desk.show == "always");
         let started = std::mem::take(&mut self.started);
         if want == self.visible && !(want && started) {
             return None;
@@ -171,6 +176,50 @@ fn overlay_size(desk: &Desk) -> (f32, f32) {
     }
 }
 
+/// Points. Main Studio window size bounds and default.
+const MAIN_MIN: (f32, f32) = (600.0, 460.0);
+const MAIN_DEFAULT: (f32, f32) = (800.0, 620.0);
+const MAIN_MAX: (f32, f32) = (3840.0, 2160.0);
+
+fn window_size_path() -> Option<std::path::PathBuf> {
+    Some(Config::path()?.with_file_name("window.size"))
+}
+
+fn parse_window_size(s: &str) -> Option<(f32, f32)> {
+    let mut parts = s.split_whitespace();
+    let w: f32 = parts.next()?.parse().ok()?;
+    let h: f32 = parts.next()?.parse().ok()?;
+    if w.is_finite() && h.is_finite() && w >= MAIN_MIN.0 && h >= MAIN_MIN.1 {
+        Some((
+            w.clamp(MAIN_MIN.0, MAIN_MAX.0),
+            h.clamp(MAIN_MIN.1, MAIN_MAX.1),
+        ))
+    } else {
+        None
+    }
+}
+
+fn load_window_size() -> (f32, f32) {
+    window_size_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| parse_window_size(&s))
+        .unwrap_or(MAIN_DEFAULT)
+}
+
+fn save_window_size(size: (f32, f32)) {
+    let Some(path) = window_size_path() else {
+        return;
+    };
+    let (w, h) = (
+        size.0.round().clamp(MAIN_MIN.0, MAIN_MAX.0),
+        size.1.round().clamp(MAIN_MIN.1, MAIN_MAX.1),
+    );
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("{} {}\n", w as u32, h as u32));
+}
+
 fn run() {
     let cfg = Config::load();
     let first_run =
@@ -186,13 +235,18 @@ fn run() {
     // follow it if it has moved since.
     studio::login::follow();
 
+    let initial_size = load_window_size();
+    let last_size = Arc::new(Mutex::new((
+        initial_size.0.round() as u32,
+        initial_size.1.round() as u32,
+    )));
     let spec = AppSpec::<Studio> {
-        min_size: Some((720.0, 520.0)),
+        min_size: Some(MAIN_MIN),
         on_key: Some(studio::on_key),
         poll: Some(studio::poll),
         ..AppSpec::new(
             "wrat",
-            (800.0, 620.0),
+            initial_size,
             || unreachable!("the app supplies its own first state"),
             studio::view,
         )
@@ -203,6 +257,21 @@ fn run() {
         .keep_running()
         .accessory()
         .standard_menus()
+        .on_frame_drawn({
+            let last_size = last_size.clone();
+            move |rt: &rune::Runtime<Studio>| {
+                let cur = (rt.viewport.0.round() as u32, rt.viewport.1.round() as u32);
+                if cur.0 < MAIN_MIN.0 as u32 || cur.1 < MAIN_MIN.1 as u32 {
+                    return;
+                }
+                if let Ok(mut prev) = last_size.lock()
+                    && *prev != cur
+                {
+                    *prev = cur;
+                    save_window_size((cur.0 as f32, cur.1 as f32));
+                }
+            }
+        })
         .on_close(|s: &mut Studio, _| {
             // Closed while recording a shortcut: the shortcuts work again.
             s.end_capture();
@@ -216,6 +285,9 @@ fn run() {
         })
         .on_focus(|s: &mut Studio, focused, _| {
             s.focused = focused;
+            if focused {
+                s.refresh_access();
+            }
             s.sync_preview();
         })
         .on_reopen(|s: &mut Studio, _, _| {
@@ -264,9 +336,10 @@ fn run() {
             fit: None,
             mover: None,
             held: None,
-            dragged: false,
             hover: place::Grip::default(),
             hovering: false,
+            adjusting: false,
+            set_adjusting: None,
             pointer: place::pointer,
             screens: place::displays,
         },
@@ -362,6 +435,7 @@ fn run() {
         visible: false,
         started: false,
         peek: None,
+        adjusting: false,
     }));
     // One place decides whether the capsule is on screen: while a take is in
     // any state but idle, or always if you asked for the idle pill.
@@ -465,10 +539,12 @@ fn run() {
                 .desk
                 .tray_color
                 .then(|| wrat_core::palette::of(cfg).marks());
+            let tray_style = cfg.polish.style.clone();
             main.update(move |s: &mut Studio, _| {
                 if let Some(tray) = &s.tray {
                     tray.set_hint(&menu_hint);
                     tray.set_colors(tray_colors);
+                    tray.set_style(&tray_style);
                 }
             });
             overlay.update(move |c: &mut Capsule, _| {
@@ -510,6 +586,25 @@ fn run() {
         })
     };
 
+    // Unlock or lock dragging/resizing on the floating overlay (onboarding,
+    // Look page, or the overlay's right-click menu).
+    let set_adjusting: Arc<dyn Fn(bool) + Send + Sync> = {
+        let (shown, overlay, sync) = (shown.clone(), overlay.clone(), sync.clone());
+        Arc::new(move |on: bool| {
+            if let Ok(mut s) = shown.lock() {
+                s.adjusting = on;
+            }
+            overlay.update(move |c: &mut Capsule, _| {
+                c.adjusting = on;
+                if !on {
+                    c.held = None;
+                    c.hover = place::Grip::default();
+                }
+            });
+            sync();
+        })
+    };
+
     // The capsule or the display being dragged: the window follows, and
     // where it ends up is kept for these displays.
     let mover: Arc<dyn Fn(Moved) + Send + Sync> = {
@@ -517,6 +612,7 @@ fn run() {
         Arc::new(move |m: Moved| match m {
             Moved::To(r) => {
                 overlay.set_display(DisplayTarget::Primary);
+                overlay.resize((r[2], r[3]));
                 overlay.set_placement(Some(OverlayPlacement::Rect {
                     x: r[0],
                     y: r[1],
@@ -579,6 +675,10 @@ fn run() {
                     });
                 })
             },
+            adjusting_changed: {
+                let set_adjusting = set_adjusting.clone();
+                Box::new(move |on: bool| set_adjusting(on))
+            },
             capsule: graph,
             preview,
             display: display_pixels,
@@ -593,17 +693,23 @@ fn run() {
             (tx.clone(), open_main.clone(), apply.clone(), main.clone());
         let hint = hint(&cfg);
         overlay.update({
-            let (open_main, set_mode, transcribe) =
-                (open_main.clone(), set_mode.clone(), transcribe.clone());
+            let (open_main, set_mode, transcribe, set_adjusting) = (
+                open_main.clone(),
+                set_mode.clone(),
+                transcribe.clone(),
+                set_adjusting.clone(),
+            );
             move |c: &mut Capsule, _| {
                 c.open_main = Some(open_main);
                 c.set_mode = Some(set_mode);
                 c.transcribe = Some(transcribe);
                 c.mover = Some(mover);
+                c.set_adjusting = Some(set_adjusting);
             }
         });
         let (first_look, me, files_main) = (cfg.clone(), main.clone(), main.clone());
         let sheet = toggle_sheet.clone();
+        let setup_adjusting = set_adjusting.clone();
         main.update(move |s: &mut Studio, _| {
             s.tx = Some(tx.clone());
             s.me = Some(me);
@@ -644,6 +750,13 @@ fn run() {
                     }
                     tray::Pick::Recordings => studio::open_recordings(),
                     tray::Pick::Display => set_mode(None),
+                    tray::Pick::Style(style) => {
+                        files_main.update(move |s: &mut Studio, _| {
+                            s.cfg.refresh();
+                            s.cfg.polish.style = style.to_string();
+                            s.changed();
+                        });
+                    }
                     tray::Pick::Update => update::from_menu(&files_main, &open_main),
                     tray::Pick::Quit => {
                         wrat_core::daemon::clear_app();
@@ -657,6 +770,7 @@ fn run() {
                     if s.cfg.desk.tray_color {
                         tray.set_colors(Some(wrat_core::palette::of(&s.cfg).marks()));
                     }
+                    tray.set_style(&s.cfg.polish.style);
                     s.tray = Some(tray);
                 }
                 Err(e) => eprintln!("wrat: no menu-bar item ({e})"),
@@ -671,6 +785,7 @@ fn run() {
                 s.open = true;
                 if !s.cfg.setup_done {
                     s.open_setup();
+                    setup_adjusting(true);
                 }
                 s.sync_preview();
             }
@@ -833,6 +948,7 @@ fn check(seconds: u64) -> i32 {
             publish: Box::new(move |status| drop(seen_tx.send(status))),
             history_changed: Box::new(|| {}),
             look_changed: Box::new(|_| {}),
+            adjusting_changed: Box::new(|_| {}),
             capsule: Pixels::new(),
             preview: Pixels::new(),
             display: Pixels::new(),
@@ -1425,6 +1541,7 @@ mod tests {
                 visible: false,
                 started: false,
                 peek: None,
+                adjusting: false,
             };
             let always = show == "always";
             assert_eq!(
@@ -1455,6 +1572,22 @@ mod tests {
             s.set_active(false);
             s.peek = None;
             assert_eq!(s.next(now), (!always).then_some(false));
+            // Unlocking for positioning keeps it visible until locked again.
+            s.adjusting = true;
+            assert_eq!(s.next(now), (!always).then_some(true));
+            s.adjusting = false;
+            assert_eq!(s.next(now), (!always).then_some(false));
         }
+    }
+
+    #[test]
+    fn main_window_size_parses_clamps_and_rejects_invalid() {
+        assert_eq!(parse_window_size("640 480\n"), Some((640.0, 480.0)));
+        assert_eq!(parse_window_size("600 460"), Some(MAIN_MIN));
+        assert_eq!(parse_window_size("9999 9999"), Some(MAIN_MAX));
+        assert_eq!(parse_window_size("500 460"), None);
+        assert_eq!(parse_window_size("600 400"), None);
+        assert_eq!(parse_window_size("NaN 500"), None);
+        assert_eq!(parse_window_size("not a size"), None);
     }
 }

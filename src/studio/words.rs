@@ -297,6 +297,14 @@ fn replacement_row(p: Ink, i: usize, r: &wrat_core::config::Replacement) -> El {
         }))
 }
 
+/// Built-in starter voice snippets: (spoken trigger, replacement text).
+pub(super) const STARTER_SNIPPETS: [(&str, &str); 4] = [
+    ("shrug", r"¯\_(ツ)_/¯"),
+    ("check", "✓"),
+    ("arrow", "→"),
+    ("todo", "- [ ] "),
+];
+
 pub(super) fn replacements(s: &Studio, p: Ink) -> El {
     let list = &s.cfg.polish.replacements;
     let mut rows = col().key("list").role("list").gap(2.0);
@@ -387,6 +395,21 @@ pub(super) fn replacements(s: &Studio, p: Ink) -> El {
             },
         ),
     ];
+    let starters = button(
+        p,
+        "add-starter-snippets",
+        "Add starter snippets",
+        |s: &mut Studio| {
+            let added = s.add_starter_snippets();
+            s.note = if added == 0 {
+                "Starter snippets are already added".into()
+            } else if added == 1 {
+                "Added 1 starter snippet".into()
+            } else {
+                format!("Added {added} starter snippets")
+            };
+        },
+    );
     let block = col()
         .key("replacements-block")
         .px(space::S3)
@@ -396,14 +419,38 @@ pub(super) fn replacements(s: &Studio, p: Ink) -> El {
             p,
             "Say this, get that",
             "a spoken phrase becomes saved text, exactly",
-            actions,
+            vec![],
         ))
+        .child(
+            row()
+                .key("replacement-actions")
+                .flex_wrap()
+                .gaps(space::S2, space::S2)
+                .center_y()
+                .child(starters)
+                .children(actions),
+        )
         .children((!list.is_empty()).then_some(rows))
         .child(add);
     section(p, "replacements", "Replacements", vec![block])
 }
 
 impl Studio {
+    /// Add built-in starter voice snippets without overwriting any existing
+    /// custom replacements. Returns how many snippets were added.
+    pub(super) fn add_starter_snippets(&mut self) -> usize {
+        let mut added = 0;
+        for &(say, text) in &STARTER_SNIPPETS {
+            if polish::find_replacement(&self.cfg.polish.replacements, say).is_none() {
+                polish::set_replacement(&mut self.cfg.polish.replacements, say, text);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.changed();
+        }
+        added
+    }
     pub(super) fn add_replacement(&mut self) {
         let (say, text) = (
             self.say.text.trim().to_string(),

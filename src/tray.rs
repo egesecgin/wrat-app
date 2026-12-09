@@ -16,6 +16,7 @@ pub enum Pick {
     Shortcuts,
     Recordings,
     Display,
+    Style(&'static str),
     Update,
     Quit,
 }
@@ -34,11 +35,27 @@ const ITEMS: [(&str, &str, Pick); 11] = [
     ("quit", "Quit wrat", Pick::Quit),
 ];
 
+/// Rewrite styles offered in the menu-bar submenu: (menu id, label, config id).
+pub const STYLE_ITEMS: [(&str, &str, &str); 6] = [
+    ("style:clean", "Clean", "clean"),
+    ("style:casual", "Casual", "casual"),
+    ("style:formal", "Formal", "formal"),
+    ("style:email", "Email", "email"),
+    ("style:notes", "Notes", "notes"),
+    ("style:code", "Code", "code"),
+];
+
 /// A line goes above these items.
 const SEPARATE: [usize; 3] = [3, 4, 9];
 
 fn pick(id: &str) -> Option<Pick> {
-    ITEMS.iter().find(|(i, ..)| *i == id).map(|(.., p)| *p)
+    if let Some((.., p)) = ITEMS.iter().find(|(i, ..)| *i == id) {
+        return Some(*p);
+    }
+    STYLE_ITEMS
+        .iter()
+        .find(|(i, ..)| *i == id)
+        .map(|(_, _, style)| Pick::Style(style))
 }
 
 /// The menu has an item with this id.
@@ -82,6 +99,8 @@ pub struct Tray {
     item: tray_icon::TrayIcon,
     #[cfg(target_os = "macos")]
     update: Option<tray_icon::menu::MenuItem>,
+    #[cfg(target_os = "macos")]
+    styles: Vec<(&'static str, tray_icon::menu::CheckMenuItem)>,
 }
 
 /// The updates item's title: the newer version, once there is one.
@@ -133,16 +152,28 @@ impl Tray {
         #[cfg(not(target_os = "macos"))]
         let _ = colors;
     }
+
+    /// Mark the active rewrite style in the submenu. Main thread only.
+    pub fn set_style(&self, active: &str) {
+        let current = if active.is_empty() { "clean" } else { active };
+        #[cfg(target_os = "macos")]
+        for (id, item) in &self.styles {
+            item.set_checked(*id == current);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = current;
+    }
 }
 
 /// Put the item in the menu bar. Call on the main thread, once the event loop
 /// runs; keep what it returns alive for as long as the item should stay.
 #[cfg(target_os = "macos")]
 pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<Tray, String> {
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use tray_icon::{Icon, TrayIconBuilder};
     let menu = Menu::new();
     let (mut toggle, mut update) = (None, None);
+    let mut styles = Vec::with_capacity(STYLE_ITEMS.len());
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
         if SEPARATE.contains(&i) {
             menu.append(&PredefinedMenuItem::separator())
@@ -157,6 +188,14 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
         menu.append(&item).map_err(|e| e.to_string())?;
         if i == 0 {
             toggle = Some(item);
+        } else if *id == "display" {
+            let sub = Submenu::with_id("style", "Rewrite style", true);
+            for &(sid, label, style_id) in &STYLE_ITEMS {
+                let check = CheckMenuItem::with_id(sid, label, true, style_id == "clean", None);
+                sub.append(&check).map_err(|e| e.to_string())?;
+                styles.push((style_id, check));
+            }
+            menu.append(&sub).map_err(|e| e.to_string())?;
         } else if *id == "update" {
             update = Some(item);
         }
@@ -178,6 +217,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
         _item: Box::new(()),
         toggle: toggle.ok_or("the menu has no first item")?,
         update,
+        styles,
         item: tray,
     })
 }
@@ -194,6 +234,11 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
             menu.push(TrayItem::Separator);
         }
         menu.push(TrayItem::action(*id, *title));
+        if *id == "display" {
+            for &(sid, label, _) in &STYLE_ITEMS {
+                menu.push(TrayItem::action(sid, format!("Style: {label}")));
+            }
+        }
     }
     let spec = TraySpec::new(
         "dev.wrat.desk",
@@ -215,4 +260,18 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
     Ok(Tray {
         _item: Box::new(tray),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_menu_items_map_to_rewrite_styles() {
+        for &(id, _, style) in &STYLE_ITEMS {
+            assert_eq!(pick(id), Some(Pick::Style(style)));
+            assert!(has_item(id));
+        }
+        assert_eq!(STYLE_ITEMS.len(), 6);
+    }
 }

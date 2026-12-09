@@ -6,6 +6,27 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 
 ## Unreleased
 
+### New
+
+- Baked-in Cactus Whistle (16.9 MB, Apache 2.0) bundled in release builds for instant offline dictation out of the box.
+- 1-click Prompt Presets (`Email`, `Casual`, `Bullet notes`, `Dev & code`, `AI prompt`, `Concise`, `Light grammar`) on Post-processing.
+- 1-click Smart App Presets (17 macOS apps), Starter Voice Snippets, and curated fast 4-bit MLX cleanup models.
+- 1-click Rewrite Style switcher on Home and in the menu bar.
+- Live local dictation stats (total words, takes, estimated WPM and time saved) and instant Raw/Cleaned toggle (`u`) on Home and History.
+- Terminal-style keyboard shortcuts in the main window (`v`, `t`, `d`, `c`, `u`, `⌘1`–`⌘8`, `j`/`k` + `Enter`).
+- Quick visualizer and palette chips in onboarding Step 4.
+
+### Changed
+
+- Floating overlay auto-locks after onboarding to prevent accidental drags/resizes (unlock anytime from Look or right-click).
+- Removed click-to-transcribe on the floating overlay (shortcut-only dictation).
+- Lowered main window minimum size to `600×460` with persisted window dimensions across restarts.
+
+### Fixed
+
+- Floating pill and display card resizing now works reliably in all states, including idle and the 3-dot corner grip.
+- Microphone permission now updates live on onboarding Step 1 right after granting access.
+
 ## 0.3.1 - 2026-12-04
 
 ### Changed

@@ -248,8 +248,44 @@ fn primary_button_at(p: Ink, i: usize) -> El {
         .child(text("Save").font(type_::LABEL).color(p.on_accent))
 }
 
+/// Built-in per-app cleanup presets: (bundle id, display name, style id).
+pub(super) const SMART_APP_PRESETS: [(&str, &str, &str); 17] = [
+    ("com.tinyspeck.slackmacgap", "Slack", "casual"),
+    ("com.hnc.Discord", "Discord", "casual"),
+    ("com.apple.MobileSMS", "Messages", "casual"),
+    ("com.apple.mail", "Mail", "email"),
+    ("com.readdle.SparkDesktop", "Spark", "email"),
+    ("com.microsoft.Outlook", "Outlook", "email"),
+    ("com.microsoft.VSCode", "VS Code", "code"),
+    ("com.todesktop.230313mzl4w4u92", "Cursor", "code"),
+    ("dev.zed.Zed", "Zed", "code"),
+    ("com.apple.Terminal", "Terminal", "code"),
+    ("com.mitchellh.ghostty", "Ghostty", "code"),
+    ("com.googlecode.iterm2", "iTerm2", "code"),
+    ("com.apple.Notes", "Notes", "notes"),
+    ("notion.id", "Notion", "notes"),
+    ("md.obsidian", "Obsidian", "notes"),
+    ("com.openai.chat", "ChatGPT", "clean"),
+    ("com.anthropic.claudefordesktop", "Claude", "clean"),
+];
+
 pub(super) fn apps_block(s: &Studio, p: Ink) -> El {
     let rules = &s.cfg.polish.apps;
+    let presets = button(
+        p,
+        "add-smart-presets",
+        "Add smart app presets",
+        |s: &mut Studio| {
+            let added = s.add_smart_app_presets();
+            s.note = if added == 0 {
+                "Smart app presets are already added".into()
+            } else if added == 1 {
+                "Added 1 smart app preset".into()
+            } else {
+                format!("Added {added} smart app presets")
+            };
+        },
+    );
     let add = button_tx(
         p,
         "add-app",
@@ -309,12 +345,49 @@ pub(super) fn apps_block(s: &Studio, p: Ink) -> El {
             p,
             "Style per app",
             "its own style, language and instructions",
-            vec![add],
+            vec![],
         ))
+        .child(
+            row()
+                .key("app-actions")
+                .flex_wrap()
+                .gaps(space::S2, space::S2)
+                .center_y()
+                .child(presets)
+                .child(add),
+        )
         .children((!rules.is_empty()).then_some(list))
 }
 
 impl Studio {
+    /// Add smart default per-app cleanup rules without overwriting any
+    /// existing custom rules. Returns how many rules were added.
+    pub(super) fn add_smart_app_presets(&mut self) -> usize {
+        let mut added = 0;
+        for &(app, name, style) in &SMART_APP_PRESETS {
+            let exists = self
+                .cfg
+                .polish
+                .apps
+                .iter()
+                .any(|r| r.app.eq_ignore_ascii_case(app));
+            if !exists {
+                self.cfg.polish.apps.push(AppStyle {
+                    app: app.to_string(),
+                    name: name.to_string(),
+                    style: style.to_string(),
+                    translate: String::new(),
+                    instructions: String::new(),
+                });
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.changed();
+            self.reload_app_notes();
+        }
+        added
+    }
     /// The instructions fields, one per rule, as the settings have them.
     pub(super) fn reload_app_notes(&mut self) {
         self.app_notes = self

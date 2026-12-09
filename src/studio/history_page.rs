@@ -200,6 +200,17 @@ fn search_card(s: &Studio, p: Ink) -> El {
             ),
         );
     }
+    if s.status.raw.is_some() {
+        filters = filters.child(
+            filter_chip(
+                p,
+                "toggle-raw",
+                if s.show_raw { "Raw (u)" } else { "Cleaned (u)" },
+                s.show_raw,
+            )
+            .on_press(|s: &mut Studio| s.toggle_raw()),
+        );
+    }
     let searching = !s.query.is_empty() || s.when != "all" || s.origin.is_some();
     let n = s.hits.ids.len();
     let count = match (searching, n) {
@@ -298,12 +309,22 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
     let selected = row_at == s.selected;
     let copied = s.copied == Some(id);
     let expanded = s.expanded.contains(&id);
-    let long = entry.text.chars().count() > LONG || entry.text.lines().count() > 3;
+    let has_raw = s.entry_raw(entry).is_some();
+    let body = s.entry_text(entry);
+    let long = body.chars().count() > LONG || body.lines().count() > 3;
     let from = match entry.source_file() {
         Some(name) => format!("from {name}"),
         None => "Spoken".to_string(),
     };
     let mut actions = row().key("actions").gap(6.0).center_y();
+    if has_raw {
+        actions = actions.child(small_button(
+            p,
+            "raw",
+            if s.show_raw { "Cleaned" } else { "Raw" },
+            |s: &mut Studio| s.toggle_raw(),
+        ));
+    }
     if long {
         actions = actions.child(small_button(
             p,
@@ -342,11 +363,11 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
             },
         ));
     }
-    let marks = s.query.highlights(&entry.text);
+    let marks = s.query.highlights(body);
     let (shown, marks) = if long && !expanded {
-        excerpt(&entry.text, marks)
+        excerpt(body, marks)
     } else {
-        (entry.text.clone(), marks)
+        (body.to_string(), marks)
     };
     let spans: Vec<Span> = marks
         .iter()
@@ -439,7 +460,7 @@ fn excerpt(
 }
 
 /// 12,345.
-fn thousands(n: usize) -> String {
+pub(super) fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

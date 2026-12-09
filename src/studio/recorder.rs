@@ -60,10 +60,80 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.open_search(tx);
             return true;
         }
+        // ⌘1..⌘8: switch sidebar tabs when not in first-run setup.
+        if s.setup.is_none()
+            && let Key::Command(c @ '1'..='8') = ev.key
+        {
+            let tab = match c {
+                '1' => Tab::Home,
+                '2' => Tab::History,
+                '3' => Tab::Look,
+                '4' => Tab::Engine,
+                '5' => Tab::Shortcuts,
+                '6' => Tab::Cleanup,
+                '7' => Tab::Access,
+                _ => Tab::About,
+            };
+            s.go(tab);
+            return true;
+        }
+        // Single-key shortcuts: only when no text input is focused and no
+        // command/control/alt modifier is held.
+        if s.typing() || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo {
+            return false;
+        }
         // ? anywhere no text is being typed: every shortcut.
         if matches!(&ev.key, Key::Text(t) if t == "?") {
             s.toggle_sheet();
             return true;
+        }
+        if s.setup.is_some() {
+            return false;
+        }
+        if s.tab == Tab::History {
+            let shown = s.hits.ids.len().min(s.show);
+            match &ev.key {
+                Key::Text(t) if t == "j" && shown > 0 => {
+                    s.selected = (s.selected + 1).min(shown - 1);
+                    tx.scroll_into_view(format!("entry{}", s.selected));
+                    return true;
+                }
+                Key::Text(t) if t == "k" && shown > 0 => {
+                    s.selected = s.selected.saturating_sub(1);
+                    tx.scroll_into_view(format!("entry{}", s.selected));
+                    return true;
+                }
+                Key::Enter if shown > 0 => {
+                    s.copy_selected();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Key::Text(t) = &ev.key {
+            match t.as_str() {
+                "v" => {
+                    s.cycle_view();
+                    return true;
+                }
+                "t" => {
+                    s.cycle_palette();
+                    return true;
+                }
+                "c" => {
+                    s.copy_latest();
+                    return true;
+                }
+                "u" => {
+                    s.toggle_raw();
+                    return true;
+                }
+                "d" => {
+                    s.toggle_overlay_mode();
+                    return true;
+                }
+                _ => {}
+            }
         }
         return false;
     };
@@ -97,8 +167,11 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn poll(s: &mut Studio, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     // An answer given in System Settings shows here by itself.
-    if s.open && matches!(s.tab, Tab::Access | Tab::Home) && cfg!(target_os = "macos") {
-        tx.wake_after(Duration::from_millis(900));
+    if (s.open || s.setup == Some(0))
+        && (s.setup == Some(0) || matches!(s.tab, Tab::Access | Tab::Home))
+        && cfg!(target_os = "macos")
+    {
+        tx.wake_after(Duration::from_millis(500));
         changed |= s.refresh_access();
     }
     changed |= s.follow_library(tx);

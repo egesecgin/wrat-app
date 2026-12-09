@@ -196,12 +196,34 @@ impl Grip {
 }
 
 /// Points. How close to an edge a press resizes rather than moves.
-const EDGE: f32 = 8.0;
+const EDGE: f32 = 14.0;
+/// Points. Corner hit zone on taller shapes (the display card), covering the
+/// visual corner grip and rounded corners.
+const CORNER: f32 = 26.0;
 
 /// The grip at (x, y) in a `w`×`h` shape. The capsule is short: its top and
 /// bottom grips are thinner than its sides.
 pub fn grip_at(x: f32, y: f32, w: f32, h: f32) -> Grip {
-    let ey = (h * 0.18).clamp(4.0, EDGE);
+    if w >= 120.0 && h >= 100.0 {
+        let cx = if x < CORNER {
+            -1
+        } else if x > w - CORNER {
+            1
+        } else {
+            0
+        };
+        let cy = if y < CORNER {
+            -1
+        } else if y > h - CORNER {
+            1
+        } else {
+            0
+        };
+        if cx != 0 && cy != 0 {
+            return Grip { x: cx, y: cy };
+        }
+    }
+    let ey = (h * 0.22).clamp(6.0, EDGE);
     Grip {
         x: if x < EDGE {
             -1
@@ -425,6 +447,13 @@ mod tests {
         assert_eq!(grip_at(128.0, 2.0, w, h), Grip { x: 0, y: -1 });
         // A short capsule keeps most of its height for moving.
         assert!(grip_at(128.0, 10.0, w, h).moves());
+        // On the display card, the visual corner grip (6..26px from the
+        // bottom-right corner) hits diagonal resize rather than move.
+        let (dw, dh) = (380.0, 290.0);
+        assert_eq!(grip_at(dw - 12.0, dh - 12.0, dw, dh), Grip { x: 1, y: 1 });
+        assert_eq!(grip_at(dw - 16.0, dh - 10.0, dw, dh), Grip { x: 1, y: 1 });
+        assert_eq!(grip_at(12.0, 12.0, dw, dh), Grip { x: -1, y: -1 });
+        assert!(grip_at(dw / 2.0, dh / 2.0, dw, dh).moves());
     }
 
     #[test]

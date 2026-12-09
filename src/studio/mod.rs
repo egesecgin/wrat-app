@@ -206,6 +206,9 @@ pub struct Studio {
     /// where that list comes from (the system's, except under test).
     pub running: Vec<(String, String)>,
     pub list_apps: fn() -> Vec<(String, String)>,
+    /// Floating overlay position/resize lock: true while onboarding or when
+    /// "Adjust floating position" is toggled on in Look.
+    pub adjusting: bool,
 }
 
 fn system_access() -> (State, bool) {
@@ -279,6 +282,7 @@ impl Studio {
             sheet: None,
             running: Vec::new(),
             list_apps: system_apps,
+            adjusting: false,
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.edit_paint(0);
@@ -403,14 +407,143 @@ impl Studio {
         }
     }
 
+    /// Whether this history entry has a raw (pre-cleanup) version from the
+    /// current session's latest take.
+    pub(super) fn entry_raw<'a>(&'a self, entry: &history::Entry) -> Option<&'a str> {
+        let raw = self.status.raw.as_deref()?;
+        if self.status.last.as_deref() == Some(entry.text.as_str()) {
+            Some(raw)
+        } else {
+            None
+        }
+    }
+
+    /// The text shown and copied for a history entry (raw when `show_raw` is on
+    /// and a raw version is available for that entry).
+    pub(super) fn entry_text<'a>(&'a self, entry: &'a history::Entry) -> &'a str {
+        if self.show_raw
+            && let Some(raw) = self.entry_raw(entry)
+        {
+            return raw;
+        }
+        &entry.text
+    }
+
     pub fn copy_entry(&mut self, id: u32) {
-        let Some(entry) = self.index.get(id) else {
+        let Some(text) = self
+            .index
+            .get(id)
+            .map(|entry| self.entry_text(entry).to_string())
+        else {
             return;
         };
-        match (self.copy)(&entry.text) {
+        match (self.copy)(&text) {
             Ok(()) => self.copied = Some(id),
             Err(e) => self.note = e,
         }
+    }
+
+    /// True while any text input in the window holds keyboard focus.
+    pub fn typing(&self) -> bool {
+        self.find.focused
+            || self.api_key.focused
+            || self.instructions.focused
+            || self.base_url.focused
+            || self.hex.focused
+            || self.word.focused
+            || self.say.focused
+            || self.says.focused
+            || self.app_notes.iter().any(|e| e.focused)
+    }
+
+    /// Cycle to the next visualizer view live.
+    pub fn cycle_view(&mut self) {
+        let idx = viz::VIEWS
+            .iter()
+            .position(|(id, _)| *id == self.cfg.desk.viz)
+            .map_or(0, |i| (i + 1) % viz::VIEWS.len());
+        let (id, title) = viz::VIEWS[idx];
+        self.cfg.desk.viz = id.to_string();
+        self.cfg.randomize = false;
+        self.note = format!("View: {title}");
+        self.changed();
+    }
+
+    /// Cycle to the next colour palette live.
+    pub fn cycle_palette(&mut self) {
+        let palettes = &wrat_core::palette::PALETTES;
+        let idx = palettes
+            .iter()
+            .position(|p| p.name == self.cfg.theme)
+            .map_or(0, |i| (i + 1) % palettes.len());
+        let name = palettes[idx].name;
+        self.cfg.theme = name.to_string();
+        self.cfg.randomize = false;
+        let mut chars = name.chars();
+        let title: String = chars
+            .next()
+            .map(|f| f.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        self.note = format!("Colors: {title}");
+        self.changed();
+    }
+
+    /// Toggle floating overlay mode between Capsule and Display.
+    pub fn toggle_overlay_mode(&mut self) {
+        self.cfg.desk.mode = if self.cfg.desk.mode == "stage" {
+            "pill".into()
+        } else {
+            "stage".into()
+        };
+        self.note = if self.cfg.desk.mode == "stage" {
+            "Overlay: Display".into()
+        } else {
+            "Overlay: Capsule".into()
+        };
+        self.changed();
+    }
+
+    /// Copy the latest transcript (respecting Raw vs. Cleaned view), falling
+    /// back to the newest history entry if no take ran in this session yet.
+    pub fn copy_latest(&mut self) {
+        let text = if let Some(last) = &self.status.last {
+            if self.show_raw {
+                self.status.raw.clone().unwrap_or_else(|| last.clone())
+            } else {
+                last.clone()
+            }
+        } else if let Some(entry) = self.index.newest().next() {
+            entry.text.clone()
+        } else {
+            self.note = "No transcript to copy yet".into();
+            return;
+        };
+        match (self.copy)(&text) {
+            Ok(()) => {
+                self.note = if self.show_raw && self.status.raw.is_some() {
+                    "Copied raw transcript".into()
+                } else {
+                    "Copied".into()
+                };
+            }
+            Err(e) => self.note = e,
+        }
+    }
+
+    /// Toggle Raw vs. Cleaned transcript view.
+    pub fn toggle_raw(&mut self) {
+        self.show_raw = !self.show_raw;
+        self.note = if self.show_raw {
+            "Showing raw transcript".into()
+        } else {
+            "Showing cleaned transcript".into()
+        };
+    }
+
+    /// Unlock or lock dragging and resizing on the floating overlay.
+    pub fn set_adjusting(&mut self, on: bool) {
+        self.adjusting = on;
+        self.send(Cmd::SetAdjusting(on));
     }
 
     /// The permissions this setup needs and does not have, by name.
@@ -893,10 +1026,11 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         .border(if s.drop_over { 2.0 } else { 0.0 }, p.accent)
         .child(sidebar(s, p))
         .child(
-            col().key("page").grow(1.0).h_full().min_h(0.0).child(
+            col().key("page").grow(1.0).min_w(0.0).h_full().min_h(0.0).child(
                 col()
                     .key("scroll")
                     .grow(1.0)
+                    .min_w(0.0)
                     .min_h(0.0)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
@@ -904,7 +1038,7 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
                     .child(
                         col()
                             .key(format!("content-{:?}", s.tab))
-                            .px(space::S6)
+                            .px(20.0)
                             .pt(22.0)
                             .pb(space::S6)
                             .gap(18.0)
@@ -959,7 +1093,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
     };
     col()
         .key("sidebar")
-        .w(176.0)
+        .w(160.0)
         .h_full()
         .px(space::S3)
         .pt(46.0)

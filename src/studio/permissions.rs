@@ -28,12 +28,26 @@ pub(super) fn needs_rows(s: &Studio, p: Ink) -> Vec<El> {
     let mic_act = match mic {
         State::Allowed => None,
         // Never asked: macOS shows its own prompt, and lists wrat by itself.
-        State::NotAsked => Some(button(p, "allow-mic", "Allow", |_: &mut Studio| {
-            access::ask_microphone()
-        })),
-        State::Denied => Some(button(p, "open-mic", "Open Settings", |_: &mut Studio| {
-            access::open_pane(Pane::Microphone)
-        })),
+        State::NotAsked => Some(button_tx(
+            p,
+            "allow-mic",
+            "Allow",
+            |s: &mut Studio, tx: &mut Tx| {
+                access::ask_microphone();
+                s.refresh_access();
+                tx.wake_after(Duration::from_millis(300));
+            },
+        )),
+        State::Denied => Some(button_tx(
+            p,
+            "open-mic",
+            "Open Settings",
+            |s: &mut Studio, tx: &mut Tx| {
+                access::open_pane(Pane::Microphone);
+                s.refresh_access();
+                tx.wake_after(Duration::from_millis(500));
+            },
+        )),
     };
     let ax_act = (!ax).then(|| {
         button(p, "allow-ax", "Allow", |s: &mut Studio| {

@@ -50,6 +50,8 @@ pub enum Cmd {
     Files(Vec<PathBuf>),
     /// Stop the file being transcribed and forget the ones waiting.
     CancelFiles,
+    /// Unlock (`true`) or lock (`false`) dragging and resizing on the floating overlay.
+    SetAdjusting(bool),
     Quit,
 }
 
@@ -141,6 +143,8 @@ pub struct Outputs {
     pub history_changed: Box<dyn Fn() + Send>,
     /// The session changed the look itself (surprise, the overlay's menu).
     pub look_changed: Box<dyn Fn(&Config) + Send>,
+    /// Floating overlay drag/resize lock changed (from onboarding, Look, or context menu).
+    pub adjusting_changed: Box<dyn Fn(bool) + Send>,
     /// The capsule's graph, the main window's preview, the display's graph.
     pub capsule: Pixels,
     pub preview: Pixels,
@@ -591,6 +595,7 @@ impl Session {
                 self.status.file_problem = Some(take::CANCELLED.into());
                 self.publish();
             }
+            Cmd::SetAdjusting(on) => (self.out.adjusting_changed)(on),
             Cmd::Quit => {
                 self.capture = None;
                 if let Some(work) = self.file.take() {
@@ -1485,6 +1490,7 @@ mod tests {
             publish: Box::new(move |status: Status| shown.lock().unwrap().push(status.phase)),
             history_changed: Box::new(|| {}),
             look_changed: Box::new(|_| {}),
+            adjusting_changed: Box::new(|_| {}),
             capsule: Pixels::new(),
             preview: Pixels::new(),
             display: Pixels::new(),

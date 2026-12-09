@@ -23,6 +23,7 @@ impl Studio {
             self.listen();
         }
         self.setup = Some(0);
+        self.set_adjusting(true);
         self.sync_preview();
     }
 
@@ -30,6 +31,7 @@ impl Studio {
     pub fn close_setup(&mut self) {
         self.end_capture();
         self.setup = None;
+        self.set_adjusting(false);
         self.note.clear();
         self.tab = Tab::Home;
         if !self.cfg.setup_done {
@@ -93,6 +95,17 @@ impl Studio {
             self.default_local_engine()
         }
     }
+}
+
+/// Switch the setup wizard's active engine and reset transient form state.
+fn pick_setup_engine(s: &mut Studio, next: &str) {
+    s.cfg.engine = next.into();
+    s.models = engine::models(&s.engine_id());
+    s.api_key = TextEdit::new("");
+    s.key_editing = false;
+    s.lib.install_failed = None;
+    s.note.clear();
+    s.changed();
 }
 
 /// The machine, as the recommendation is made for it: "Apple Silicon, 24 GB".
@@ -160,6 +173,74 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
                 None,
             );
             let mut cards = vec![section(p, "setup-where", "Where it runs", vec![mode_row])];
+            let whistle_ready = library::list("whistle").iter().any(|m| m.ready());
+            if whistle_ready {
+                let whistle_active = e == "whistle";
+                cards.push(section(
+                    p,
+                    "setup-whistle",
+                    "Instant offline dictation ready",
+                    vec![
+                        col()
+                            .key("whistle-ready-box")
+                            .px(space::S3)
+                            .py(10.0)
+                            .gap(8.0)
+                            .child(
+                                text("Cactus Whistle is bundled and ready — offline dictation works right now. Upgrade anytime to Parakeet MLX, MLX Whisper, or Cloud.")
+                                    .key("whistle-blurb")
+                                    .font(TextStyle::new(12.5, 450.0).lh(18.0))
+                                    .color(p.t.text)
+                                    .wrap(),
+                            )
+                            .child(
+                                row()
+                                    .key("whistle-actions")
+                                    .flex_wrap()
+                                    .gaps(space::S2, space::S2)
+                                    .center_y()
+                                    .child(if whistle_active {
+                                        state_label(p, "whistle-active", "Using Whistle")
+                                    } else {
+                                        primary_button(
+                                            p,
+                                            "use-whistle",
+                                            "Use Whistle now",
+                                            |s: &mut Studio| {
+                                                if let Some(m) = library::list("whistle")
+                                                    .into_iter()
+                                                    .find(|m| m.ready())
+                                                {
+                                                    s.cfg.engine = "whistle".into();
+                                                    s.use_model("whistle", &m.id);
+                                                } else {
+                                                    pick_setup_engine(s, "whistle");
+                                                }
+                                            },
+                                        )
+                                    })
+                                    .child(button(
+                                        p,
+                                        "upgrade-parakeet",
+                                        "Parakeet MLX",
+                                        |s: &mut Studio| pick_setup_engine(s, "parakeet"),
+                                    ))
+                                    .child(button(
+                                        p,
+                                        "upgrade-mlx",
+                                        "MLX Whisper",
+                                        |s: &mut Studio| pick_setup_engine(s, "mlx"),
+                                    ))
+                                    .child(button(
+                                        p,
+                                        "upgrade-cloud",
+                                        "Cloud",
+                                        |s: &mut Studio| pick_setup_engine(s, "groq"),
+                                    )),
+                            ),
+                    ],
+                ));
+            }
             let ready = if is_cloud {
                 let provider_row = setting(
                     p,
@@ -258,7 +339,12 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
             )],
             true,
         ),
-        _ => ("Say something", "Press Record and talk, or drop an audio file here.".into(), vec![try_card(s, p)], true),
+        _ => (
+            "Say something",
+            "Press Record and talk, or drop an audio file here.".into(),
+            vec![setup_look_card(s, p), try_card(s, p)],
+            true,
+        ),
     };
     let last = step + 1 == STEPS.len();
     let dots =
@@ -358,6 +444,73 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
                         .child(page),
                 ),
         )
+}
+
+/// Quick visualizer and palette picks on Step 4, plus an onboarding hint for
+/// placing the floating overlay while it is unlocked.
+fn setup_look_card(s: &Studio, p: Ink) -> El {
+    const QUICK_VIEWS: [(&str, &str); 5] = [
+        ("warp", "Warp"),
+        ("rings", "Rings"),
+        ("wave", "Wave"),
+        ("plasma", "Plasma"),
+        ("bars", "Bars"),
+    ];
+    const QUICK_PALETTES: [(&str, &str); 5] = [
+        ("synthwave", "Synthwave"),
+        ("spectrum", "Spectrum"),
+        ("magma", "Magma"),
+        ("aurora", "Aurora"),
+        ("citrus", "Citrus"),
+    ];
+    section(
+        p,
+        "setup-look",
+        "Make it yours",
+        vec![
+            col()
+                .key("setup-viz-row")
+                .px(space::S3)
+                .py(10.0)
+                .gap(8.0)
+                .child(text("Visualizer").font(type_::BODY).color(p.t.text))
+                .child(chips(
+                    p,
+                    "setup-viz",
+                    &QUICK_VIEWS,
+                    &s.cfg.desk.viz,
+                    false,
+                    |s: &mut Studio, id| {
+                        s.cfg.desk.viz = id.to_string();
+                        s.cfg.randomize = false;
+                        s.changed();
+                    },
+                )),
+            col()
+                .key("setup-palette-row")
+                .px(space::S3)
+                .py(10.0)
+                .gap(8.0)
+                .child(text("Palette").font(type_::BODY).color(p.t.text))
+                .child(chips(
+                    p,
+                    "setup-palette",
+                    &QUICK_PALETTES,
+                    &s.cfg.theme,
+                    false,
+                    |s: &mut Studio, id| {
+                        s.cfg.theme = id.to_string();
+                        s.cfg.randomize = false;
+                        s.changed();
+                    },
+                )),
+            hint_row(
+                p,
+                "setup-overlay-hint",
+                "Tip: drag or resize the floating overlay right now during setup to place it where you want.",
+            ),
+        ],
+    )
 }
 
 /// Record, and what came back.

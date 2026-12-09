@@ -20,6 +20,9 @@
 # macOS asks again after every build.
 #
 # WRAT_CARGO_ARGS adds to the cargo build call (e.g. "--features tooling").
+# WRAT_BUNDLE_WHISTLE=1 downloads the pinned Apache-2.0 Cactus Whistle runner
+# and weights into Contents/Resources/whistle/ and appends its attribution to
+# THIRD-PARTY-LICENSES.txt (cached in target/whistle-cache/).
 # For the release workflow: WRAT_BINARY=<path> bundles a binary built
 # elsewhere (a universal one) instead of building, and WRAT_SIGN_FLAGS adds
 # to the codesign call (the hardened runtime and entitlements).
@@ -93,6 +96,76 @@ else
     echo "note: no python3, so the bundle has no open-source licence list"
 fi
 
+# Optional: bundle the pinned Apache-2.0 Cactus Whistle runner + weights
+# (matching wrat-core's pinned URLs and SHA-256s in engine/library.rs).
+if [ "${WRAT_BUNDLE_WHISTLE:-0}" = "1" ]; then
+    WHISTLE_CACHE=target/whistle-cache
+    WHISTLE_DIR="$APP/Contents/Resources/whistle"
+    mkdir -p "$WHISTLE_CACHE" "$WHISTLE_DIR"
+
+    fetch_pinned() {
+        name=$1
+        url=$2
+        expected=$3
+        cached="$WHISTLE_CACHE/$name"
+        if [ -f "$cached" ]; then
+            got=$(shasum -a 256 "$cached" | awk '{print $1}')
+            if [ "$got" != "$expected" ]; then
+                rm -f "$cached"
+            fi
+        fi
+        if [ ! -f "$cached" ]; then
+            echo "downloading $name..."
+            curl -fSL --retry 3 --retry-delay 2 -o "$cached.part" "$url"
+            got=$(shasum -a 256 "$cached.part" | awk '{print $1}')
+            if [ "$got" != "$expected" ]; then
+                rm -f "$cached.part"
+                echo "error: sha256 mismatch for $name (got $got, expected $expected)" >&2
+                exit 1
+            fi
+            mv "$cached.part" "$cached"
+        fi
+        cp "$cached" "$WHISTLE_DIR/$name"
+    }
+
+    fetch_pinned \
+        "cactus" \
+        "https://huggingface.co/Cactus-Compute/cactus/resolve/f4ab2741203a282c6e7b89983de2b5e5b2e805a8/releases/4.1.1/macos-arm64/cactus" \
+        "4624dbbdf0e81ad61f4824cd708382313431a4419fd780f834d12bf8e4e723c2"
+    chmod +x "$WHISTLE_DIR/cactus"
+
+    fetch_pinned \
+        "whistle.cact" \
+        "https://huggingface.co/Cactus-Compute/whistle/resolve/88cb00eeb8928ddbcd410b491584f938ba030b07/whistle.cact" \
+        "b6e02f048568ac5d01a2042556c658061e699acbc0aa2a1439f52f3d461dffeb"
+
+    cat >> "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt" <<'WHISTLE_LICENSE'
+------------------------------------------------------------------------
+Cactus Whistle (cactus 4.1.1 + whistle.cact)
+Licence: Apache-2.0
+Source: https://huggingface.co/Cactus-Compute/whistle
+        https://huggingface.co/Cactus-Compute/cactus
+
+--- Apache-2.0 Notice ---
+
+Copyright Cactus Compute
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use these files except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+WHISTLE_LICENSE
+    echo "bundled Cactus Whistle into $WHISTLE_DIR"
+fi
+
 # Sign it (see the top of this file for WRAT_SIGN_ID).
 SIGN_ID=${WRAT_SIGN_ID:-}
 [ "$SIGN_ID" != "-" ] || SIGN_ID=
@@ -104,6 +177,15 @@ SIGN_NAME=
 if [ -n "$SIGN_ID" ]; then
     SIGN_NAME=$(security find-identity -v -p codesigning 2>/dev/null | awk -v id="$SIGN_ID" '$2 == id { sub(/^[^"]*"/, ""); sub(/"[^"]*$/, ""); print; exit }')
     SIGN_NAME=${SIGN_NAME:-$SIGN_ID}
+fi
+# Sign any bundled helper executable before signing the outer app bundle.
+if [ -f "$APP/Contents/Resources/whistle/cactus" ]; then
+    # shellcheck disable=SC2086 # WRAT_SIGN_FLAGS is a list of flags.
+    if [ -n "$SIGN_ID" ]; then
+        codesign --force ${WRAT_SIGN_FLAGS:-} --sign "$SIGN_ID" "$APP/Contents/Resources/whistle/cactus" >/dev/null 2>&1 || true
+    else
+        codesign --force --sign - "$APP/Contents/Resources/whistle/cactus" >/dev/null 2>&1 || true
+    fi
 fi
 # shellcheck disable=SC2086 # WRAT_SIGN_FLAGS is a list of flags.
 if [ -n "$SIGN_ID" ] && codesign --force ${WRAT_SIGN_FLAGS:-} --sign "$SIGN_ID" "$APP" >/dev/null 2>&1; then

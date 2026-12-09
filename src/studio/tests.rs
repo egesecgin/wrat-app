@@ -1996,12 +1996,14 @@ fn clean_mode_is_set_at_the_top_of_the_rewrite_card() {
 fn the_capsule_goes_to_a_preset_or_where_it_was_dragged() {
     let mut rt = window();
     click(&mut rt, "look");
-    assert!(
-        rt.find("place-chips/place-custom").is_none(),
-        "nothing dragged yet"
-    );
+    click(&mut rt, "place-pick");
+    let menu = opened(&rt, "place-pick");
+    assert!(menu.find("custom").is_none(), "nothing dragged yet");
+    rt.resolve_popup(None).unwrap();
+    rt.frame(1.0 / 60.0);
     for (id, _, edge, align) in crate::place::PRESETS {
-        click(&mut rt, &format!("place-chips/place-{id}"));
+        click(&mut rt, "place-pick");
+        pick(&mut rt, id);
         assert_eq!(
             (
                 rt.state.cfg.desk.edge.as_str(),
@@ -2017,7 +2019,11 @@ fn the_capsule_goes_to_a_preset_or_where_it_was_dragged() {
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     assert!(rt.state.cfg.desk.custom);
-    assert!(rt.find("place-chips/place-custom").is_some());
+    click(&mut rt, "place-pick");
+    let menu = opened(&rt, "place-pick");
+    assert!(menu.find("custom").is_some());
+    rt.resolve_popup(None).unwrap();
+    rt.frame(1.0 / 60.0);
     let disk = Config::load();
     assert!(disk.desk.custom && disk.desk.spots.len() == 1);
     assert_eq!((disk.desk.spots[0].x, disk.desk.spots[0].w), (300.0, 320.0));
@@ -2032,9 +2038,11 @@ fn the_capsule_goes_to_a_preset_or_where_it_was_dragged() {
         (300.0, 348.0, 52.0)
     );
     // A preset again, then Custom again: it goes back where it was.
-    click(&mut rt, "place-chips/place-bottom");
+    click(&mut rt, "place-pick");
+    pick(&mut rt, "bottom");
     assert!(!rt.state.cfg.desk.custom);
-    click(&mut rt, "place-chips/place-custom");
+    click(&mut rt, "place-pick");
+    pick(&mut rt, "custom");
     assert!(rt.state.cfg.desk.custom);
     // Reset: as it started.
     click(&mut rt, "reset-place");
@@ -2072,5 +2080,361 @@ fn the_shortcuts_and_look_cards_fit_the_page() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn terminal_style_shortcuts_cycle_views_palettes_modes_tabs_and_history() {
+    COPIED.lock().unwrap().clear();
+    let mut rt = with_history(&["first take", "second take", "cleaned latest take"]);
+    rt.state.status.last = Some("cleaned latest take".into());
+    rt.state.status.raw = Some("um cleaned latest take".into());
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    // v cycles visualizer view live
+    let before_viz = rt.state.cfg.desk.viz.clone();
+    press(&mut rt, Key::Text("v".into()), Mods::default());
+    assert_ne!(rt.state.cfg.desk.viz, before_viz);
+    assert!(!rt.state.cfg.randomize);
+
+    // t cycles colour palette live
+    let before_theme = rt.state.cfg.theme.clone();
+    press(&mut rt, Key::Text("t".into()), Mods::default());
+    assert_ne!(rt.state.cfg.theme, before_theme);
+    assert!(!rt.state.cfg.randomize);
+
+    // d toggles floating overlay mode (capsule <-> stage/display)
+    assert_eq!(rt.state.cfg.desk.mode, "pill");
+    press(&mut rt, Key::Text("d".into()), Mods::default());
+    assert_eq!(rt.state.cfg.desk.mode, "stage");
+    press(&mut rt, Key::Text("d".into()), Mods::default());
+    assert_eq!(rt.state.cfg.desk.mode, "pill");
+
+    // c copies latest transcript; u toggles Raw vs. Cleaned
+    press(&mut rt, Key::Text("c".into()), Mods::default());
+    assert_eq!(
+        COPIED.lock().unwrap().last().map(String::as_str),
+        Some("cleaned latest take")
+    );
+    press(&mut rt, Key::Text("u".into()), Mods::default());
+    assert!(rt.state.show_raw);
+    press(&mut rt, Key::Text("c".into()), Mods::default());
+    assert_eq!(
+        COPIED.lock().unwrap().last().map(String::as_str),
+        Some("um cleaned latest take")
+    );
+    press(&mut rt, Key::Text("u".into()), Mods::default());
+    assert!(!rt.state.show_raw);
+
+    // Cmd+1..Cmd+8 switch sidebar tabs
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    for (digit, expected) in [
+        ('2', Tab::History),
+        ('3', Tab::Look),
+        ('4', Tab::Engine),
+        ('5', Tab::Shortcuts),
+        ('6', Tab::Cleanup),
+        ('7', Tab::Access),
+        ('8', Tab::About),
+        ('1', Tab::Home),
+    ] {
+        press(&mut rt, Key::Command(digit), cmd);
+        assert_eq!(rt.state.tab, expected, "Cmd+{digit}");
+    }
+
+    // j / k + Enter on History page navigate and copy selected take
+    press(&mut rt, Key::Command('2'), cmd);
+    assert_eq!(rt.state.tab, Tab::History);
+    assert_eq!(rt.state.selected, 0);
+    press(&mut rt, Key::Text("j".into()), Mods::default());
+    assert_eq!(rt.state.selected, 1);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(
+        COPIED.lock().unwrap().last().map(String::as_str),
+        Some("second take")
+    );
+    press(&mut rt, Key::Text("k".into()), Mods::default());
+    assert_eq!(rt.state.selected, 0);
+
+    // Shortcuts must NOT fire while focused in a text input
+    let viz_now = rt.state.cfg.desk.viz.clone();
+    let mode_now = rt.state.cfg.desk.mode.clone();
+    click(&mut rt, "find-box");
+    assert!(rt.state.find.focused);
+    press(&mut rt, Key::Text("v".into()), Mods::default());
+    press(&mut rt, Key::Text("d".into()), Mods::default());
+    assert_eq!(rt.state.cfg.desk.viz, viz_now);
+    assert_eq!(rt.state.cfg.desk.mode, mode_now);
+}
+
+#[test]
+fn dictation_stats_and_raw_toggle_work_on_home_and_history() {
+    COPIED.lock().unwrap().clear();
+    let mut rt = with_history(&[
+        "hello world from wrat",
+        "this is a second dictation take with ten total words",
+    ]);
+    rt.state.status.last = Some("this is a second dictation take with ten total words".into());
+    rt.state.status.raw = Some("um this is a second dictation take with ten total words".into());
+    rt.state.status.seconds = 4.0;
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let st = home::dictation_stats(&rt.state);
+    assert_eq!(st.takes, 2);
+    assert_eq!(st.words, 14);
+    assert!(st.saved_secs > 0);
+    assert!(st.live_wpm);
+    assert_eq!(st.wpm, 150);
+    assert_eq!(home::format_saved(0), "0 min");
+    assert_eq!(home::format_saved(45), "45 sec");
+    assert_eq!(home::format_saved(180), "3 min");
+    assert_eq!(home::format_saved(5400), "1.5 hr");
+
+    // Stats card and raw toggle button render on Home
+    assert!(rt.find("stats").is_some());
+    assert!(rt.find("raw").is_some());
+    click(&mut rt, "raw");
+    assert!(rt.state.show_raw);
+    click(&mut rt, "copy-last");
+    assert_eq!(
+        COPIED.lock().unwrap().last().map(String::as_str),
+        Some("um this is a second dictation take with ten total words")
+    );
+
+    // History also reflects Raw/Cleaned toggle and copies the active view
+    click(&mut rt, "history");
+    assert!(rt.find("toggle-raw").is_some());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(
+        COPIED.lock().unwrap().last().map(String::as_str),
+        Some("um this is a second dictation take with ten total words")
+    );
+    click(&mut rt, "toggle-raw");
+    assert!(!rt.state.show_raw);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(
+        COPIED.lock().unwrap().last().map(String::as_str),
+        Some("this is a second dictation take with ten total words")
+    );
+}
+
+#[test]
+fn smart_app_presets_and_mlx_fast_picks_work_on_cleanup() {
+    COPIED.lock().unwrap().clear();
+    let mut rt = window();
+    rt.state.copy = fake_copy;
+    // Seed a custom Slack rule to verify presets never overwrite user rules.
+    rt.state.cfg.polish.apps.push(wrat_core::config::AppStyle {
+        app: "com.tinyspeck.slackmacgap".into(),
+        name: "Slack".into(),
+        style: "formal".into(),
+        translate: String::new(),
+        instructions: "Keep my custom rule".into(),
+    });
+    click(&mut rt, "cleanup");
+    click(&mut rt, "add-smart-presets");
+
+    assert_eq!(rt.state.cfg.polish.apps.len(), apps::SMART_APP_PRESETS.len());
+    let slack = rt
+        .state
+        .cfg
+        .polish
+        .apps
+        .iter()
+        .find(|r| r.app == "com.tinyspeck.slackmacgap")
+        .unwrap();
+    assert_eq!(slack.style, "formal");
+    assert_eq!(slack.instructions, "Keep my custom rule");
+    let mail = rt
+        .state
+        .cfg
+        .polish
+        .apps
+        .iter()
+        .find(|r| r.app == "com.apple.mail")
+        .unwrap();
+    assert_eq!(mail.style, "email");
+    let vscode = rt
+        .state
+        .cfg
+        .polish
+        .apps
+        .iter()
+        .find(|r| r.app == "com.microsoft.VSCode")
+        .unwrap();
+    assert_eq!(vscode.style, "code");
+
+    // Clicking again is idempotent.
+    let count = rt.state.cfg.polish.apps.len();
+    click(&mut rt, "add-smart-presets");
+    assert_eq!(rt.state.cfg.polish.apps.len(), count);
+
+    // Selecting MLX shows curated ultra-fast picks with 1-click Use and Copy install.
+    click(&mut rt, "on-mac/group-chips/run-on-chips/run-on-mlx");
+    assert!(rt.find("mlx-picks").is_some());
+    click(&mut rt, "mlx-pick-1/use");
+    assert_eq!(
+        rt.state.cfg.polish.models.get("mlx").map(String::as_str),
+        Some(cleanup::MLX_FAST_PICKS[1].0)
+    );
+    click(&mut rt, "copy-mlx-install");
+    assert_eq!(
+        COPIED.lock().unwrap().last().map(String::as_str),
+        Some("uv tool install mlx-lm")
+    );
+}
+
+#[test]
+fn all_pages_fit_compact_600x460_window() {
+    let compact = (600.0, 460.0);
+    let mut rt = window_sized(compact);
+    for tab in [
+        "home",
+        "history",
+        "look",
+        "engine",
+        "shortcuts",
+        "cleanup",
+        "access",
+        "about",
+    ] {
+        click(&mut rt, tab);
+        let (page, _) = rt
+            .presented(&format!("content-{:?}", rt.state.tab))
+            .expect("page");
+        assert!(
+            page[0] + page[2] <= compact.0 + 0.5,
+            "{tab} at {compact:?}: {page:?}"
+        );
+    }
+}
+
+#[test]
+fn setup_step_4_quick_look_chips_and_adjusting_toggle_work() {
+    let (mut rt, rx) = listening();
+    rt.state.open_setup();
+    rt.state.setup_step(3);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.state.adjusting);
+    let cmds: Vec<Cmd> = rx.try_iter().collect();
+    assert!(cmds.iter().any(|c| matches!(c, Cmd::SetAdjusting(true))));
+
+    // Quick visualizer and palette chips on Step 4 update config live.
+    assert!(rt.find("setup-look").is_some());
+    assert!(rt.find("setup-overlay-hint").is_some());
+    click(&mut rt, "setup-viz-chips/setup-viz-warp");
+    assert_eq!(rt.state.cfg.desk.viz, "warp");
+    click(&mut rt, "setup-palette-chips/setup-palette-synthwave");
+    assert_eq!(rt.state.cfg.theme, "synthwave");
+
+    // Finishing setup locks floating overlay adjustment again.
+    rt.state.close_setup();
+    assert!(!rt.state.adjusting);
+    let cmds: Vec<Cmd> = rx.try_iter().collect();
+    assert!(cmds.iter().any(|c| matches!(c, Cmd::SetAdjusting(false))));
+
+    // Look page "Adjust floating position" toggle controls SetAdjusting.
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    click(&mut rt, "look");
+    click(&mut rt, "adjust-overlay");
+    assert!(rt.state.adjusting);
+    let cmds: Vec<Cmd> = rx.try_iter().collect();
+    assert!(cmds.iter().any(|c| matches!(c, Cmd::SetAdjusting(true))));
+    click(&mut rt, "adjust-overlay");
+    assert!(!rt.state.adjusting);
+    let cmds: Vec<Cmd> = rx.try_iter().collect();
+    assert!(cmds.iter().any(|c| matches!(c, Cmd::SetAdjusting(false))));
+}
+
+#[test]
+fn starter_snippets_and_home_quick_style_selector_work() {
+    let mut rt = window();
+    // Home quick style selector switches rewrite style in 1 click.
+    assert!(rt.find("home-style").is_some());
+    click(&mut rt, "home-style-chips/home-style-code");
+    assert_eq!(rt.state.cfg.polish.style, "code");
+    click(&mut rt, "home-style-chips/home-style-casual");
+    assert_eq!(rt.state.cfg.polish.style, "casual");
+
+    // Starter snippets on Post-processing -> Replacements are non-overwriting & idempotent.
+    rt.state
+        .cfg
+        .polish
+        .replacements
+        .push(wrat_core::config::Replacement {
+            say: "shrug".into(),
+            text: "custom-shrug".into(),
+        });
+    click(&mut rt, "cleanup");
+    click(&mut rt, "add-starter-snippets");
+    assert_eq!(
+        rt.state.cfg.polish.replacements.len(),
+        words::STARTER_SNIPPETS.len()
+    );
+    let shrug = rt
+        .state
+        .cfg
+        .polish
+        .replacements
+        .iter()
+        .find(|r| r.say == "shrug")
+        .unwrap();
+    assert_eq!(shrug.text, "custom-shrug");
+    let todo = rt
+        .state
+        .cfg
+        .polish
+        .replacements
+        .iter()
+        .find(|r| r.say == "todo")
+        .unwrap();
+    assert_eq!(todo.text, "- [ ] ");
+
+    // Clicking again is idempotent.
+    let count = rt.state.cfg.polish.replacements.len();
+    click(&mut rt, "add-starter-snippets");
+    assert_eq!(rt.state.cfg.polish.replacements.len(), count);
+}
+
+#[test]
+fn prompt_presets_fill_style_and_instructions_and_fit_windows() {
+    for size in [REAL, (600.0, 460.0)] {
+        let mut rt = window_sized(size);
+        click(&mut rt, "cleanup");
+        let (page, _) = rt
+            .presented(&format!("content-{:?}", rt.state.tab))
+            .expect("page");
+        let (presets_rect, _) = reveal_rect(&mut rt, "prompt-presets");
+        assert!(
+            presets_rect[0] >= page[0] - 0.5
+                && presets_rect[0] + presets_rect[2] <= page[0] + page[2] + 0.5,
+            "prompt-presets at {size:?}: {presets_rect:?} in {page:?}"
+        );
+        // Clicking a preset sets both style and custom instructions.
+        let email = &cleanup::PROMPT_PRESETS[0];
+        click(&mut rt, "preset-chips/preset-email");
+        assert_eq!(rt.state.cfg.polish.style, email.style);
+        assert_eq!(rt.state.cfg.polish.instructions, email.prompt);
+        assert_eq!(rt.state.instructions.text, email.prompt);
+
+        let code = &cleanup::PROMPT_PRESETS[3];
+        click(&mut rt, "preset-chips/preset-code");
+        assert_eq!(rt.state.cfg.polish.style, code.style);
+        assert_eq!(rt.state.cfg.polish.instructions, code.prompt);
+        assert_eq!(rt.state.instructions.text, code.prompt);
+
+        // 1-click Clear empties custom instructions.
+        click(&mut rt, "clear-instructions");
+        assert!(rt.state.cfg.polish.instructions.is_empty());
+        assert!(rt.state.instructions.text.is_empty());
+        assert!(rt.find("clear-instructions").is_none());
     }
 }

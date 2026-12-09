@@ -51,12 +51,16 @@ pub struct Capsule {
     pub mover: Option<Arc<dyn Fn(Moved) + Send + Sync>>,
     /// A drag in progress.
     pub held: Option<Held>,
-    /// The press that just ended was a drag: it is not also a click.
-    pub dragged: bool,
     /// What a press where the pointer is would hold: shown as the pointer.
     pub hover: Grip,
-    /// The pointer is over it: the resize grip shows.
+    /// The pointer is over it: the resize grip shows when unlocked.
     pub hovering: bool,
+    /// Unlocked for dragging and resizing (during onboarding or when toggled
+    /// from the context menu / Look page). Locked by default so the floating
+    /// overlay stays clean and never drags or resizes accidentally.
+    pub adjusting: bool,
+    /// Toggle `adjusting` across the overlay and visibility controller.
+    pub set_adjusting: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     /// Where the pointer is on the desktop, and the displays there are: the
     /// system's, except under test.
     pub pointer: fn() -> Option<(f32, f32)>,
@@ -103,6 +107,42 @@ impl Capsule {
         }
     }
 
+    /// Points. The size of the visible pill or display as drawn right now.
+    /// Between takes the pill is drawn smaller than its window, except while
+    /// actively resizing so the user sees the full recording size it becomes.
+    pub fn drawn_shape(&self) -> (f32, f32) {
+        let (w, h) = self.shape();
+        if self.mode == "stage" || self.status.phase != Phase::Idle || self.resizing() {
+            (w, h)
+        } else {
+            ((w * 0.52).max(118.0), (h - 8.0).max(28.0))
+        }
+    }
+
+    /// True while a resize drag has moved past the threshold.
+    pub fn resizing(&self) -> bool {
+        self.held
+            .as_ref()
+            .is_some_and(|h| h.moved && !h.grip.moves())
+    }
+
+    /// The pointer cursor for the current hover or active drag.
+    fn cursor(&self) -> Cursor {
+        if !self.adjusting {
+            return Cursor::Default;
+        }
+        match &self.held {
+            Some(h) if h.moved => {
+                if h.grip.moves() {
+                    Cursor::Grabbing
+                } else {
+                    grip_cursor(h.grip)
+                }
+            }
+            _ => grip_cursor(self.hover),
+        }
+    }
+
     /// Take a new size, as a drag or the settings give it.
     pub fn set_shape(&mut self, size: (f32, f32)) {
         if self.mode == "stage" {
@@ -121,22 +161,20 @@ impl Capsule {
         pointer: Option<(f32, f32)>,
         displays: impl FnOnce() -> Vec<Rect>,
     ) {
+        if !self.adjusting {
+            self.held = None;
+            return;
+        }
         match drag.phase {
             rune::Phase::Down => {
-                self.dragged = false;
                 let [wx, wy] = drag.window_point();
                 // No desktop to ask (a headless run): the window stays put
                 // under the pointer, so its own points serve.
                 let p = pointer.unwrap_or((wx, wy));
                 let (w, h) = self.shape();
                 let start = [p.0 - wx, p.1 - wy, w, h];
-                // Between takes the pill is smaller than its window: it moves, never resizes.
-                let idle = self.mode != "stage" && self.status.phase == Phase::Idle;
-                let grip = if idle {
-                    Grip::default()
-                } else {
-                    place::grip_at(drag.x, drag.y, drag.w, drag.h)
-                };
+                let grip = place::grip_at(drag.x, drag.y, drag.w, drag.h);
+                self.hover = grip;
                 self.held = Some(Held {
                     grip,
                     pointer: p,
@@ -181,7 +219,6 @@ impl Capsule {
                 if !held.moved {
                     return;
                 }
-                self.dragged = true;
                 let done = if drag.cancelled() {
                     self.set_shape((held.start[2], held.start[3]));
                     if let Some(mover) = &self.mover {
@@ -298,35 +335,38 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
     .h_full();
 
     // Between takes the pill is smaller: present, not in the way.
-    let idle = c.status.phase == Phase::Idle;
-    let (pw, ph) = if idle {
-        ((w * 0.52).max(118.0), (h - 8.0).max(28.0))
-    } else {
-        (w, h)
-    };
+    let idle = c.status.phase == Phase::Idle && !c.resizing();
+    let (pw, ph) = c.drawn_shape();
     let pill = row()
         .key("pill")
-        .role("button")
         .label(match c.status.phase {
-            Phase::Recording => "Stop and transcribe",
-            _ => "Start dictation",
+            Phase::Recording => "Recording",
+            Phase::Transcribing { .. } => "Transcribing",
+            _ => "wrat",
         })
         .size(pw, ph)
         .px(if idle { 12.0 } else { 14.0 })
         .radius(ph / 2.0)
         .fill(rune::oklch(0.16, 0.012, 285.0).alpha(0.96))
-        .border(1.0, INK.alpha(0.13))
+        .border(
+            1.0,
+            if c.adjusting {
+                accent.alpha(0.55)
+            } else {
+                INK.alpha(0.13)
+            },
+        )
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
         .motion(rune::tok::motion::SNAPPY)
         .child(body)
-        .children((c.hovering && !idle).then(|| pill_grip(ph)));
+        .children(c.adjusting.then(|| pill_grip(ph)));
     droppable(
         col()
             .key("capsule")
             .w_full()
             .h_full()
             .center()
-            .child(interactive(pill.cursor(grip_cursor(c.hover)))),
+            .child(interactive(pill.cursor(c.cursor()))),
     )
 }
 
@@ -541,15 +581,22 @@ fn display(c: &Capsule, accent: Color) -> El {
     });
     let card = col()
         .key("display")
-        .role("button")
         .label(match c.status.phase {
-            Phase::Recording => "Stop and transcribe",
-            _ => "Start dictation",
+            Phase::Recording => "Recording",
+            Phase::Transcribing { .. } => "Transcribing",
+            _ => "wrat",
         })
         .size(w, h)
         .radius(20.0)
         .fill(rune::oklch(0.15, 0.012, 285.0).alpha(0.97))
-        .border(1.0, INK.alpha(0.13))
+        .border(
+            1.0,
+            if c.adjusting {
+                accent.alpha(0.55)
+            } else {
+                INK.alpha(0.13)
+            },
+        )
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
         .items_center()
         .child(el().key("top").h(DISPLAY_PAD).w_full())
@@ -563,67 +610,85 @@ fn display(c: &Capsule, accent: Color) -> El {
                 .center()
                 .child(state),
         )
-        .children(c.hovering.then(corner_grip))
-        .cursor(grip_cursor(c.hover));
+        .children(c.adjusting.then(corner_grip))
+        .cursor(c.cursor());
     interactive(card)
 }
 
-/// What a click, a drag and a right-click do, the same on the capsule and
-/// the display. A drag moves it (or, from an edge or corner, resizes it) and
-/// is never also a click: it neither starts nor stops a take.
+/// What a drag and a right-click do, the same on the capsule and the display.
+/// A drag moves it (or, from an edge or corner, resizes it) only when unlocked
+/// (`adjusting`). Clicking does not start or stop a take — transcription is
+/// triggered strictly by shortcut.
 fn interactive(el: El) -> El {
-    el.on_hover_change(|c: &mut Capsule, inside, _: &mut Tx| c.hovering = inside)
-        .on_drag(|c: &mut Capsule, d: &mut Drag, _: &mut Tx| c.drag(d, (c.pointer)(), c.screens))
-        .on_pointer_move_local(|c: &mut Capsule, p: rune::PointerEvent, _: &mut Tx| {
-            let (w, h) = c.shape();
-            let idle = c.mode != "stage" && c.status.phase == Phase::Idle;
-            c.hover = if idle {
-                Grip::default()
-            } else {
-                place::grip_at(p.x, p.y, w, h)
-            };
-        })
-        .on_press(|c: &mut Capsule| {
-            if std::mem::take(&mut c.dragged) {
-                return;
+    el.on_hover_change(|c: &mut Capsule, inside, _: &mut Tx| {
+        c.hovering = inside;
+        if !inside {
+            c.hover = Grip::default();
+        }
+    })
+    .on_drag(|c: &mut Capsule, d: &mut Drag, _: &mut Tx| c.drag(d, (c.pointer)(), c.screens))
+    .on_pointer_move_local(|c: &mut Capsule, p: rune::PointerEvent, _: &mut Tx| {
+        if !c.adjusting {
+            c.hover = Grip::default();
+            return;
+        }
+        let (w, h) = c.drawn_shape();
+        c.hover = place::grip_at(p.x, p.y, w, h);
+    })
+    .on_secondary_press(|c: &mut Capsule, press, tx: &mut Tx| {
+        let recording = c.status.phase == Phase::Recording;
+        let display = c.mode == "stage";
+        let menu = PopupMenu::new()
+            .item(PopupItem::new("cancel", "Discard this take").enabled(recording))
+            .separator()
+            .item(PopupItem::new("view", "Next view"))
+            .item(PopupItem::new("colors", "Next colors"))
+            .item(PopupItem::new(
+                "mode",
+                if display {
+                    "Show as a capsule"
+                } else {
+                    "Show as a display"
+                },
+            ))
+            .item(PopupItem::new(
+                "adjust",
+                if c.adjusting {
+                    "Lock position"
+                } else {
+                    "Unlock position"
+                },
+            ))
+            .separator()
+            .item(PopupItem::new("open", "Open wrat"));
+        tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked {
+            Some("cancel") => c.send(Cmd::Cancel),
+            Some("view") => c.send(Cmd::NextView),
+            Some("colors") => c.send(Cmd::NextColors),
+            Some("mode") => {
+                if let Some(set_mode) = &c.set_mode {
+                    set_mode(None);
+                }
             }
-            c.send(Cmd::Toggle(None))
-        })
-        .on_secondary_press(|c: &mut Capsule, press, tx: &mut Tx| {
-            let recording = c.status.phase == Phase::Recording;
-            let display = c.mode == "stage";
-            let menu = PopupMenu::new()
-                .item(PopupItem::new("cancel", "Discard this take").enabled(recording))
-                .separator()
-                .item(PopupItem::new("view", "Next view"))
-                .item(PopupItem::new("colors", "Next colors"))
-                .item(PopupItem::new(
-                    "mode",
-                    if display {
-                        "Show as a capsule"
-                    } else {
-                        "Show as a display"
-                    },
-                ))
-                .separator()
-                .item(PopupItem::new("open", "Open wrat"));
-            tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked {
-                Some("cancel") => c.send(Cmd::Cancel),
-                Some("view") => c.send(Cmd::NextView),
-                Some("colors") => c.send(Cmd::NextColors),
-                Some("mode") => {
-                    if let Some(set_mode) = &c.set_mode {
-                        set_mode(None);
-                    }
+            Some("adjust") => {
+                let next = !c.adjusting;
+                c.adjusting = next;
+                if !next {
+                    c.held = None;
+                    c.hover = Grip::default();
                 }
-                Some("open") => {
-                    if let Some(open) = &c.open_main {
-                        open();
-                    }
+                if let Some(set_adjusting) = &c.set_adjusting {
+                    set_adjusting(next);
                 }
-                _ => {}
-            });
-        })
+            }
+            Some("open") => {
+                if let Some(open) = &c.open_main {
+                    open();
+                }
+            }
+            _ => {}
+        });
+    })
 }
 
 /// Three dots taking turns, the universal "working on it".
@@ -752,7 +817,7 @@ fn corner_grip() -> El {
 /// The pointer over a grip: the shape it would take.
 fn grip_cursor(g: Grip) -> Cursor {
     match (g.x, g.y) {
-        (0, 0) => Cursor::Default,
+        (0, 0) => Cursor::Grab,
         (0, _) => Cursor::ResizeRow,
         _ => Cursor::ResizeColumn,
     }
@@ -792,9 +857,10 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         fit: None,
         mover: None,
         held: None,
-        dragged: false,
         hover: Grip::default(),
         hovering: false,
+        adjusting: false,
+        set_adjusting: None,
         pointer: place::pointer,
         screens: place::displays,
     }
@@ -829,6 +895,7 @@ mod tests {
         for mode in ["pill", "stage"] {
             let mut c = demo(Phase::Recording, "medium", "magma", "wave");
             c.mode = mode.into();
+            c.adjusting = true;
             let mut rt = rune::Runtime::new(c, view, (420.0, 340.0), rune::Env::new(true, 2.0));
             rt.frame(0.0);
             assert!(rt.find("style").is_none(), "{mode}: no rewrite, no style");
@@ -944,6 +1011,7 @@ mod tests {
         for mode in ["pill", "stage"] {
             let mut c = demo(Phase::Recording, "medium", "magma", "wave");
             c.mode = mode.into();
+            c.adjusting = true;
             let (tx, rx) = std::sync::mpsc::channel();
             c.tx = Some(tx);
             c.pointer = || Some(*POINTER.lock().unwrap());
@@ -998,7 +1066,7 @@ mod tests {
                 "{mode}: drawn at the new size"
             );
             assert!(rx.try_recv().is_err());
-            // A click that doesn't move: a click, as ever.
+            // A click that doesn't move never triggers transcription (shortcut only).
             rt.invalidate();
             rt.frame(1.0 / 60.0);
             at(30.0, h / 2.0);
@@ -1006,7 +1074,143 @@ mod tests {
             step(&mut rt);
             rt.pointer_up(30.0, h / 2.0);
             step(&mut rt);
-            assert!(matches!(rx.try_recv(), Ok(Cmd::Toggle(None))), "{mode}");
+            assert!(
+                rx.try_recv().is_err(),
+                "{mode}: clicking the floating overlay must not toggle transcription"
+            );
+        }
+    }
+
+    /// Both the idle floating pill and the display's visual corner grip resize
+    /// smoothly, and clicking never starts or stops a take.
+    #[test]
+    fn idle_pill_and_display_corner_grip_both_resize_without_toggling() {
+        let step = |rt: &mut rune::Runtime<Capsule>| rt.frame(1.0 / 60.0);
+        let at = |x: f32, y: f32| *POINTER.lock().unwrap() = (500.0 + x, 300.0 + y);
+
+        // 1. Idle floating pill: dragging its right edge resizes it when unlocked.
+        let mut c = demo(Phase::Idle, "medium", "magma", "wave");
+        c.adjusting = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.tx = Some(tx);
+        c.pointer = || Some(*POINTER.lock().unwrap());
+        c.screens = || vec![[0.0, 0.0, 1512.0, 982.0]];
+        c.mover = Some(Arc::new(|m| MOVED.lock().unwrap().push(m)));
+        let (w, h) = c.shape();
+        let (pw, ph) = c.drawn_shape();
+        assert!(pw < w, "idle pill starts narrower than its window");
+        let mut rt = rune::Runtime::new(c, view, (w, h), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        // The idle pill is centred inside the (w, h) window.
+        let pill_right_x = (w - pw) / 2.0 + pw - 4.0;
+        let pill_mid_y = h / 2.0;
+        MOVED.lock().unwrap().clear();
+        at(pill_right_x, pill_mid_y);
+        rt.pointer_down(pill_right_x, pill_mid_y);
+        step(&mut rt);
+        at(pill_right_x + 50.0, pill_mid_y);
+        rt.pointer_move(pill_right_x + 1.0, pill_mid_y);
+        step(&mut rt);
+        rt.pointer_up(pill_right_x + 1.0, pill_mid_y);
+        step(&mut rt);
+        assert_eq!(
+            MOVED.lock().unwrap().last(),
+            Some(&Moved::Done(Some([500.0, 300.0, w + 50.0, h]))),
+            "idle pill resizes from its right edge"
+        );
+        assert_eq!(rt.state.shape(), (w + 50.0, h));
+        // Clicking the idle pill does not start dictation.
+        at(w / 2.0, h / 2.0);
+        rt.pointer_down(w / 2.0, h / 2.0);
+        step(&mut rt);
+        rt.pointer_up(w / 2.0, h / 2.0);
+        step(&mut rt);
+        assert!(rx.try_recv().is_err(), "idle click must not transcribe");
+        let _ = ph;
+
+        // 2. Display card: dragging the visual 3-dot corner grip resizes both axes.
+        let mut c = demo_display(Phase::Recording, "rings", "magma", (360.0, 280.0));
+        c.adjusting = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.tx = Some(tx);
+        c.pointer = || Some(*POINTER.lock().unwrap());
+        c.screens = || vec![[0.0, 0.0, 1512.0, 982.0]];
+        c.mover = Some(Arc::new(|m| MOVED.lock().unwrap().push(m)));
+        let (dw, dh) = c.shape();
+        let mut rt = rune::Runtime::new(c, view, (dw, dh), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        MOVED.lock().unwrap().clear();
+        // Grab right on the 3-dot corner grip (12px in from bottom-right).
+        at(dw - 12.0, dh - 12.0);
+        rt.pointer_down(dw - 12.0, dh - 12.0);
+        step(&mut rt);
+        at(dw + 38.0, dh + 18.0);
+        rt.pointer_move(dw - 10.0, dh - 10.0);
+        step(&mut rt);
+        rt.pointer_up(dw - 10.0, dh - 10.0);
+        step(&mut rt);
+        assert_eq!(
+            MOVED.lock().unwrap().last(),
+            Some(&Moved::Done(Some([500.0, 300.0, dw + 50.0, dh + 30.0]))),
+            "display corner grip resizes both width and height"
+        );
+        assert_eq!(rt.state.shape(), (dw + 50.0, dh + 30.0));
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// When locked (`adjusting == false`, the default), the floating overlay
+    /// shows no resize grips and ignores accidental drags or edge resizes.
+    #[test]
+    fn locked_overlay_ignores_drag_and_hides_grips() {
+        let step = |rt: &mut rune::Runtime<Capsule>| rt.frame(1.0 / 60.0);
+        let at = |x: f32, y: f32| *POINTER.lock().unwrap() = (500.0 + x, 300.0 + y);
+        for mode in ["pill", "stage"] {
+            let mut c = demo(Phase::Recording, "medium", "magma", "wave");
+            c.mode = mode.into();
+            c.hovering = true;
+            assert!(!c.adjusting, "{mode}: locked by default");
+            let (tx, rx) = std::sync::mpsc::channel();
+            c.tx = Some(tx);
+            let local_moved = Arc::new(Mutex::new(Vec::new()));
+            let sink = local_moved.clone();
+            c.pointer = || Some(*POINTER.lock().unwrap());
+            c.screens = || vec![[0.0, 0.0, 1512.0, 982.0]];
+            c.mover = Some(Arc::new(move |m| sink.lock().unwrap().push(m)));
+            let (w, h) = c.shape();
+            let mut rt = rune::Runtime::new(c, view, (w, h), rune::Env::new(true, 2.0));
+            rt.frame(0.0);
+            assert!(rt.find("grip").is_none(), "{mode}: no resize grip while locked");
+            assert_eq!(rt.state.cursor(), Cursor::Default);
+
+            // Attempt to drag the body and the right edge: both are ignored.
+            at(w / 2.0, h / 2.0);
+            rt.pointer_down(w / 2.0, h / 2.0);
+            step(&mut rt);
+            at(w / 2.0 + 40.0, h / 2.0 + 30.0);
+            rt.pointer_move(w / 2.0 + 1.0, h / 2.0 + 1.0);
+            step(&mut rt);
+            rt.pointer_up(w / 2.0 + 1.0, h / 2.0 + 1.0);
+            step(&mut rt);
+            at(w - 2.0, h / 2.0);
+            rt.pointer_down(w - 2.0, h / 2.0);
+            step(&mut rt);
+            at(w + 58.0, h / 2.0);
+            rt.pointer_move(w - 1.0, h / 2.0);
+            step(&mut rt);
+            rt.pointer_up(w - 1.0, h / 2.0);
+            step(&mut rt);
+            assert!(
+                local_moved.lock().unwrap().is_empty(),
+                "{mode}: no move/resize while locked"
+            );
+            assert_eq!(rt.state.shape(), (w, h));
+            assert!(rx.try_recv().is_err());
+
+            // Unlocking shows the grip.
+            rt.state.adjusting = true;
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            assert!(rt.find("grip").is_some(), "{mode}: grip shows once unlocked");
         }
     }
 
@@ -1053,6 +1257,7 @@ mod tests {
         for mode in ["pill", "stage"] {
             let mut c = demo(Phase::Recording, "medium", "magma", "wave");
             c.mode = mode.into();
+            c.adjusting = true;
             c.transcribe = Some(Arc::new(|files| GOT.lock().unwrap().extend(files)));
             let mut rt = rune::Runtime::new(c, view, (300.0, 200.0), rune::Env::new(true, 2.0));
             rt.frame(0.0);

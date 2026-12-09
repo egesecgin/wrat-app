@@ -175,69 +175,82 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
             None,
         )
     });
-    // One click to a preset; dragging it anywhere makes it Custom.
-    let mut spots: Vec<(&'static str, &'static str)> = crate::place::PRESETS
-        .iter()
-        .map(|(id, name, ..)| (*id, *name))
-        .collect();
-    if d.custom || !d.spots.is_empty() {
-        spots.push(("custom", "Custom"));
-    }
+    place.push(setting(
+        p,
+        "adjust-overlay",
+        "Adjust floating position",
+        "unlock dragging and resizing on the floating overlay",
+        toggle(p, s.adjusting),
+        Some(|s: &mut Studio| {
+            let next = !s.adjusting;
+            s.set_adjusting(next);
+        }),
+    ));
     let current = if d.custom {
         "custom"
     } else {
         crate::place::preset_id(d)
     };
-    place.push(
-        col()
-            .key("position")
-            .px(space::S3)
-            .py(10.0)
-            .gap(8.0)
-            .child(
-                row()
-                    .key("position-top")
-                    .center_y()
-                    .gap(space::S2)
-                    .child(
-                        col()
-                            .key("words")
-                            .gap(1.0)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(text("Position").font(type_::BODY).color(p.t.text))
-                            .child(
-                                text("drag it anywhere, or by an edge or corner to resize it")
-                                    .key("about")
-                                    .font(TextStyle::new(11.5, 400.0))
-                                    .color(p.t.text_secondary)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(button(p, "reset-place", "Reset", |s: &mut Studio| {
-                        s.reset_place()
-                    })),
-            )
-            .child(chips(
+    let current_name = if current == "custom" {
+        "Custom"
+    } else {
+        crate::place::PRESETS
+            .iter()
+            .find(|(id, ..)| *id == current)
+            .map(|(_, name, ..)| *name)
+            .unwrap_or("Top center")
+    };
+    place.push(setting(
+        p,
+        "position",
+        "Position",
+        "",
+        row()
+            .key("position-controls")
+            .gap(space::S2)
+            .center_y()
+            .child(picker(
                 p,
-                "place",
-                &spots,
-                current,
-                false,
-                |s: &mut Studio, id| {
-                    if id == "custom" {
-                        s.cfg.desk.custom = true;
-                    } else if let Some((_, _, edge, align)) =
-                        crate::place::PRESETS.iter().find(|(p, ..)| *p == id)
-                    {
-                        s.cfg.desk.custom = false;
-                        s.cfg.desk.edge = edge.to_string();
-                        s.cfg.desk.align = align.to_string();
+                "place-pick",
+                current_name,
+                |s: &mut Studio, tx: &mut Tx| {
+                    let d = &s.cfg.desk;
+                    let mut options: Vec<(String, String)> = crate::place::PRESETS
+                        .iter()
+                        .map(|(id, name, ..)| (id.to_string(), name.to_string()))
+                        .collect();
+                    if d.custom || !d.spots.is_empty() {
+                        options.push(("custom".into(), "Custom".into()));
                     }
-                    s.changed();
+                    let current = if d.custom {
+                        "custom"
+                    } else {
+                        crate::place::preset_id(d)
+                    };
+                    tx.popup_menu(
+                        PopupMenu::picker(options, current),
+                        "place-pick",
+                        |s: &mut Studio, picked, _| {
+                            let Some(id) = picked else { return };
+                            if id == "custom" {
+                                s.cfg.desk.custom = true;
+                            } else if let Some((_, _, edge, align)) =
+                                crate::place::PRESETS.iter().find(|(p, ..)| *p == id)
+                            {
+                                s.cfg.desk.custom = false;
+                                s.cfg.desk.edge = edge.to_string();
+                                s.cfg.desk.align = align.to_string();
+                            }
+                            s.changed();
+                        },
+                    );
                 },
-            )),
-    );
+            ))
+            .child(button(p, "reset-place", "Reset", |s: &mut Studio| {
+                s.reset_place()
+            })),
+        None,
+    ));
     if !display {
         place.push(setting(
             p,
