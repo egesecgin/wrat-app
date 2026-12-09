@@ -6,6 +6,8 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-09
+
 ### New
 
 - Baked-in Cactus Whistle (16.9 MB, Apache 2.0) bundled in release builds for instant offline dictation out of the box.
