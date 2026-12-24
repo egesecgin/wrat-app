@@ -60,21 +60,11 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.open_search(tx);
             return true;
         }
-        // ⌘1..⌘8: switch sidebar tabs when not in first-run setup.
+        // ⌘1..⌘9: switch sidebar tabs when not in first-run setup.
         if s.setup.is_none()
-            && let Key::Command(c @ '1'..='8') = ev.key
+            && let Key::Command(c @ '1'..='9') = ev.key
         {
-            let tab = match c {
-                '1' => Tab::Home,
-                '2' => Tab::History,
-                '3' => Tab::Look,
-                '4' => Tab::Engine,
-                '5' => Tab::Shortcuts,
-                '6' => Tab::Cleanup,
-                '7' => Tab::Access,
-                _ => Tab::About,
-            };
-            s.go(tab);
+            s.go(TABS[c as usize - '1' as usize].0);
             return true;
         }
         // Single-key shortcuts: only when no text input is focused and no

@@ -35,7 +35,7 @@ pub(super) fn slot_trouble(s: &Studio, i: usize) -> Option<String> {
 
 /// A shortcut's row: its name, a line about it or what is wrong with it,
 /// and its keys.
-fn slot_row(s: &Studio, p: Ink, i: usize, about: &str) -> El {
+pub(super) fn slot_row(s: &Studio, p: Ink, i: usize, about: &str) -> El {
     let trouble = slot_trouble(s, i);
     let row = setting(
         p,
@@ -136,10 +136,76 @@ pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
                 })),
         )
         .child(section(p, "hotkeys", "In any app", rows))
-        .children(super::demo::commands(s, p))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
+        .child(commands(s, p))
         .child(section(p, "during", "During a take", during))
         .child(section(p, "behaviour", "How they behave", behaviour))
+}
+
+/// What can be said during a take instead of pressed.
+fn commands(s: &Studio, p: Ink) -> El {
+    let c = &s.cfg.commands;
+    let mut rows = vec![setting(
+        p,
+        "commands-on",
+        "Spoken commands",
+        "Said on their own, with a pause around them",
+        toggle(p, c.on),
+        Some(|s: &mut Studio| {
+            s.cfg.commands.on = !s.cfg.commands.on;
+            s.changed();
+        }),
+    )];
+    if c.on {
+        rows.extend(
+            [
+                ("New line", "Starts a new line"),
+                ("New paragraph", "Leaves an empty line"),
+                ("Scratch that", "Drops the last sentence"),
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, (say, does))| command_row(p, i, say, does)),
+        );
+        rows.push(setting(
+            p,
+            "commands-send",
+            "\"Send it\"",
+            "At the end of a take, presses Return after the paste",
+            toggle(p, c.send),
+            Some(|s: &mut Studio| {
+                s.cfg.commands.send = !s.cfg.commands.send;
+                s.changed();
+            }),
+        ));
+    }
+    section(p, "commands", "Said during a take", rows)
+}
+
+/// What you say, and what it does.
+fn command_row(p: Ink, i: usize, say: &str, does: &str) -> El {
+    row()
+        .key(format!("command{i}"))
+        .min_h(36.0)
+        .px(space::S3)
+        .gap(space::S3)
+        .center_y()
+        .child(
+            text(format!("\"{say}\""))
+                .key("say")
+                .font(TextStyle::new(13.0, 580.0))
+                .color(p.t.text)
+                .w(130.0),
+        )
+        .child(
+            text(does.to_string())
+                .key("does")
+                .font(TextStyle::new(13.0, 400.0))
+                .color(p.t.text_secondary)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
 }
 
 /// A shortcut's box and, once one is set, the button that removes it. Every

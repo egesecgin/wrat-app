@@ -524,7 +524,7 @@ fn a_missing_engine_has_a_button_that_fixes_it() {
     rt.state.cfg.api_keys.remove("groq");
     if std::env::var("GROQ_API_KEY").is_err() {
         click(&mut rt, "home");
-        click(&mut rt, "engine-missing/fix-key");
+        click(&mut rt, "said/fix-key");
         assert_eq!(rt.state.tab, Tab::Engine);
         assert!(rt.find("key-row").is_some(), "the key's field is in sight");
         assert!(
@@ -543,7 +543,7 @@ fn a_missing_engine_has_a_button_that_fixes_it() {
         click(&mut rt, "home");
         let (card, _) = rt.presented("engine-missing").expect("a notice");
         assert!(card[0] + card[2] <= SMALLEST.0, "{card:?}");
-        assert!(rt.find("engine-missing/fix-model").is_some());
+        assert!(rt.find("said/fix-model").is_some());
     }
     // One wrat can install: a button for that.
     for local in ["parakeet", "mlx"] {
@@ -554,7 +554,7 @@ fn a_missing_engine_has_a_button_that_fixes_it() {
         }
         rt.state.cfg.engine = local.into();
         click(&mut rt, "home");
-        assert!(rt.find("engine-missing/fix-install").is_some(), "{local}");
+        assert!(rt.find("said/fix-install").is_some(), "{local}");
     }
 }
 
@@ -788,6 +788,7 @@ fn folder_buttons_are_where_you_look() {
     // The tab reads the history from disk; this one is made up, after it.
     click(&mut rt, "history");
     rt.state.index = wrat_core::search::Index::build(vec![wrat_core::history::Entry {
+        before: None,
         text: "from a file".into(),
         timestamp: 0,
         engine: "mlx".into(),
@@ -835,6 +836,7 @@ fn with_history(texts: &[&str]) -> Runtime<Studio> {
             .iter()
             .enumerate()
             .map(|(i, t)| wrat_core::history::Entry {
+                before: None,
                 text: t.to_string(),
                 timestamp: now - (n - i as u64) * 60,
                 engine: "parakeet".into(),
@@ -849,6 +851,17 @@ fn with_history(texts: &[&str]) -> Runtime<Studio> {
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     rt
+}
+
+/// What the newest take of a made-up history was before clean-up.
+fn heard_as(rt: &mut Runtime<Studio>, raw: &str) {
+    let mut entries: Vec<_> = rt.state.index.newest().cloned().collect();
+    entries.reverse();
+    if let Some(last) = entries.last_mut() {
+        last.raw = Some(raw.into());
+    }
+    rt.state.index = Index::build(entries);
+    rt.state.research();
 }
 
 fn type_text(rt: &mut Runtime<Studio>, typed: &str) {
@@ -1557,6 +1570,25 @@ fn every_setup_step_fits_the_window() {
     }
 }
 
+/// In the smallest window the shortcut and the look are seen whole.
+#[test]
+fn the_shortcut_and_look_steps_fit_the_smallest_window() {
+    for mode in ["pill", "stage"] {
+        let mut rt = window_sized((600.0, 460.0));
+        rt.state.cfg.desk.mode = mode.into();
+        for step in [super::setup::KEYS, super::setup::LOOK] {
+            rt.update(|s, _| s.setup = Some(step));
+            settle(&mut rt);
+            let (page, _) = rt.presented(&format!("setup-step{step}")).expect("step");
+            let (footer, _) = rt.presented("setup-footer").expect("footer");
+            assert!(
+                page[1] >= 0.0 && page[1] + page[3] <= footer[1] + 0.5,
+                "step {step}, {mode}: {page:?} over {footer:?}"
+            );
+        }
+    }
+}
+
 fn reveal_rect(rt: &mut Runtime<Studio>, key: &str) -> ([f32; 4], f32) {
     reveal(rt, key);
     rt.presented(key).expect("presented")
@@ -1872,7 +1904,15 @@ fn every_control_on_every_page_has_a_name() {
         "replacements",
         "app-styles",
         "recordings",
+        "meeting-files",
     ];
+    rt.state.held.past = vec![super::meetings_page::Past {
+        path: "/tmp/a.md".into(),
+        title: "Release planning".into(),
+        when: "Today".into(),
+        says: String::new(),
+        summary: false,
+    }];
     let tabs = [
         Tab::Home,
         Tab::History,
@@ -1882,6 +1922,8 @@ fn every_control_on_every_page_has_a_name() {
         Tab::Cleanup,
         Tab::Access,
         Tab::About,
+        Tab::Meetings,
+        Tab::Notes,
     ];
     for tab in tabs {
         rt.update(|s, _| s.tab = tab);
@@ -2200,8 +2242,7 @@ fn the_shortcuts_and_look_cards_fit_the_page() {
 fn terminal_style_shortcuts_cycle_views_palettes_modes_tabs_and_history() {
     COPIED.lock().unwrap().clear();
     let mut rt = with_history(&["first take", "second take", "cleaned latest take"]);
-    rt.state.status.last = Some("cleaned latest take".into());
-    rt.state.status.raw = Some("um cleaned latest take".into());
+    heard_as(&mut rt, "um cleaned latest take");
     rt.invalidate();
     rt.frame(1.0 / 60.0);
 
@@ -2240,19 +2281,20 @@ fn terminal_style_shortcuts_cycle_views_palettes_modes_tabs_and_history() {
     press(&mut rt, Key::Text("u".into()), Mods::default());
     assert!(!rt.state.show_raw);
 
-    // Cmd+1..Cmd+8 switch sidebar tabs
+    // Cmd+1..Cmd+9 switch pages, in the sidebar's order
     let cmd = Mods {
         cmd: true,
         ..Mods::default()
     };
     for (digit, expected) in [
         ('2', Tab::History),
-        ('3', Tab::Look),
-        ('4', Tab::Engine),
-        ('5', Tab::Shortcuts),
-        ('6', Tab::Cleanup),
-        ('7', Tab::Access),
-        ('8', Tab::About),
+        ('3', Tab::Meetings),
+        ('4', Tab::Notes),
+        ('5', Tab::Look),
+        ('6', Tab::Engine),
+        ('7', Tab::Shortcuts),
+        ('8', Tab::Cleanup),
+        ('9', Tab::Access),
         ('1', Tab::Home),
     ] {
         press(&mut rt, Key::Command(digit), cmd);
@@ -2291,8 +2333,10 @@ fn dictation_stats_and_raw_toggle_work_on_home_and_history() {
         "hello world from wrat",
         "this is a second dictation take with ten total words",
     ]);
-    rt.state.status.last = Some("this is a second dictation take with ten total words".into());
-    rt.state.status.raw = Some("um this is a second dictation take with ten total words".into());
+    heard_as(
+        &mut rt,
+        "um this is a second dictation take with ten total words",
+    );
     rt.state.status.seconds = 4.0;
     rt.invalidate();
     rt.frame(1.0 / 60.0);
@@ -2402,6 +2446,8 @@ fn all_pages_fit_compact_600x460_window() {
     for tab in [
         "home",
         "history",
+        "meetings",
+        "notes",
         "look",
         "engine",
         "shortcuts",
@@ -2533,27 +2579,336 @@ fn examples_add_to_the_instructions() {
     assert_eq!(rt.state.instructions.text, rt.state.cfg.polish.instructions);
 }
 
-/// "Rewrite as" shows its version beside the others, copies it, and is put
-/// away by the next take.
-#[test]
-fn a_take_rewritten_is_a_version_of_it() {
-    COPIED.lock().unwrap().clear();
-    let mut rt = with_history(&["one"]);
-    rt.state.status.last = Some("One.".into());
-    rt.state.rewrite = Some(home::Rewrite {
-        style: "email",
-        of: "One.".into(),
-        text: Some(Ok("Hello, one.".into())),
-    });
-    rt.state.show_rewrite = true;
+/// Everything the page says, as a screen reader would hear it.
+fn on_page(rt: &Runtime<Studio>) -> Vec<String> {
+    fn walk(v: &serde_json::Value, all: &mut Vec<String>) {
+        for key in ["name", "value"] {
+            all.extend(v[key].as_str().map(str::to_string));
+        }
+        for c in v["children"].as_array().into_iter().flatten() {
+            walk(c, all);
+        }
+    }
+    let mut all = Vec::new();
+    walk(&rt.accessibility_json(), &mut all);
+    all
+}
+
+/// These entries in the scratch history, on disk, and read from there.
+fn history_on_disk(rt: &mut Runtime<Studio>, entries: &[wrat_core::history::Entry]) {
+    if let Some(path) = wrat_core::history::file_path() {
+        let _ = std::fs::remove_file(path);
+    }
+    for e in entries {
+        wrat_core::history::append(e);
+    }
+    rt.state.index = Index::new();
+    rt.state.refresh_history();
+    rt.state.copy = fake_copy;
+    settle(rt);
+}
+
+/// A few frames, for what was set on the state to show.
+fn settle(rt: &mut Runtime<Studio>) {
     rt.invalidate();
-    rt.frame(1.0 / 60.0);
-    assert!(rt.find("version-control/segments/again").is_some());
-    click(&mut rt, "copy-last");
-    click(&mut rt, "version-control/segments/clean");
-    click(&mut rt, "copy-last");
-    assert_eq!(*COPIED.lock().unwrap(), ["Hello, one.", "One."]);
-    rt.state.status.last = Some("Two.".into());
-    rt.state.show_rewrite = true;
-    assert_eq!(rt.state.last_shown().as_deref(), Some("Two."));
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn take(ago: u64, text: &str, raw: Option<&str>) -> wrat_core::history::Entry {
+    wrat_core::history::Entry {
+        text: text.into(),
+        raw: raw.map(str::to_string),
+        timestamp: search::now() - ago,
+        engine: "parakeet".into(),
+        ..Default::default()
+    }
+}
+
+/// A rewrite takes the place of the words it was made from, on Dictate and
+/// in the history alike, and can be undone back to what was said.
+#[test]
+fn a_take_is_rewritten_in_place_and_back() {
+    let mut rt = window();
+    let said = take(5, "Tuesday at three.", Some("um tuesday at three"));
+    history_on_disk(&mut rt, &[take(90, "One.", None), said.clone()]);
+    // Without a backend the menu leads to where one is set up.
+    click(&mut rt, "rewrite-as");
+    let menu = opened(&rt, "rewrite-as");
+    assert!(menu.find("wrat:setup").is_some() && menu.find("email").is_none());
+    pick(&mut rt, "wrat:undo");
+    assert_eq!(
+        rt.state.last_shown().as_deref(),
+        Some("um tuesday at three")
+    );
+    click(&mut rt, "rewrite-as");
+    pick(&mut rt, "wrat:undo");
+    assert_eq!(rt.state.last_shown().as_deref(), Some("Tuesday at three."));
+
+    rt.state.cfg.polish.backend = "ollama".into();
+    let old = rt.state.latest().cloned().unwrap();
+    rt.state
+        .rewrote(&old, Ok("Hello,\nTuesday at three.\nSam".into()));
+    settle(&mut rt);
+    let on_disk = wrat_core::history::last().unwrap();
+    assert_eq!(on_disk.text, "Hello,\nTuesday at three.\nSam");
+    assert_eq!(on_disk.raw.as_deref(), Some("um tuesday at three"));
+    assert_eq!(rt.state.index.len(), 2);
+
+    // The same menu in the history, and what went wrong under the words.
+    click(&mut rt, "history");
+    let id = rt.state.hits.ids[0];
+    let button = format!("entry0/actions/again{id}");
+    click(&mut rt, &button);
+    assert!(opened(&rt, &button).find("email").is_some());
+    pick(&mut rt, "wrat:undo");
+    assert_eq!(
+        wrat_core::history::last().unwrap().text,
+        "Tuesday at three."
+    );
+    let old = rt.state.latest().cloned().unwrap();
+    rt.state.rewrote(&old, Err("ollama is not running".into()));
+    settle(&mut rt);
+    assert!(on_page(&rt).contains(&"Ollama is not running".to_string()));
+
+    // Said in words what to change.
+    click(&mut rt, &button);
+    pick(&mut rt, "wrat:say");
+    click(&mut rt, "wish");
+    type_text(&mut rt, "shorter");
+    assert!(rt.state.typing());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(rt.state.rewriting(&old) && rt.find("wish").is_none());
+    assert_eq!(rt.state.copied, None, "the row under it was not pressed");
+}
+
+/// Every button on the Meetings page asks the session for what it says, and
+/// throwing a recording away asks first.
+#[test]
+fn a_meeting_is_run_from_its_page() {
+    use crate::session::{Ask, Recording, Waiting, WriteUp};
+    let (mut rt, rx) = listening();
+    let asks = |rx: &std::sync::mpsc::Receiver<Cmd>| -> Vec<Ask> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                Cmd::Meeting(ask) if !matches!(ask, Ask::Watch(_)) => Some(ask),
+                _ => None,
+            })
+            .collect()
+    };
+    click(&mut rt, "meetings");
+    assert!(on_page(&rt).contains(&"Audio and text stay on this Mac".to_string()));
+    click(&mut rt, "start-meeting");
+    assert_eq!(asks(&rx), [Ask::Start]);
+
+    let mut status = Status::default();
+    status.meetings.recording = Some(Recording {
+        paused: false,
+        seconds: 3,
+        problem: None,
+        listening: true,
+    });
+    rt.state.set_status(status.clone());
+    settle(&mut rt);
+    click(&mut rt, "pause-meeting");
+    click(&mut rt, "discard-meeting");
+    assert_eq!(asks(&rx), [Ask::Pause], "it only asks");
+    click(&mut rt, "discard-no");
+    click(&mut rt, "discard-meeting");
+    click(&mut rt, "discard-yes");
+    click(&mut rt, "finish-meeting");
+    assert_eq!(asks(&rx), [Ask::Discard, Ask::Finish]);
+
+    status.meetings.recording = None;
+    status.meetings.writing = vec![WriteUp {
+        percent: 40,
+        summarising: false,
+    }];
+    status.meetings.unfinished = vec![Waiting {
+        started: 1_796_000_000,
+        seconds: 1900.0,
+    }];
+    rt.state.set_status(status);
+    settle(&mut rt);
+    assert!(on_page(&rt).contains(&"40%".to_string()));
+    click(&mut rt, "write-up");
+    click(&mut rt, "drop");
+    click(&mut rt, "drop-yes");
+    assert_eq!(
+        asks(&rx),
+        [
+            Ask::FinishUnfinished(1_796_000_000),
+            Ask::DiscardUnfinished(1_796_000_000)
+        ]
+    );
+}
+
+/// The meetings in the folder are listed, and one without a summary offers
+/// it, saying who would read the text.
+#[test]
+fn past_meetings_come_from_their_files() {
+    let mut rt = window();
+    let dir = std::env::temp_dir().join(format!("wrat-past-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("2026-12-03 10.30 Release planning.md"),
+        "# Release planning\n\nLength 32:10\n\n## Summary\n\n- Publish on Monday\n\n## Transcript\n\n**You** 0:00 Hello.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("2026-12-04 14.05.md"),
+        "# Meeting, 4 December 2026, 14:05\n\nLength 1:05\n\n## Transcript\n\n**You** 0:00 Hello.\n",
+    )
+    .unwrap();
+    rt.state.cfg.meetings.dir = dir.display().to_string();
+    click(&mut rt, "meetings");
+    let shown = on_page(&rt);
+    for words in ["Release planning", "Publish on Monday", "Meeting", "Hello."] {
+        assert!(shown.contains(&words.to_string()), "{words}: {shown:?}");
+    }
+    assert!(rt.find("meeting0/actions/sum-up").is_none(), "no backend");
+    rt.state.cfg.polish.backend = "groq".into();
+    settle(&mut rt);
+    assert!(on_page(&rt).contains(&"Write a summary with Groq".to_string()));
+    assert!(rt.find("meeting1/actions/sum-up").is_none(), "it has one");
+    // The setting says who gets the text when it is sent unasked.
+    unfold(&mut rt, "meeting-files");
+    click(&mut rt, "summary-when-control/segments/always");
+    assert_eq!(
+        rt.state.cfg.meetings.summary,
+        wrat_core::config::Summary::Always
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Notes: one file or one a day, and today's show.
+#[test]
+fn the_notes_page_reads_todays_file() {
+    let (mut rt, rx) = listening();
+    let dir = std::env::temp_dir().join(format!("wrat-notes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    rt.state.cfg.notes.path = dir.join("Ideas.md").display().to_string();
+    click(&mut rt, "notes");
+    assert!(on_page(&rt).contains(&"No notes today".to_string()));
+    assert!(rt.find("note-open").is_none(), "there is no file yet");
+    click(&mut rt, "take-note");
+    assert!(
+        rx.try_iter()
+            .any(|c| matches!(c, Cmd::Fired(hotkeys::Fired::Press(Some(hotkeys::NOTE)))))
+    );
+    wrat_core::notes::append(&rt.state.cfg, "Buy lamp oil.").unwrap();
+    let status = Status {
+        noted: Some("Ideas.md".into()),
+        ..Status::default()
+    };
+    rt.state.set_status(status);
+    settle(&mut rt);
+    assert!(on_page(&rt).contains(&"Buy lamp oil.".to_string()));
+    assert!(rt.find("note-open").is_some());
+    // A file each day, and back to the one from before.
+    click(&mut rt, "note-dated");
+    assert!(rt.state.cfg.notes.path.ends_with("/%Y-%m-%d.md"));
+    assert!(rt.state.today.is_empty());
+    click(&mut rt, "note-dated");
+    assert!(rt.state.cfg.notes.path.ends_with("/Ideas.md"));
+    assert_eq!(rt.state.today.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A transcribed file is saved as what is picked.
+#[test]
+fn a_files_words_are_saved_as_subtitles() {
+    let (mut rt, rx) = listening();
+    let mut file = take(5, "Good morning.", None);
+    file.audio = Some("/tmp/Lecture 4.mp4".into());
+    history_on_disk(&mut rt, &[file]);
+    click(&mut rt, "file-as-control/segments/vtt");
+    assert!(
+        on_page(&rt)
+            .iter()
+            .any(|t| t.ends_with("Transcribes the file again")),
+        "its times are not known"
+    );
+    rt.state.status.timed = Some("/tmp/Lecture 4.mp4".into());
+    settle(&mut rt);
+    click(&mut rt, "save-beside");
+    let save = rx
+        .try_iter()
+        .find_map(|c| match c {
+            Cmd::SaveFile(save) => Some(save),
+            _ => None,
+        })
+        .expect("nothing was sent");
+    assert_eq!(save.format, wrat_core::segments::Format::Vtt);
+    assert_eq!(
+        (save.path.to_str(), save.to),
+        (Some("/tmp/Lecture 4.mp4"), None)
+    );
+    rt.state.status.saved = Some("/tmp/Lecture 4.vtt".into());
+    settle(&mut rt);
+    assert!(on_page(&rt).contains(&"Saved as Lecture 4.vtt".to_string()));
+}
+
+/// What can be said, live words and the three newer shortcuts are switches
+/// and rows like the others.
+#[test]
+fn commands_live_words_and_the_newer_shortcuts_are_settings() {
+    let mut rt = window();
+    click(&mut rt, "shortcuts");
+    for i in 6..9 {
+        reveal(&mut rt, &format!("recorder{i}"));
+    }
+    let names: Vec<&str> = SLOTS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, crate::sheet::GLOBAL, "the sheet has the same names");
+    *rt.state.slot_mut(7) = Some("ctrl+alt+v".into());
+    assert_eq!(
+        rt.state.cfg.hotkey_paste_last.as_deref(),
+        Some("ctrl+alt+v")
+    );
+    click(&mut rt, "commands-send");
+    assert!(rt.state.cfg.commands.send);
+    click(&mut rt, "commands-on");
+    assert!(!rt.state.cfg.commands.on && rt.find("commands-send").is_none());
+    click(&mut rt, "look");
+    click(&mut rt, "live-words");
+    assert!(!rt.state.cfg.live_words);
+}
+
+/// What failed is a press away from another try.
+#[test]
+fn a_failed_file_can_be_tried_again_from_the_page() {
+    let (mut rt, rx) = listening();
+    rt.state.status.file_problem = Some("talk.m4a: dns error".into());
+    rt.state.status.retry = Some("talk.m4a".into());
+    settle(&mut rt);
+    click(&mut rt, "try-again");
+    assert!(rx.try_iter().any(|c| matches!(c, Cmd::Retry)));
+}
+
+/// Long names and long words stay inside the smallest window, and a row's
+/// buttons never take the room of its title.
+#[test]
+fn long_words_and_names_stay_in_the_smallest_window() {
+    let word = "Muvaffakiyetsizleştiricileştiriveremeyebileceklerimizdenmişsinizcesine";
+    let mut rt = with_history(&[word]);
+    rt.set_viewport((600.0, 460.0), 2.0);
+    rt.update(|s, _| s.tab = Tab::History);
+    settle(&mut rt);
+    let (at, _) = rt.presented("text").expect("the words");
+    assert!(at[0] + at[2] <= 600.0 && at[3] >= 40.0, "{at:?}");
+
+    rt.update(|s, _| {
+        s.cfg.polish.backend = "openrouter".into();
+        s.held.past = vec![super::meetings_page::Past {
+            title: "Vierteljährliche Geschwindigkeitsüberprüfung".into(),
+            when: "Yesterday 14:00, 2 h 4 min".into(),
+            ..Default::default()
+        }];
+        s.tab = Tab::Meetings;
+    });
+    settle(&mut rt);
+    let (name, _) = rt.presented("name").expect("the title");
+    assert!(name[2] > 90.0, "{name:?}");
 }

@@ -8,8 +8,8 @@ use crate::session::{Cmd, FileStage, PREVIEW, Phase, Status};
 use crate::viz;
 use rune::tok::{self, TextStyle, Theme, motion, radius, space, type_};
 use rune::{
-    Color, Cx, El, Key, KeyEvent, Pixels, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, row, text,
-    text_input,
+    Color, Cx, El, Key, KeyEvent, Pixels, PopupItem, PopupMenu, ScrollSpec, TextEdit, Tx, col, el,
+    row, text, text_input,
 };
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -32,10 +32,13 @@ mod home;
 mod icons;
 pub mod login;
 mod look;
+mod meetings_page;
 mod meter;
 pub mod models;
+mod notes_page;
 mod permissions;
 mod recorder;
+mod rewrite;
 pub mod setup;
 mod shortcuts;
 mod speech;
@@ -64,7 +67,6 @@ pub enum Tab {
     Shortcuts,
     Cleanup,
     Access,
-    /// Not reachable yet: laid out for what the core is about to gain.
     Meetings,
     Notes,
     /// At the bottom of the sidebar, apart from the others.
@@ -74,9 +76,11 @@ pub enum Tab {
 /// A page's place in the sidebar: its key, its name and its drawing.
 type Nav = (Tab, &'static str, &'static str, &'static rune::Icon);
 
-const TABS: [Nav; 7] = [
+const TABS: [Nav; 9] = [
     (Tab::Home, "home", "Dictate", &icons::MIC),
     (Tab::History, "history", "History", &icons::CLOCK),
+    (Tab::Meetings, "meetings", "Meetings", &icons::PEOPLE),
+    (Tab::Notes, "notes", "Notes", &icons::BUBBLE),
     (Tab::Look, "look", "Look", &icons::LOOK),
     (Tab::Engine, "engine", "Speech", &icons::SPEECH),
     (Tab::Shortcuts, "shortcuts", "Shortcuts", &icons::KEYS),
@@ -85,13 +89,19 @@ const TABS: [Nav; 7] = [
 ];
 
 /// The hotkeys, in config order.
-const SLOTS: [(&str, &str); 6] = [
+const SLOTS: [(&str, &str); 9] = [
     ("Dictate", "Start and stop from any app"),
     ("Dictate system audio", "What the computer is playing"),
     ("Dictate mic + system", "Both at once"),
     ("Edit selection", "Say how to change the selected text"),
     ("Search history", "Opens History, ready to type"),
     ("Show shortcuts", "Lists every shortcut"),
+    ("Take a note", "Goes to the notes file, and is not pasted"),
+    (
+        "Paste the last take",
+        "Once more, wherever you are typing now",
+    ),
+    ("Start or finish a meeting", "Records you and the call"),
 ];
 
 /// Push the look to the capsule and the menu after a change.
@@ -107,10 +117,7 @@ pub(super) fn slot_title(i: usize) -> &'static str {
     if i < TAKE {
         SLOTS[i].0
     } else {
-        match hotkeys::TAKE_KEYS[i - TAKE].2 {
-            "Open wrat" => "Open Wrat",
-            title => title,
-        }
+        hotkeys::TAKE_KEYS[i - TAKE].2
     }
 }
 
@@ -248,17 +255,24 @@ pub struct Studio {
     /// Each view as a small picture, and the palette they are drawn in.
     pub thumbs: Vec<(&'static str, Pixels)>,
     thumbs_in: String,
-    /// The last take written again in another style, and which of its
-    /// versions shows.
-    pub rewrite: Option<home::Rewrite>,
-    pub show_rewrite: bool,
-    /// A preview of pages that are laid out but not wired yet: which.
-    pub later: Option<String>,
+    /// The take being written again, the one that is being asked about, and
+    /// what is typed there.
+    pub again: Option<rewrite::Again>,
+    asking: Option<rewrite::Which>,
+    wish: TextEdit,
+    /// What a transcribed file is to be saved as, see `segments::Format`.
+    save_as: &'static str,
+    /// The meetings that were, and what is going on with them.
+    pub held: meetings_page::Held,
+    /// Today's notes, newest first: the time and the words.
+    pub today: Vec<(String, String)>,
+    /// The notes file from before there was one for each day.
+    one_file: Option<String>,
 }
 
 fn system_access() -> (State, bool) {
     // A scripted run asks nothing of the system.
-    if crate::session::stand_in_words().is_some() {
+    if crate::session::scripted() {
         return (State::Allowed, true);
     }
     (access::microphone(), access::accessibility())
@@ -346,9 +360,13 @@ impl Studio {
             sampled: String::new(),
             thumbs: Vec::new(),
             thumbs_in: String::new(),
-            rewrite: None,
-            show_rewrite: false,
-            later: None,
+            again: None,
+            asking: None,
+            wish: TextEdit::new(""),
+            save_as: "srt",
+            held: Default::default(),
+            today: Vec::new(),
+            one_file: None,
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.edit_paint(0);
@@ -427,6 +445,14 @@ impl Studio {
         // Walked away mid-recording: the shortcuts work again.
         self.end_capture();
         self.note.clear();
+        self.asking = None;
+        (self.held.discarding, self.held.dropping) = (false, None);
+        if tab == Tab::Meetings {
+            self.load_meetings();
+        }
+        if tab == Tab::Notes {
+            self.load_notes();
+        }
         if tab == Tab::History {
             self.refresh_history();
             self.usage = history::recordings_usage();
@@ -508,26 +534,13 @@ impl Studio {
         }
     }
 
-    /// Whether this history entry has a raw (pre-cleanup) version from the
-    /// current session's latest take.
-    pub(super) fn entry_raw<'a>(&'a self, entry: &history::Entry) -> Option<&'a str> {
-        let raw = self.status.raw.as_deref()?;
-        if self.status.last.as_deref() == Some(entry.text.as_str()) {
-            Some(raw)
-        } else {
-            None
+    /// The text shown and copied for a history entry: as it was heard when
+    /// `show_raw` is on and that is known.
+    pub(super) fn entry_text<'a>(&self, entry: &'a history::Entry) -> &'a str {
+        match &entry.raw {
+            Some(raw) if self.show_raw => raw,
+            _ => &entry.text,
         }
-    }
-
-    /// The text shown and copied for a history entry (raw when `show_raw` is on
-    /// and a raw version is available for that entry).
-    pub(super) fn entry_text<'a>(&'a self, entry: &'a history::Entry) -> &'a str {
-        if self.show_raw
-            && let Some(raw) = self.entry_raw(entry)
-        {
-            return raw;
-        }
-        &entry.text
     }
 
     pub fn copy_entry(&mut self, id: u32) {
@@ -554,6 +567,7 @@ impl Studio {
             || self.word.focused
             || self.say.focused
             || self.says.focused
+            || self.wish.focused
             || self.app_notes.iter().any(|e| e.focused)
     }
 
@@ -604,36 +618,24 @@ impl Studio {
         self.changed();
     }
 
-    /// What was last taken: in this session, or before it.
-    pub(super) fn latest(&self) -> Option<&str> {
-        let now = self.status.last.as_deref();
-        now.or_else(|| self.index.newest().next().map(|e| e.text.as_str()))
+    /// What was last taken, in this session or before it: the newest entry
+    /// of the history, which a rewrite changes too.
+    pub(super) fn latest(&self) -> Option<&history::Entry> {
+        self.index.newest().next()
     }
 
-    /// The last take as it shows: rewritten, raw or clean.
+    /// The last take as it shows: raw or clean.
     pub(super) fn last_shown(&self) -> Option<String> {
-        let last = self.latest()?;
-        if self.show_rewrite
-            && let Some(again) = self.rewritten()
-        {
-            return Some(again.to_string());
+        match self.latest() {
+            Some(entry) => Some(self.entry_text(entry).to_string()),
+            // The history could not be written.
+            None => self.status.last.clone(),
         }
-        if self.show_raw
-            && let Some(raw) = &self.status.raw
-        {
-            return Some(raw.clone());
-        }
-        Some(last.to_string())
     }
 
-    /// Copy the latest transcript as it shows, falling
-    /// back to the newest history entry if no take ran in this session yet.
+    /// Copy the latest transcript as it shows.
     pub fn copy_latest(&mut self) {
-        let text = if let Some(shown) = self.last_shown() {
-            shown
-        } else if let Some(entry) = self.index.newest().next() {
-            entry.text.clone()
-        } else {
+        let Some(text) = self.last_shown() else {
             self.note = "Nothing to copy yet".into();
             return;
         };
@@ -648,7 +650,6 @@ impl Studio {
     /// Toggle Raw vs. Cleaned transcript view.
     pub fn toggle_raw(&mut self) {
         self.show_raw = !self.show_raw;
-        self.show_rewrite = false;
     }
 
     /// Unlock or lock dragging and resizing on the floating overlay.
@@ -690,6 +691,10 @@ impl Studio {
         self.send(Cmd::Preview(
             self.open && self.shown && self.focused && self.shows_graph(),
         ));
+        // Not only in front: the call is, while this is beside it.
+        self.send(Cmd::Meeting(crate::session::Ask::Watch(
+            self.open && self.shown && self.setup.is_none() && self.tab == Tab::Meetings,
+        )));
         self.sync_sample();
         self.sync_meter();
     }
@@ -847,10 +852,8 @@ impl Studio {
                 }
                 self.listener = Some(listener);
             }
-            Err(e) if self.cfg.hotkeys().is_empty() => {
-                let _ = e;
-                self.note = "No shortcut set".into();
-            }
+            // The Dictate page has a button for that.
+            Err(_) if self.cfg.hotkeys().is_empty() => {}
             Err(e) => self.note = e,
         }
         if self.listener.is_none() {
@@ -864,7 +867,24 @@ impl Studio {
     /// never stand in the way of typing outside a take.
     pub fn set_status(&mut self, status: Status) {
         let was = self.status.phase == Phase::Recording;
+        let written = status.meetings.last != self.status.meetings.last;
+        let noted = status.noted.is_some() && status.noted != self.status.noted;
+        let meeting = |s: &Status| s.meetings.recording.is_some();
+        if let Some(tray) = &self.tray
+            && meeting(&status) != meeting(&self.status)
+        {
+            tray.set_meeting(meeting(&status));
+        }
+        if !meeting(&status) {
+            self.held.discarding = false;
+        }
         self.status = status;
+        if written && self.tab == Tab::Meetings {
+            self.load_meetings();
+        }
+        if noted && self.tab == Tab::Notes {
+            self.load_notes();
+        }
         if was != (self.status.phase == Phase::Recording) {
             self.arm_take_keys();
         }
@@ -947,6 +967,9 @@ impl Studio {
             3 => &self.cfg.hotkey_command,
             4 => &self.cfg.hotkey_search,
             5 => &self.cfg.hotkey_sheet,
+            6 => &self.cfg.hotkey_note,
+            7 => &self.cfg.hotkey_paste_last,
+            8 => &self.cfg.hotkey_meeting,
             i if i >= TAKE => self
                 .cfg
                 .take_keys
@@ -962,6 +985,9 @@ impl Studio {
             3 => &mut self.cfg.hotkey_command,
             4 => &mut self.cfg.hotkey_search,
             5 => &mut self.cfg.hotkey_sheet,
+            6 => &mut self.cfg.hotkey_note,
+            7 => &mut self.cfg.hotkey_paste_last,
+            8 => &mut self.cfg.hotkey_meeting,
             i if i >= TAKE => self
                 .cfg
                 .take_keys
@@ -1105,8 +1131,10 @@ pub fn open_settings(cfg: &mut Config) {
 struct Ink {
     /// Points. How wide the page's content is.
     w: f32,
-    /// The window is big enough for the setup to be drawn larger.
+    /// The window is big enough for the setup to be drawn larger, or so low
+    /// that it has to be drawn closer together.
     roomy: bool,
+    tight: bool,
     t: Theme,
     accent: Color,
     /// The accent as text or a drawing on the page: dark enough on white,
@@ -1141,6 +1169,7 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let p = Ink {
         w: (window - SIDEBAR_W - 2.0 * PAGE_PAD).min(PAGE_W),
         roomy: window >= 1000.0 && tall >= 760.0,
+        tight: tall < 540.0,
         t,
         accent: srgb(accent),
         tint: readable(srgb(accent), dark),
@@ -1163,8 +1192,8 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         Tab::Cleanup => cleanup(s, p),
         Tab::Access => access_page(s, p),
         Tab::About => about(s, p),
-        Tab::Meetings => demo::meetings(s, p),
-        Tab::Notes => demo::notes_page(s, p),
+        Tab::Meetings => meetings_page::meetings_page(s, p),
+        Tab::Notes => notes_page::notes_page(s, p),
     };
     row()
         .key("window")
@@ -1234,7 +1263,7 @@ fn nav_item(s: &Studio, p: Ink, nav: Nav, mark: Option<(&str, Color)>) -> El {
         .checked(on)
         .focusable(true)
         .hover_group()
-        .h(if s.later.is_some() { 29.0 } else { 32.0 })
+        .h(29.0)
         .px(9.0)
         .gap(9.0)
         .center_y()
@@ -1268,17 +1297,15 @@ fn nav_item(s: &Studio, p: Ink, nav: Nav, mark: Option<(&str, Color)>) -> El {
 fn sidebar(s: &Studio, p: Ink) -> El {
     let t = p.t;
     let missing = !s.access_missing().is_empty();
+    let meeting = &s.status.meetings.recording;
     let mut nav = col().key("nav").role("list").gap(2.0);
     for item in TABS {
-        let mark = (item.0 == Tab::Access && missing)
-            .then(|| ("something is not allowed yet", controls::amber(p)));
+        let mark = match item.0 {
+            Tab::Access if missing => Some(("something is not allowed yet", controls::amber(p))),
+            Tab::Meetings if meeting.is_some() => Some(("one is being recorded", controls::red(p))),
+            _ => None,
+        };
         nav = nav.child(nav_item(s, p, item, mark));
-        // After History, once core can do them; until then in previews only.
-        if item.0 == Tab::History && s.later.is_some() {
-            for page in demo::LATER {
-                nav = nav.child(nav_item(s, p, page, None));
-            }
-        }
     }
     let newer = s.update.newer().is_some();
     let (dot, state) = match &s.status.phase {
@@ -1286,6 +1313,13 @@ fn sidebar(s: &Studio, p: Ink) -> El {
         Phase::Transcribing { .. } => (p.accent, "Transcribing".to_string()),
         Phase::Failed(_) => (controls::amber(p), "Last take failed".to_string()),
         _ if s.status.file.is_some() => (p.accent, "Transcribing a file".to_string()),
+        _ if meeting.as_ref().is_some_and(|m| m.paused) => {
+            (t.control_off, "Meeting paused".to_string())
+        }
+        _ if meeting.is_some() => (controls::red(p), "In a meeting".to_string()),
+        _ if !s.status.meetings.writing.is_empty() => {
+            (p.accent, "Writing up a meeting".to_string())
+        }
         _ => (controls::green(p), "Ready".to_string()),
     };
     col()
