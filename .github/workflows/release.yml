@@ -8,6 +8,8 @@ name: release
 # Developer ID, notarized and stapled, so it opens anywhere and can update
 # itself. Without them it is signed ad hoc: it runs on the machine that
 # allows it by hand, and its update check only points to the download page.
+#
+# The app is tried out before it is packed (scripts/ci/check-bundle.sh).
 on:
   push:
     tags: ["v*"]
@@ -20,7 +22,7 @@ on:
         description: "Bundle pinned Apache-2.0 Cactus Whistle binary and weights"
         type: boolean
         required: false
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -92,17 +94,11 @@ jobs:
             export WRAT_SIGN_ID=-
           fi
           ./bundle.sh
-          if [ "$WRAT_BUNDLE_WHISTLE" = "1" ]; then
-            test -x target/bundle/Wrat.app/Contents/Resources/whistle/cactus
-            test -f target/bundle/Wrat.app/Contents/Resources/whistle/whistle.cact
-            grep -q "Cactus Whistle" target/bundle/Wrat.app/Contents/Resources/THIRD-PARTY-LICENSES.txt
-          fi
-          codesign --verify --deep --strict target/bundle/Wrat.app
           codesign -dv --verbose=2 target/bundle/Wrat.app 2>&1 | grep -E '^(Identifier|TeamIdentifier|Authority|Runtime)'
-          plutil -extract CFBundleShortVersionString raw target/bundle/Wrat.app/Contents/Info.plist | grep -qx "$VERSION"
           if [ "$SIGNED" = yes ]; then
             codesign -dv target/bundle/Wrat.app 2>&1 | grep -q '^TeamIdentifier=[A-Z0-9]' || { echo "::error::not signed with the Developer ID"; exit 1; }
           fi
+          scripts/ci/check-bundle.sh target/bundle/Wrat.app "$VERSION"
       - name: Notarize and staple the app
         if: steps.cert.outputs.signed == 'yes'
         env:

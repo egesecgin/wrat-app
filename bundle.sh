@@ -215,6 +215,7 @@ if [ "${1:-}" = "--install" ]; then
     echo "installed to ~/Applications/Wrat.app: open it from Spotlight"
 fi
 if [ "${1:-}" = "--dmg" ]; then
+    scripts/ci/check-bundle.sh "$APP" "$VERSION"
     STAGE=target/bundle/dmg
     rm -rf "$STAGE" target/bundle/Wrat.dmg
     mkdir -p "$STAGE"
