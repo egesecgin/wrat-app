@@ -796,6 +796,44 @@ pub fn render_on(
     c.to_rgba()
 }
 
+/// Two signals side by side in one image, mic on the left and system audio on
+/// the right. They meet in the middle: the right one is mirrored, so both
+/// are newest (or lowest) where they touch.
+pub fn render_pair(
+    c: &mut Canvas,
+    view: &str,
+    signals: &[Signal; 2],
+    pal: &Palette,
+    w: usize,
+    h: usize,
+    scale: f32,
+) -> Vec<u8> {
+    let half = (w / 2).max(1);
+    let left = render_on(c, view, &signals[0], pal, half, h, scale);
+    let right = render_on(c, view, &signals[1], pal, half, h, scale);
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let row = &mut out[y * w * 4..(y + 1) * w * 4];
+        let from = y * half * 4..(y + 1) * half * 4;
+        row[..half * 4].copy_from_slice(&left[from.clone()]);
+        let mirrored = right[from].as_chunks::<4>().0.iter().rev();
+        let start = (w - half) * 4;
+        for (to, px) in row[start..].as_chunks_mut::<4>().0.iter_mut().zip(mirrored) {
+            *to = *px;
+        }
+        // Views that fill their half would meet in a hard line.
+        if matches!(view, "aura" | "plasma" | "waterfall") {
+            let reach = half / 7;
+            for x in half.saturating_sub(reach)..(w - half + reach).min(w) {
+                let off = (x as f32 + 0.5 - w as f32 / 2.0).abs() / reach.max(1) as f32;
+                let a = &mut row[x * 4 + 3];
+                *a = (*a as f32 * smooth(0.0, 1.0, off)) as u8;
+            }
+        }
+    }
+    out
+}
+
 /// Draw one frame of the celebration `fx` for a take that just landed.
 /// `progress` runs 0..1 over about 0.9 seconds: it opens from the middle,
 /// fills out, and is gone again by 1.0. `seed` varies the details, so two
@@ -1057,12 +1095,25 @@ fn done_spiral(c: &mut Canvas, d: &Done) {
     );
 }
 
+/// Whether this is the display, where a view runs to the edges of a card
+/// with words over its lower part, or a strip (the capsule, the main
+/// window's preview), where it has a frame of its own.
+fn on_card(c: &Canvas, scale: f32) -> bool {
+    c.h as f32 / scale >= 156.0
+}
+
 /// Loudness over time as a row of pills, newest on the right. The one you
 /// know from every voice memo, and still the clearest "it hears me".
 fn wave(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let (w, h) = (c.w as f32, c.h as f32);
-    let bar = (3.0 * scale).round().max(2.0);
-    let pitch = bar + (2.0 * scale).round().max(1.0);
+    let card = on_card(c, scale);
+    let (thick, gap, full) = if card {
+        (5.0, 3.5, h * 0.7)
+    } else {
+        (3.0, 2.0, h)
+    };
+    let bar = (thick * scale).round().max(2.0);
+    let pitch = bar + (gap * scale).round().max(1.0);
     let n = (w / pitch).ceil() as usize + 2;
     let min_h = bar;
     for i in 0..n {
@@ -1074,7 +1125,7 @@ fn wave(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         if right <= 0.0 {
             break;
         }
-        let tall = (min_h + v * (h - min_h)).min(h);
+        let tall = (min_h + v * (full - min_h)).min(h);
         let y0 = (h - tall) / 2.0;
         // Fade out toward the left edge, where the past scrolls away.
         let fade = smooth(0.0, w * 0.22, x0);
@@ -1102,8 +1153,14 @@ fn shape(band: f32) -> f32 {
 /// The spectrum as mirrored rounded bars, low notes on the left.
 fn bars(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let (w, h) = (c.w as f32, c.h as f32);
-    let bar = (4.0 * scale).round().max(2.0);
-    let pitch = bar + (2.0 * scale).round().max(1.0);
+    let card = on_card(c, scale);
+    let (thick, gap, full) = if card {
+        (6.0, 4.0, h * 0.72)
+    } else {
+        (4.0, 2.0, h)
+    };
+    let bar = (thick * scale).round().max(2.0);
+    let pitch = bar + (gap * scale).round().max(1.0);
     let n = ((w + pitch - bar) / pitch).floor().max(1.0) as usize;
     let left = (w - (n as f32 * pitch - (pitch - bar))) / 2.0;
     for i in 0..n {
@@ -1114,22 +1171,36 @@ fn bars(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         let v = shape(pick(&s.bands));
         let peak = shape(pick(&s.peaks));
         let x0 = left + i as f32 * pitch;
-        let tall = (bar + v * (h - bar)).min(h);
+        let tall = (bar + v * (full - bar)).min(h);
         let y0 = (h - tall) / 2.0;
         let top = rgb(pal.rgb(0.55 + 0.45 * v));
         let mid = rgb(pal.rgb(0.42 + 0.3 * v));
-        c.bar(x0, y0, x0 + bar, y0 + tall, bar / 2.0, 0.6 + 0.4 * v, |t| {
-            // Brightest at both ends, calmer through the middle.
-            let k = (t * 2.0 - 1.0).abs();
-            [
-                mid[0] + (top[0] - mid[0]) * k,
-                mid[1] + (top[1] - mid[1]) * k,
-                mid[2] + (top[2] - mid[2]) * k,
-            ]
-        });
+        // Out at the sides of a card, where nothing is said, they fade away.
+        let edge = if card {
+            smooth(0.0, w * 0.2, (x0 + bar / 2.0).min(w - x0 - bar / 2.0)).max(v)
+        } else {
+            1.0
+        };
+        c.bar(
+            x0,
+            y0,
+            x0 + bar,
+            y0 + tall,
+            bar / 2.0,
+            edge * (0.6 + 0.4 * v),
+            |t| {
+                // Brightest at both ends, calmer through the middle.
+                let k = (t * 2.0 - 1.0).abs();
+                [
+                    mid[0] + (top[0] - mid[0]) * k,
+                    mid[1] + (top[1] - mid[1]) * k,
+                    mid[2] + (top[2] - mid[2]) * k,
+                ]
+            },
+        );
         // Peak caps: a dot that hangs where the bar just was.
         if peak > v + 0.06 {
-            let reach = (bar + peak * (h - bar)).min(h) / 2.0;
+            let reach = (bar + peak * (full - bar)).min(h) / 2.0;
             let dot = rgb(pal.rgb(0.95));
             for sign in [-1.0f32, 1.0] {
                 let cy = h / 2.0 + sign * (reach - bar / 2.0);
@@ -1148,7 +1219,7 @@ fn bars(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
 }
 
 /// Three soft ribbons breathing with the low, middle and high of your voice.
-fn aura(c: &mut Canvas, s: &Signal, pal: &Palette, _scale: f32) {
+fn aura(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let (w, h) = (c.w, c.h as f32);
     let third = BANDS / 3;
     let energy = |k: usize| {
@@ -1160,14 +1231,18 @@ fn aura(c: &mut Canvas, s: &Signal, pal: &Palette, _scale: f32) {
         (energy(1), 1.7, -1.3, 0.68),
         (energy(2), 2.6, 1.9, 0.92),
     ];
+    let card = on_card(c, scale);
+    let (most, dense) = if card { (0.4, 0.34) } else { (0.5, 0.42) };
     for (k, (e, freq, speed, tone)) in layers.into_iter().enumerate() {
-        let amp = (0.16 + 0.8 * s.level_soft + 1.1 * shape(e + 0.2)).min(1.0) * h * 0.5;
+        let amp = (0.16 + 0.8 * s.level_soft + 1.1 * shape(e + 0.2)).min(1.0) * h * most;
         let color = rgb(pal.rgb(tone));
         let phase = s.t * speed + k as f32 * 2.1;
         for x in 0..w {
             let u = (x as f32 + 0.5) / w as f32;
             // Pinched at both ends so the ribbons live inside the capsule.
             let taper = (std::f32::consts::PI * u).sin().powf(1.3);
+            // On a card they come from beyond one side and leave past the other.
+            let taper = if card { 0.3 + 0.7 * taper } else { taper };
             let ripple = (u * freq * std::f32::consts::TAU + phase).sin() * 0.5
                 + (u * freq * 2.3 * std::f32::consts::TAU - phase * 1.4).sin() * 0.22;
             let reach = (0.5 + 0.7 * ripple.abs()) * amp * taper;
@@ -1179,7 +1254,7 @@ fn aura(c: &mut Canvas, s: &Signal, pal: &Palette, _scale: f32) {
                 let py = y as f32 + 0.5;
                 // Soft across its whole width, densest on the centre line.
                 let d = ((py - h / 2.0).abs() / reach).min(1.0);
-                c.glow(x, y, color, (1.0 - d * d) * 0.42);
+                c.glow(x, y, color, (1.0 - d * d) * dense);
             }
         }
     }
@@ -1195,21 +1270,29 @@ fn scope(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let span = (s.wave.len() - start).min(s.wave.len() / 2).max(2);
     // Normalise to the voice: a whisper and a shout both fill the height.
     let gain = 0.85 / (s.level_soft * s.level_soft * 1.4).max(0.02);
+    // Drawn this large the hiss would be all you see: averaged a little.
+    let card = on_card(c, scale);
+    let blur = if card { 21 } else { 1 };
+    let sample = |i: usize| {
+        let near = (i + blur).saturating_sub(blur / 2 + 1)..i + blur - blur / 2;
+        let n = near.len() as f32;
+        near.map(|k| s.wave[k.min(s.wave.len() - 1)]).sum::<f32>() / n
+    };
+    let tallest = (h / 2.0 - 2.0 * scale) * if card { 0.66 } else { 1.0 };
     let at = |x: usize| {
         let pos = x as f32 / w as f32 * (span - 1) as f32;
         let (i, f) = (start + pos as usize, pos.fract());
-        let a = s.wave[i.min(s.wave.len() - 1)];
-        let b = s.wave[(i + 1).min(s.wave.len() - 1)];
+        let (a, b) = (sample(i), sample(i + 1));
         let v = ((a + (b - a) * f) * gain).clamp(-1.0, 1.0);
         let taper = (std::f32::consts::PI * (x as f32 + 0.5) / w as f32)
             .sin()
             .powf(0.6);
-        h / 2.0 - v * taper * (h / 2.0 - 2.0 * scale)
+        h / 2.0 - v * taper * tallest
     };
     let core = rgb(pal.rgb(0.93));
     let halo = rgb(pal.rgb(0.62));
-    let thick = 0.9 * scale;
-    let reach = 5.0 * scale;
+    let (thick, reach) = if card { (1.2, 9.0) } else { (0.9, 5.0) };
+    let (thick, reach) = (thick * scale, reach * scale);
     let mut prev = at(0);
     for x in 0..w {
         let next = at(x + 1);
@@ -1239,6 +1322,15 @@ fn waterfall(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let (w, h) = (c.w, c.h);
     let step = (2.0 * scale).max(1.0);
     let used = (BANDS as f32 * 0.9) as usize;
+    let card = on_card(c, scale);
+    // A take's first moments fade in rather than start at a wall.
+    let begun = |back: usize| {
+        if s.water.len() < WATER_KEEP {
+            smooth(0.0, 14.0, (s.water.len() - back) as f32)
+        } else {
+            1.0
+        }
+    };
     for x in 0..w {
         let back = ((w - 1 - x) as f32 / step) as usize;
         let Some(col) = s
@@ -1249,8 +1341,14 @@ fn waterfall(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         else {
             continue;
         };
-        let fade = smooth(0.0, w as f32 * 0.15, x as f32);
+        let fade = smooth(0.0, w as f32 * 0.15, x as f32) * begun(back);
         for y in 0..h {
+            let fade = if card {
+                let v = (y as f32 + 0.5) / h as f32;
+                fade * smooth(0.0, 0.16, v) * smooth(1.0, 0.84, v)
+            } else {
+                fade
+            };
             let at = (1.0 - (y as f32 + 0.5) / h as f32) * (used - 1) as f32;
             let (lo, f) = (at as usize, at.fract());
             let v = col[lo] * (1.0 - f) + col[(lo + 1).min(BANDS - 1)] * f;
@@ -1270,19 +1368,28 @@ fn waterfall(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
 /// edges, nothing antialiased on purpose.
 fn pixel(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let (w, h) = (c.w as f32, c.h as f32);
-    let cell = (4.0 * scale).round().max(2.0);
-    let gap = scale.round().max(1.0);
+    let card = on_card(c, scale);
+    let cell = (if card { 7.0 * scale } else { 4.0 * scale })
+        .round()
+        .max(2.0);
+    let gap = (if card { 2.0 * scale } else { scale }).round().max(1.0);
     let pitch = cell + gap;
-    let cols = ((w + gap) / pitch).floor().max(1.0) as usize;
+    let mut cols = ((w + gap) / pitch).floor().max(1.0) as usize;
+    if card {
+        // One more, so the ones at the sides run off the card.
+        cols += 1;
+    }
     let rows = ((h + gap) / pitch).floor().max(1.0) as usize;
     let left = ((w - (cols as f32 * pitch - gap)) / 2.0).round();
     let top = ((h - (rows as f32 * pitch - gap)) / 2.0).round();
+    // How many rows a full band lights.
+    let most = rows as f32 * if card { 0.78 } else { 1.0 };
     for i in 0..cols {
         let at = i as f32 / cols as f32 * (BANDS as f32 * 0.86);
         let v = shape(s.bands[(at as usize).min(BANDS - 1)]);
         let peak = shape(s.peaks[(at as usize).min(BANDS - 1)]);
-        let lit = (v * rows as f32).round() as usize;
-        let cap = ((peak * rows as f32).round() as usize).min(rows);
+        let lit = (v * most).round() as usize;
+        let cap = ((peak * most).round() as usize).min(rows);
         for r in 0..rows {
             // Row 0 is the bottom one.
             let x0 = left + i as f32 * pitch;
@@ -1295,7 +1402,7 @@ fn pixel(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
                 ([1.0, 1.0, 1.0], 0.055)
             };
             for y in y0 as usize..((y0 + cell) as usize).min(c.h) {
-                for x in x0 as usize..((x0 + cell) as usize).min(c.w) {
+                for x in x0.max(0.0) as usize..((x0 + cell) as usize).min(c.w) {
                     c.over(x, y, color, a);
                 }
             }
@@ -1312,7 +1419,14 @@ fn ridge(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let rows = ((h / (5.5 * scale)) as usize).clamp(5, RIDGE_KEEP - 4);
     // The farthest row is drawn this much smaller than the front one.
     let small = 0.44f32;
-    let (front, back) = (h - 2.0 * scale, h * 0.3);
+    // On a card the front rows are past the bottom: it is a piece of
+    // something larger, with no edge of its own to see.
+    let front = if on_card(c, scale) {
+        h * 1.05
+    } else {
+        h - 2.0 * scale
+    };
+    let back = h * 0.3;
     let used = BANDS as f32 * 0.86 - 1.0;
     let half = 0.7 * scale;
     // The top of everything drawn so far, per column. Rows go front to back
@@ -1343,12 +1457,12 @@ fn ridge(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         for (k, v) in line.iter_mut().enumerate() {
             *v = data.and_then(|d| d.get(k)).map_or(0.0, |b| shape(*b));
         }
-        let inset = w as f32 * 0.2 * (1.0 - near);
+        let inset = w as f32 * (0.13 - 0.2 * near);
         let (xl, span) = (inset, (w as f32 - 2.0 * inset).max(1.0));
         let height = |x: f32| {
             let u = ((x - xl) / span).clamp(0.0, 1.0);
-            // Flat at both ends, as on the sleeve.
-            let taper = smooth(0.0, 0.14, u) * smooth(1.0, 0.86, u);
+            // Flat at both ends, as on the sleeve, and gone before them.
+            let taper = smooth(0.02, 0.2, u) * smooth(0.98, 0.8, u);
             (curve(&line, u * used).clamp(0.0, 1.0) * taper, taper)
         };
         let xa = xl.floor().max(0.0) as usize;
@@ -1367,8 +1481,8 @@ fn ridge(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
             *edge = top;
             let ink = lut.at(0.4 + 0.3 * near + 0.35 * v);
             let fill = lut.at(0.22 + 0.2 * near + 0.2 * v);
-            let ink_a = fade * (0.34 + 0.66 * v.sqrt()) * (0.25 + 0.75 * taper);
-            let fill_a = fade * (0.1 + 0.4 * v);
+            let ink_a = fade * (0.34 + 0.66 * v.sqrt()) * taper;
+            let fill_a = fade * (0.08 + 0.42 * v) * taper;
             for y in top.floor().max(0.0) as usize..(floor.ceil().max(0.0) as usize).min(c.h) {
                 let fy = y as f32;
                 // The share of this pixel between the line's top and the horizon.
@@ -1550,8 +1664,10 @@ fn swarm(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let lut = Lut::new(pal);
     let pad = 4.0 * scale;
     // The disc the particles live in becomes an ellipse on a wide canvas.
-    let ry = (h / 2.0 - pad).max(1.0);
-    let rx = (w / 2.0 - pad).clamp(1.0, ry * 6.0);
+    // On a card its rim is past the edges.
+    let past = if on_card(c, scale) { 1.14 } else { 1.0 };
+    let ry = (h / 2.0 * past - pad).max(1.0);
+    let rx = (w / 2.0 * past - pad).clamp(1.0, ry * 6.0);
     let n = crowd(c, scale, 350.0, MOTES).min(s.swarm.len());
     for (i, m) in s.swarm.iter().take(n).enumerate() {
         let at = [w / 2.0 + m.x * rx, h / 2.0 + m.y * ry];
@@ -1579,13 +1695,15 @@ fn plasma(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let (w, h) = (c.w as f32, c.h as f32);
     let unit = w.min(h);
     let lift = (0.55 + 0.55 * s.level_slow).min(1.0);
+    let card = on_card(c, scale);
+    let most = if card { 0.62 } else { 0.75 };
     // Dark parts of the field are also the clear ones, so what shows on the
     // panel behind is drifting light rather than a tinted sheet.
     let mut table = [[0.0f32; 4]; 256];
     for (i, e) in table.iter_mut().enumerate() {
         let heat = i as f32 / 255.0;
         let color = rgb(pal.rgb(0.14 + 0.84 * heat));
-        let a = 0.08 + 0.75 * smooth(0.0, 1.0, heat);
+        let a = 0.08 + most * smooth(0.0, 1.0, heat);
         *e = [color[0] * a, color[1] * a, color[2] * a, a];
     }
     let (p, k) = (s.swirl, 1.0 / unit);
@@ -1600,7 +1718,11 @@ fn plasma(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
                 + (v * 5.6 - p * 0.8).sin()
                 + ((u + v) * 4.0 + p * 1.4).sin()
                 + ((dx * dx + dy * dy).sqrt() * 9.0 - p * 2.6).sin();
-            let edge = smooth(0.0, mx, x.min(w - x)) * smooth(0.0, my, y.min(h - y));
+            let edge = if card {
+                1.0
+            } else {
+                smooth(0.0, mx, x.min(w - x)) * smooth(0.0, my, y.min(h - y))
+            };
             [smooth(0.18, 0.82, sum * 0.125 + 0.5) * lift, edge]
         },
         |v| {
