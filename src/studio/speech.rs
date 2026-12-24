@@ -330,7 +330,12 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
         }),
     ));
 
-    let says = format!("{}, {}", engine::label(&id), nice_name(&used.1));
+    let (by, what) = (engine::label(&id), nice_name(&used.1));
+    let says = if by == what {
+        what
+    } else {
+        format!("{by}, {what}")
+    };
     col()
         .key("speech")
         .gap(20.0)

@@ -283,7 +283,6 @@ fn style_cards(s: &Studio, p: Ink) -> El {
                     .key(format!("style-{id}"))
                     .role("radio")
                     .label(l.name)
-                    .help(l.blurb)
                     .checked(picked)
                     .focusable(true)
                     .min_w(0.0)

@@ -604,9 +604,15 @@ impl Studio {
         self.changed();
     }
 
+    /// What was last taken: in this session, or before it.
+    pub(super) fn latest(&self) -> Option<&str> {
+        let now = self.status.last.as_deref();
+        now.or_else(|| self.index.newest().next().map(|e| e.text.as_str()))
+    }
+
     /// The last take as it shows: rewritten, raw or clean.
     pub(super) fn last_shown(&self) -> Option<String> {
-        let last = self.status.last.as_ref()?;
+        let last = self.latest()?;
         if self.show_rewrite
             && let Some(again) = self.rewritten()
         {
@@ -617,7 +623,7 @@ impl Studio {
         {
             return Some(raw.clone());
         }
-        Some(last.clone())
+        Some(last.to_string())
     }
 
     /// Copy the latest transcript as it shows, falling

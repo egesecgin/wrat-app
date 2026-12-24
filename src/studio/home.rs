@@ -80,7 +80,7 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
     if let Some(warning) = &s.status.warning {
         page = page.child(banner(p, "warning", warning, amber(p)));
     }
-    page.child(match &s.status.last {
+    page.child(match s.latest() {
         Some(_) => last_take(s, p),
         None => text("Your last take shows here. Drop an audio or video file anywhere on this window to transcribe it.")
             .key("intro")
@@ -95,9 +95,9 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
 /// Where the words go, as one plain line.
 fn destination(cfg: &Config) -> String {
     match (cfg.auto_paste, cfg.keep_clipboard) {
-        (true, true) => "Pasted where you are typing",
-        (true, false) => "Pasted where you are typing, and copied",
-        (false, _) => "Copied to the clipboard",
+        (true, true) => "Words go where you are typing",
+        (true, false) => "Words go where you are typing, and to the clipboard",
+        (false, _) => "Words go to the clipboard",
     }
     .into()
 }
@@ -394,7 +394,7 @@ fn open_style_menu(s: &mut Studio, tx: &mut Tx) {
             (AS_SAID.to_string(), "As said".to_string()),
             (
                 MORE.to_string(),
-                "Styles need a rewrite, set it up…".to_string(),
+                "Set up the rewrite to use styles…".to_string(),
             ),
         ];
         tx.popup_menu(
@@ -620,7 +620,7 @@ fn last_take(s: &Studio, p: Ink) -> El {
     let again = s
         .rewrite
         .as_ref()
-        .filter(|r| Some(&r.of) == s.status.last.as_ref());
+        .filter(|r| Some(r.of.as_str()) == s.latest());
     let working = again.is_some_and(|r| r.text.is_none());
     let failed = again.and_then(|r| match &r.text {
         Some(Err(why)) => Some(why.clone()),
@@ -770,14 +770,14 @@ impl Studio {
     pub(super) fn rewritten(&self) -> Option<&str> {
         let r = self.rewrite.as_ref()?;
         match &r.text {
-            Some(Ok(text)) if Some(&r.of) == self.status.last.as_ref() => Some(text),
+            Some(Ok(text)) if Some(r.of.as_str()) == self.latest() => Some(text),
             _ => None,
         }
     }
 
     /// Write the last take again in this style, from what was heard.
     pub(super) fn rewrite_last(&mut self, style: &'static str) {
-        let (Some(me), Some(last)) = (self.me.clone(), self.status.last.clone()) else {
+        let (Some(me), Some(last)) = (self.me.clone(), self.latest().map(str::to_string)) else {
             return;
         };
         let heard = self.status.raw.clone().unwrap_or_else(|| last.clone());

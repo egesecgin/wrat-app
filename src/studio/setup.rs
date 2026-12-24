@@ -86,6 +86,8 @@ impl Studio {
         }
         if !self.cfg.setup_done {
             self.cfg.setup_done = true;
+            // Allowed before, by an earlier copy: it was for this.
+            self.cfg.auto_paste |= self.access.1;
             self.changed();
         }
         self.sync_preview();
@@ -490,12 +492,12 @@ fn mic_step(s: &Studio, p: Ink) -> Vec<El> {
         .child(if ax {
             state_label(p, "ax-state", "Allowed")
         } else {
-            button(
-                p,
-                "allow-ax",
-                "Allow",
-                super::permissions::ask_accessibility,
-            )
+            button(p, "allow-ax", "Allow", |s: &mut Studio| {
+                // Asked for this, so it is switched on.
+                s.cfg.auto_paste = true;
+                s.changed();
+                super::permissions::ask_accessibility(s);
+            })
         });
     vec![
         title(p, "Let Wrat hear you", ""),
@@ -824,7 +826,7 @@ fn try_step(s: &Studio, p: Ink) -> Vec<El> {
 
 fn look_step(s: &Studio, p: Ink) -> Vec<El> {
     vec![
-        title(p, "Make it yours", ""),
+        title(p, "Pick a look", ""),
         super::look::overlay(s, p, "setup-look"),
         super::look::view_thumbs(s, p, &QUICK_VIEWS),
         super::colors::dots(s, p),

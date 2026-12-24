@@ -191,7 +191,7 @@ pub(super) fn take_about(s: &Studio, key: hotkeys::TakeKey) -> String {
         Stop => "Ends the take".into(),
         Cancel => "Throws the take away".into(),
         View => "Changes the graph".into(),
-        Colors => "Changes the palette".into(),
+        Colors => "Changes the colors".into(),
         Open => "Brings this window forward".into(),
         History => "Opens History, ready to type".into(),
     }

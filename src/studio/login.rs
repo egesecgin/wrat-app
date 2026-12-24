@@ -55,7 +55,7 @@ pub fn set(on: bool) -> Result<(), String> {
             _ => Ok(()),
         };
     }
-    let app = bundle().ok_or("Open at login needs wrat to run as an app")?;
+    let app = bundle().ok_or("Open at login needs Wrat to run as an app")?;
     let app = escaped(&app);
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{LABEL}</string>\n  <key>ProgramArguments</key>\n  <array><string>/usr/bin/open</string><string>-g</string><string>{app}</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"

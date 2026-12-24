@@ -55,6 +55,7 @@ fn swatch(p: Ink, key: &str, title: &str, pal: &Palette, on: bool) -> El {
 
 /// Every built-in palette, then your own.
 pub(super) fn swatches(s: &Studio, p: Ink) -> El {
+    let in_use = palette::of(&s.cfg).name;
     let mut block = row()
         .key("swatches")
         .role("radiogroup")
@@ -62,15 +63,13 @@ pub(super) fn swatches(s: &Studio, p: Ink) -> El {
         .gaps(10.0, 10.0);
     for pal in PALETTES.iter() {
         let name = pal.name;
-        block = block.child(
-            swatch(p, name, &title(name), pal, s.cfg.theme == name).on_press(
-                move |s: &mut Studio| {
-                    s.cfg.theme = name.to_string();
-                    s.cfg.randomize = false;
-                    s.changed();
-                },
-            ),
-        );
+        block = block.child(swatch(p, name, &title(name), pal, in_use == name).on_press(
+            move |s: &mut Studio| {
+                s.cfg.theme = name.to_string();
+                s.cfg.randomize = false;
+                s.changed();
+            },
+        ));
     }
     let start: Vec<String> = CUSTOM_START.iter().map(|c| c.to_string()).collect();
     let colors = if s.cfg.desk.colors.is_empty() {
@@ -87,6 +86,8 @@ pub(super) fn swatches(s: &Studio, p: Ink) -> El {
 
 /// The built-in palettes as round dots, for the setup.
 pub(super) fn dots(s: &Studio, p: Ink) -> El {
+    // By its own name: with none chosen, one is still in use.
+    let in_use = wrat_core::palette::of(&s.cfg).name;
     let mut line = row()
         .key("palettes")
         .role("radiogroup")
@@ -95,7 +96,7 @@ pub(super) fn dots(s: &Studio, p: Ink) -> El {
         .gaps(16.0, 12.0);
     for pal in PALETTES.iter() {
         let name = pal.name;
-        let on = s.cfg.theme == name;
+        let on = in_use == name;
         let m = pal.marks().map(srgb);
         line = line.child(
             el().key(format!("palette-{name}"))
