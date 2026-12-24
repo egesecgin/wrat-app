@@ -6,26 +6,22 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 
 ## Unreleased
 
-### New
-
-- The words of a take show on the display and the capsule while you talk. They are made out by Whistle on this Mac. Off under `live_words`.
-- "New line", "new paragraph" and "scratch that" do what they say. A take that ends in "press enter" presses Return once it is pasted.
-- A shortcut that adds a take to a notes file, and one that pastes the last take again.
-- Meetings: a shortcut records the microphone and system audio, and writes a Markdown file with who said what when it is finished. A small overlay has the clock and two level bars. Right-click it to pause, finish or hide it.
-- Quitting in the middle of a meeting keeps the audio. It can be written up at the next launch.
-
-### Changed
-
-- The display's graph runs to the edges of the card. The clock, the style and small icons for hands-free, marked to be cleaned and where the take goes sit in one line at the top.
-- When a take is done the display shows the end of the text, where it went and how many words it was.
-- A take that fails says what happened and what to do about it in two lines.
-- The capsule has the same icons and the same finished state.
-- The display draws at 30 frames a second.
-
-### Fixed
-
-- The ridge view no longer has stepped sides or a line along its bottom.
-- Two graphs side by side no longer meet in a hard line.
+- Words show on the capsule and the display while you talk. Whistle makes them out on this Mac. The switch is on the Look page.
+- The window is new: setup in six steps with a try-out, and every page laid out again. Dictate changes the model, the microphone and the style in place.
+- Meetings has a page. It records you and the call, shows both levels and the transcript as it goes, and writes a Markdown file with who said what when. Pause, finish or discard from the page, a shortcut or the menu bar.
+- Before a meeting starts, one line says where the audio and the text go. A summary is written by a model on this Mac. An online one is only asked when you press the button or choose Always.
+- Quitting in the middle of a meeting keeps the audio. The page offers to write it up.
+- Notes has a page. A shortcut adds a take to a Markdown file of yours in place of pasting it, or to a new file each day.
+- A transcribed file can be saved as text, Markdown, SRT or VTT, beside the original or somewhere else.
+- Any take in the history can be rewritten in another style or changed as you say, and put back.
+- "New line", "new paragraph" and "scratch that" do what they say. "Send it" at the end of a take presses Return after the paste, once that is switched on under Shortcuts.
+- A take that ends up scratched is kept in the history and not pasted.
+- A shortcut and a menu-bar item paste the last take again.
+- The display's graph fills the card, with the last words large over it. The clock, the style and where the take goes are in one line at the top.
+- A failed take or file says what happened and has a "Try again" button.
+- An update check that gets no answer says "Could not check". It used to say "Up to date".
+- `⌘1` to `⌘9` follow the new order of the sidebar.
+- The ridge view no longer has stepped sides or a line along its bottom, and two graphs side by side no longer meet in a hard line.
 
 ## 0.4.0 - 2026-12-09
 
