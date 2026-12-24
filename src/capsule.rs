@@ -47,6 +47,8 @@ pub struct Capsule {
     /// The display's size as asked for, and its graph.
     pub display: (f32, f32),
     pub display_pixels: Pixels,
+    /// The view the graph is drawn in: where its middle is depends on it.
+    pub viz: String,
     pub set_mode: Option<Arc<dyn Fn(Option<&'static str>) + Send + Sync>>,
     /// Transcribe files dropped on it.
     pub transcribe: Option<Arc<dyn Fn(Vec<std::path::PathBuf>) + Send + Sync>>,
@@ -1002,10 +1004,14 @@ fn display(c: &Capsule, look: &Look) -> El {
     let strength = match s.phase {
         Phase::Idle => 0.4,
         Phase::Failed(_) => 0.35,
-        _ if said.is_some() => 0.62,
         _ => 1.0,
     };
 
+    let up = if tall > 0.0 {
+        lift(&c.viz, h, size, pad + tall)
+    } else {
+        0.0
+    };
     let base = el()
         .key("base")
         .absolute(0.0, 0.0)
@@ -1015,9 +1021,17 @@ fn display(c: &Capsule, look: &Look) -> El {
             el().key("graph")
                 .absolute(0.0, 0.0)
                 .size(w, h)
-                .pixels(&c.display_pixels)
-                .opacity(strength)
-                .opacity_motion(DIM),
+                .offset(0.0, -up)
+                .offset_motion(DIM)
+                .clip_fade(0.0, 0.0, 0.0, if up > 0.0 { 40.0 } else { 0.0 })
+                .child(
+                    el().key("picture")
+                        .absolute(0.0, 0.0)
+                        .size(w, h)
+                        .pixels(&c.display_pixels)
+                        .opacity(strength)
+                        .opacity_motion(DIM),
+                ),
         )
         .child(top_fade(look.card, w, size))
         .children((tall > 0.0).then(|| bottom_fade(look.card, w, h, pad + tall, size)))
@@ -1047,6 +1061,17 @@ fn display(c: &Capsule, look: &Look) -> El {
 
 /// Points. The display's corners.
 const RADIUS: f32 = 20.0;
+
+/// Points. How far up the graph moves to have its middle in the free part of
+/// a display `h` tall, once words take up the lowest `under` of it. Views
+/// that stand on the bottom edge go up further, to stand on the words.
+fn lift(view: &str, h: f32, size: Sizes, under: f32) -> f32 {
+    if matches!(view, "ridge" | "pixel" | "waterfall") {
+        return (under * 0.62).round();
+    }
+    let free = (size.pad + size.line, h - under);
+    ((h - free.0 - free.1) / 2.0).max(0.0).round()
+}
 
 /// The words of `from`, over the bottom of a display `h` tall.
 fn block(from: &Spoken, key: &'static str, size: Sizes, h: f32, look: &Look) -> El {
@@ -1097,19 +1122,23 @@ fn lines(key: &'static str, what: &str, todo: &str, size: Sizes, h: f32) -> (El,
     (el, total)
 }
 
-/// The card's colour coming up from the bottom, behind `under` points of
-/// words and thinning out over them.
+/// Points. How far above the words the graph has its full colour again.
+const CLEAR: f32 = 40.0;
+
+/// The card's colour behind the lowest `under` points, where the words are,
+/// gone a little above them: the rest of the graph keeps its colours.
 fn bottom_fade(card: Color, w: f32, h: f32, under: f32, size: Sizes) -> El {
-    let tall = (under + size.words.leading * 2.6).min(h);
+    let clear = CLEAR * (size.words.leading / 28.0).min(1.0);
+    let tall = (under + clear).min(h);
     let edge = under / tall;
     let over = |t: f32| edge + (1.0 - edge) * t;
     let stops = [
-        (0.0, 0.9),
-        (edge * 0.6, 0.84),
-        (edge, 0.74),
-        (over(0.2), 0.58),
-        (over(0.42), 0.34),
-        (over(0.66), 0.13),
+        (0.0, 0.94),
+        (edge * 0.6, 0.91),
+        (edge, 0.84),
+        (over(0.2), 0.66),
+        (over(0.42), 0.38),
+        (over(0.66), 0.14),
         (over(0.85), 0.03),
         (1.0, 0.0),
     ];
@@ -1123,10 +1152,10 @@ fn bottom_fade(card: Color, w: f32, h: f32, under: f32, size: Sizes) -> El {
 fn top_fade(card: Color, w: f32, size: Sizes) -> El {
     let tall = size.pad + size.line + 30.0;
     let stops = [
-        (0.0, 0.8),
-        (0.4, 0.66),
-        (0.66, 0.34),
-        (0.86, 0.09),
+        (0.0, 0.88),
+        (0.5, 0.85),
+        (0.7, 0.5),
+        (0.87, 0.14),
         (1.0, 0.0),
     ];
     el().key("fade-top")
@@ -1379,6 +1408,7 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         mode: "pill".to_string(),
         display: (360.0, 280.0),
         display_pixels: Pixels::new(),
+        viz: view.to_string(),
         set_mode: None,
         transcribe: None,
         fit: None,

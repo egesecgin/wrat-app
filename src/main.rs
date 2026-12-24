@@ -343,6 +343,7 @@ fn run() {
             mode: cfg.desk.mode.clone(),
             display: cfg.desk.stage,
             display_pixels: display_pixels.clone(),
+            viz: cfg.desk.viz.clone(),
             set_mode: None,
             transcribe: None,
             fit: None,
@@ -566,6 +567,7 @@ fn run() {
                 c.idle_pill = desk.show == "always";
                 c.hint = hint_text;
                 c.mode = desk.mode;
+                c.viz = desk.viz;
             });
             sync();
             if moved {
