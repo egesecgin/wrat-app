@@ -6,6 +6,14 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 
 ## Unreleased
 
+### New
+
+- The words of a take show on the display and the capsule while you talk. They are made out by Whistle on this Mac. Off under `live_words`.
+- "New line", "new paragraph" and "scratch that" do what they say. A take that ends in "press enter" presses Return once it is pasted.
+- A shortcut that adds a take to a notes file, and one that pastes the last take again.
+- Meetings: a shortcut records the microphone and system audio, and writes a Markdown file with who said what when it is finished. A small overlay has the clock and two level bars. Right-click it to pause, finish or hide it.
+- Quitting in the middle of a meeting keeps the audio. It can be written up at the next launch.
+
 ### Changed
 
 - The display's graph runs to the edges of the card. The clock, the style and small icons for hands-free, marked to be cleaned and where the take goes sit in one line at the top.
