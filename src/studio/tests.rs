@@ -1432,6 +1432,7 @@ fn first_run() -> Runtime<Studio> {
     rt.state.cfg.engine = String::new();
     rt.state.cfg.hotkey = None;
     rt.state.cfg.setup_done = false;
+    rt.state.open = true;
     rt.state.cfg.language = Some("en".into());
     rt.state.set_want(None);
     rt.update(|s, _| s.open_setup());
@@ -2911,4 +2912,32 @@ fn long_words_and_names_stay_in_the_smallest_window() {
     settle(&mut rt);
     let (name, _) = rt.presented("name").expect("the title");
     assert!(name[2] > 90.0, "{name:?}");
+}
+
+/// The window closed on the setup's shortcut step: the shortcut dictates
+/// again, and answers on the step once the window is back.
+#[test]
+fn the_shortcut_works_with_the_setup_closed_on_its_step() {
+    use wrat_core::hotkeys::Fired;
+    let mut rt = window();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dictates = || {
+        super::route(Fired::Press(None), &tx, None);
+        rx.try_recv().is_ok()
+    };
+    let s = &mut rt.state;
+    s.open = true;
+    s.cfg.setup_done = true;
+    s.open_setup();
+    s.setup_step(super::setup::KEYS);
+    assert!(!dictates(), "it answers on the step");
+    // As the window's `on_close` does.
+    s.open = false;
+    s.sync_preview();
+    assert!(dictates());
+    s.open = true;
+    s.sync_preview();
+    assert!(!dictates());
+    s.close_setup();
+    assert!(dictates());
 }

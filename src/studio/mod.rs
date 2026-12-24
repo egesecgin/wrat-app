@@ -697,6 +697,7 @@ impl Studio {
         )));
         self.sync_sample();
         self.sync_meter();
+        self.sync_practice();
     }
 
     /// The preview was laid out this wide: draw it at that width.

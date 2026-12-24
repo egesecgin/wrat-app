@@ -76,7 +76,6 @@ impl Studio {
         // Whatever can hear is what takes use, skipped or not.
         self.settle();
         self.setup = None;
-        PRACTICE.store(false, Ordering::Relaxed);
         self.meter = None;
         self.set_adjusting(false);
         self.note.clear();
@@ -119,7 +118,6 @@ impl Studio {
             let _ = std::fs::write(file, format!("{step}\n"));
         }
         (self.pressed, self.practised) = (None, false);
-        PRACTICE.store(step == KEYS, Ordering::Relaxed);
         if step == LOOK {
             self.draw_thumbs();
         }
@@ -130,6 +128,13 @@ impl Studio {
         }
         self.sync_preview();
         self.sync_meter();
+    }
+
+    /// The shortcut answers in the window only while the step about it can be
+    /// seen. Anywhere else it starts a take.
+    pub(super) fn sync_practice(&self) {
+        let seen = self.setup == Some(KEYS) && self.open && self.shown;
+        PRACTICE.store(seen, Ordering::Relaxed);
     }
 
     /// The microphone is open exactly while the first step can show it.
