@@ -28,12 +28,48 @@ cargo clippy --all-targets -- -D warnings
 
 CI runs these on every pull request and fails on unformatted code or any clippy warning.
 
+To look at a page or the overlay without opening it, have it drawn from made-up content:
+
+```sh
+HOME=$(mktemp -d) WRAT_PREVIEW=studio:look:dark target/debug/wrat-app --snap look.png --scale 2 --at 1.2
+```
+
+The forms are listed above `preview` in `src/main.rs`. `scripts/shots.sh` draws the pictures in the README the same way.
+
+## What is in which file
+
+Everything is in `src/`. Each file starts with a few lines that say more.
+
+| file | what it does |
+|---|---|
+| `main.rs` | starts the app, connects the windows, the hotkeys and the session; previews |
+| `session.rs` | the one thread that records: the microphone, the take in flight |
+| `session/meetings.rs` | the meeting being recorded and those being written up |
+| `capsule.rs`, `spoken.rs` | the capsule and the display, and the words on them |
+| `viz.rs` | the twelve views |
+| `place.rs` | where the capsule and the display sit, dragging and resizing |
+| `sheet.rs`, `tray.rs` | the shortcut sheet, the menu-bar item |
+| `update.rs` | looking for, downloading and installing a new version |
+| `icon.rs` | the app icon in any palette |
+| `script.rs` | a run that presses its own shortcuts, for tests |
+| `studio/mod.rs` | the main window: its state, the sidebar, the page in front |
+| `studio/controls.rs`, `icons.rs` | what every page is built from |
+| `studio/setup.rs`, `meter.rs` | the first-run setup and its microphone check |
+| `studio/home.rs`, `rewrite.rs` | the Dictate page, and "Rewrite as" there and in the history |
+| `studio/history_page.rs`, `meetings_page.rs`, `notes_page.rs`, `look.rs`, `speech.rs`, `shortcuts.rs`, `cleanup.rs`, `permissions.rs`, `about.rs` | one page each; `cleanup.rs` is Post-processing |
+| `studio/models.rs` | the model library, for the Speech page and the setup |
+| `studio/words.rs`, `apps.rs`, `colors.rs` | the word lists, the style for each app, the palettes |
+| `studio/recorder.rs`, `login.rs` | recording a shortcut, opening at login |
+| `studio/demo.rs`, `tests.rs` | made-up content for previews, and the window driven without a screen |
+
+The icon and the logo are SVGs in `brand/`; `brand/make.sh` draws them into `docs/`. Releases are in [RELEASING.md](RELEASING.md).
+
 ## Commits and pull requests
 
-Keep a change small and about one thing. Commit messages are plain lowercase sentences that describe behaviour, not files. Look at `git log` for the tone, for example:
+Keep a change small and about one thing. Commit subjects are short and imperative and say what changes for whoever uses the app. Look at `git log` for the tone, for example:
 
 ```
-the capsule and the display move anywhere on any display and resize from an edge or corner
+Add a page for the notes file
 ```
 
 Add a line under Unreleased in `CHANGELOG.md` when people will notice the change. Open the pull request against `main`. For anything visible, add screenshots, light and dark if both change.
