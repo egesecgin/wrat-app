@@ -2941,3 +2941,22 @@ fn the_shortcut_works_with_the_setup_closed_on_its_step() {
     s.close_setup();
     assert!(dictates());
 }
+
+/// Under Post-processing, an online service is said to get the words of each
+/// take only while it does.
+#[test]
+fn the_rewrite_page_says_when_words_are_sent() {
+    use wrat_core::config::CleanMode;
+    let mut rt = window();
+    rt.state.tab = Tab::Cleanup;
+    rt.state.cfg.polish.backend = "openrouter".into();
+    for (clean, words) in [
+        (CleanMode::Always, "The words of each take are sent to it"),
+        (CleanMode::Key, "sent to it once its key is pressed"),
+        (CleanMode::Off, "No take is sent to it"),
+    ] {
+        rt.state.cfg.polish.clean = clean;
+        settle(&mut rt);
+        assert!(on_page(&rt).iter().any(|t| t.contains(words)), "{words}");
+    }
+}

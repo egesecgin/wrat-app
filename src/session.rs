@@ -933,6 +933,7 @@ impl Session {
                 if polish::clean_on_key(&self.cfg) && !self.command {
                     self.status.marked = !self.status.marked;
                     self.status.style = self.style_shown();
+                    self.status.destination = self.destination();
                     self.publish();
                 }
             }
@@ -953,6 +954,17 @@ impl Session {
             return None;
         }
         polish::style_shown(&self.cfg, self.front.as_deref()).map(str::to_string)
+    }
+
+    /// Where the take in flight goes: its text only where something will
+    /// rewrite it.
+    fn destination(&self) -> String {
+        if self.command || polish::cleans(&self.cfg, self.status.marked) {
+            return take::destination(&self.cfg);
+        }
+        let mut cfg = self.cfg.clone();
+        cfg.polish.backend.clear();
+        take::destination(&cfg)
     }
 
     /// A shortcut was pressed (`key`), or the capsule or menu clicked.
@@ -1294,7 +1306,7 @@ impl Session {
                     warning: None,
                     seconds: 0.0,
                     style: None,
-                    destination: take::destination(&self.cfg),
+                    destination: String::new(),
                     locked: false,
                     marked: false,
                     into: None,
@@ -1304,6 +1316,7 @@ impl Session {
                     ..std::mem::take(&mut self.status)
                 };
                 self.status.style = self.style_shown();
+                self.status.destination = self.destination();
                 self.ear = (self.listen)(&self.cfg, &cap);
                 self.hear(Heard::default());
                 self.capture = Some(cap);
@@ -2459,6 +2472,40 @@ mod tests {
         if let Some(path) = history::file_path() {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// "Where it goes" names the online rewrite only while the take will be
+    /// sent there: not with clean-up off, and on a key once it is pressed.
+    #[test]
+    fn where_a_take_goes_follows_the_clean_key() {
+        use wrat_core::config::CleanMode;
+        let (mut s, _) = session();
+        s.open = |_, path, _| Capture::stand_in(path, vec![0.2; 1600]);
+        s.cfg.engine = "groq".into();
+        s.cfg.polish.backend = "custom".into();
+        s.cfg.polish.base_url = "https://llm.example/v1".into();
+        for (clean, before, after) in [
+            (CleanMode::Off, false, false),
+            (CleanMode::Key, false, true),
+            (CleanMode::Always, true, true),
+        ] {
+            s.cfg.polish.clean = clean;
+            s.cfg.save();
+            s.handle(Cmd::Toggle(None));
+            assert_eq!(s.status.phase, Phase::Recording);
+            let text = |s: &Session| s.status.destination.contains("text");
+            assert!(s.status.destination.contains("audio"));
+            assert_eq!(text(&s), before, "{}", s.status.destination);
+            s.handle(Cmd::Fired(Fired::Take(TakeKey::Clean)));
+            assert_eq!(text(&s), after, "{}", s.status.destination);
+            s.handle(Cmd::Cancel);
+        }
+        // An edit is always written by it.
+        s.cfg.polish.clean = CleanMode::Off;
+        s.command = true;
+        assert!(s.destination().contains("text"));
+        s.cfg = Config::default();
+        s.cfg.save();
     }
 
     /// The other keys of a take: stop and discard act on it; after it has

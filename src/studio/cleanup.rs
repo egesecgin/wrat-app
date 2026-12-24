@@ -133,7 +133,13 @@ fn rewrite_rows(s: &Studio, p: Ink) -> Vec<El> {
             match c.backend.as_str() {
                 "ollama" | "mlx" => "On this Mac",
                 "custom" => "At the address below",
-                _ => "Online. The words of each take are sent to it",
+                _ => match c.clean {
+                    CleanMode::Always => "Online. The words of each take are sent to it",
+                    CleanMode::Key => {
+                        "Online. A take's words are sent to it once its key is pressed"
+                    }
+                    CleanMode::Off => "Online. No take is sent to it",
+                },
             },
             picker(p, "run-on-pick", backend_name(&c.backend), open_places),
             None,
