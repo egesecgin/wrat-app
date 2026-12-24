@@ -888,6 +888,7 @@ impl Studio {
         if was != (self.status.phase == Phase::Recording) {
             self.arm_take_keys();
         }
+        crate::update::settle(self);
     }
 
     /// Register the during-a-take shortcuts while a take records (and no

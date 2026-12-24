@@ -61,6 +61,9 @@ pub struct Update {
     pub brew: bool,
     /// Homebrew at work on it.
     pub brewing: Option<Arc<wrat_core::onboard::InstallJob>>,
+    /// The new version is in place here, and opens once nothing would be cut
+    /// short by it.
+    pub reopen: Option<PathBuf>,
 }
 
 /// What updates a copy that came from Homebrew.
@@ -91,6 +94,7 @@ impl Update {
             .map(|r| r.version.as_str())
             .unwrap_or("");
         match &self.stage {
+            _ if self.reopen.is_some() => format!("{newer} is installed. It opens after this"),
             Stage::Unchecked => format!("Version {VERSION}"),
             Stage::Checking => "Checking…".into(),
             Stage::UpToDate => format!("Up to date · {VERSION}"),
@@ -114,6 +118,7 @@ impl Update {
     pub fn busy(&self) -> bool {
         self.quiet
             || self.brewing.is_some()
+            || self.reopen.is_some()
             || matches!(
                 self.stage,
                 Stage::Checking | Stage::Downloading(..) | Stage::Installing
@@ -357,16 +362,34 @@ pub fn brew_now(s: &mut Studio) {
         me.update(move |s: &mut Studio, _| {
             s.update.brewing = None;
             match done {
-                Ok(()) => reopen(s, &bundle),
+                Ok(()) => installed(s, bundle),
                 Err(why) => s.update.trouble = Some(capitalized(&why)),
             }
         });
     });
 }
 
+/// The new version is in place. Installing took a while, and a take or a
+/// meeting may have begun meanwhile: it opens after that.
+fn installed(s: &mut Studio, bundle: PathBuf) {
+    s.update.reopen = Some(bundle);
+    settle(s);
+}
+
+/// Something may just have ended: open the version that waits for it.
+pub fn settle(s: &mut Studio) {
+    if at_rest(s)
+        && let Some(bundle) = s.update.reopen.take()
+    {
+        reopen(s, &bundle);
+    }
+}
+
 /// Leave, and open the bundle that is in place now.
 fn reopen(s: &mut Studio, bundle: &std::path::Path) {
-    if let Err(why) = update::relaunch_after_exit(bundle) {
+    if !cfg!(test)
+        && let Err(why) = update::relaunch_after_exit(bundle)
+    {
         eprintln!("wrat: {why}");
     }
     wrat_core::daemon::clear_app();
@@ -452,7 +475,7 @@ fn install(s: &mut Studio) {
             let _ = std::fs::remove_file(&archive);
         }
         me.update(move |s: &mut Studio, _| match done {
-            Ok(()) => reopen(s, &bundle),
+            Ok(()) => installed(s, bundle),
             Err(why) => {
                 s.update.install_failed(&why);
                 mark(s);
@@ -469,16 +492,27 @@ fn capitalized(s: &str) -> String {
     }
 }
 
-/// Nothing going on that a relaunch would cut short: no take, no file
-/// being transcribed, no window open.
+/// Nothing going on that a relaunch would cut short: no take, no file being
+/// transcribed, no meeting being recorded, written up or summed up.
+fn at_rest(s: &Studio) -> bool {
+    let meetings = &s.status.meetings;
+    s.status.phase == Phase::Idle
+        && s.status.file.is_none()
+        && meetings.recording.is_none()
+        && meetings.writing.is_empty()
+        && s.held.summing.is_none()
+}
+
+/// At rest, and no window open: an update may install itself.
 fn idle(s: &Studio) -> bool {
-    s.status.phase == Phase::Idle && s.status.file.is_none() && !s.open
+    at_rest(s) && !s.open
 }
 
 /// Once a minute: the launch and daily checks, and an install that was
 /// waiting for a quiet moment.
 pub fn tick(s: &mut Studio) {
     s.tend_models();
+    settle(s);
     if !s.cfg.updates.check || s.update.busy() {
         return;
     }
@@ -749,5 +783,51 @@ mod tests {
         assert!(!from_homebrew(Some(std::path::Path::new(
             "/nowhere/Wrat.app"
         ))));
+    }
+
+    fn studio() -> Studio {
+        crate::test_home();
+        Studio::new(
+            wrat_core::config::Config::default(),
+            rune::Pixels::new(),
+            rune::LiveText::new("0:00"),
+        )
+    }
+
+    /// An update never installs itself while a meeting is recorded or
+    /// written up.
+    #[test]
+    fn a_meeting_keeps_an_update_waiting() {
+        let mut s = studio();
+        s.open = false;
+        assert!(idle(&s));
+        for flag in ["meeting", "writing"] {
+            s.status.meetings = Default::default();
+            crate::session::demo_meeting(&mut s.status.meetings, &[flag]);
+            assert!(!idle(&s), "{flag}");
+        }
+    }
+
+    /// A take begun while the update was being installed is finished first;
+    /// then the new version opens, whether or not the window is.
+    #[test]
+    fn a_take_begun_during_the_install_is_finished_first() {
+        let mut s = studio();
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.tx = Some(tx);
+        s.open = true;
+        let quit = || rx.try_iter().any(|cmd| matches!(cmd, Cmd::Quit));
+        s.status.phase = Phase::Recording;
+        installed(&mut s, "/Applications/Wrat.app".into());
+        assert!(!quit() && s.update.busy());
+        let mut status = s.status.clone();
+        status.phase = Phase::Idle;
+        crate::session::demo_meeting(&mut status.meetings, &["meeting"]);
+        s.set_status(status.clone());
+        assert!(!quit(), "a meeting goes on");
+        status.meetings = Default::default();
+        s.set_status(status);
+        assert!(quit());
+        assert_eq!(s.update.reopen, None);
     }
 }

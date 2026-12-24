@@ -31,6 +31,7 @@ fn newer_card(s: &Studio, p: Ink, r: &wrat_core::update::Release) -> El {
         .gaps(space::S2, space::S2)
         .center_y();
     actions = match &u.stage {
+        _ if u.reopen.is_some() => actions.child(quiet_button(p, "update-busy", "Waiting…")),
         _ if u.brewing.is_some() => actions.child(quiet_button(p, "update-busy", "Installing…")),
         Stage::Checking | Stage::Downloading(..) | Stage::Installing => {
             actions.child(quiet_button(p, "update-busy", "Working…"))
@@ -146,6 +147,7 @@ fn newer_card(s: &Studio, p: Ink, r: &wrat_core::update::Release) -> El {
 pub(super) fn about(s: &Studio, p: Ink) -> El {
     let u = &s.update;
     let state = match (&u.stage, &u.missed) {
+        _ if u.reopen.is_some() => u.line(),
         (Stage::Checking, _) => "Checking…".to_string(),
         (_, Some(why)) => format!("Could not check. {why}"),
         (Stage::Unchecked, _) => "Not checked yet".to_string(),
