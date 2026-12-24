@@ -113,6 +113,7 @@ fn locate(
         } else {
             c.fit = fit;
         }
+        c.tell_graph();
     });
     let _ = tx.send(Cmd::CapsuleSize(fit));
     let _ = tx.send(Cmd::Display(stage.then_some(size)));
@@ -390,6 +391,7 @@ fn run() {
             set_mode: None,
             transcribe: None,
             fit: None,
+            told: None,
             mover: None,
             held: None,
             hover: place::Grip::default(),
@@ -623,6 +625,7 @@ fn run() {
                 c.hint = hint_text;
                 c.mode = desk.mode;
                 c.viz = desk.viz;
+                c.tell_graph();
             });
             sync();
             if moved {
@@ -1398,8 +1401,14 @@ fn preview_take(c: &mut Capsule, view: &str, style: &str, flags: &[&str]) {
 /// rewriting, done.
 const PLAY: [f64; 4] = [12.6, 14.0, 15.4, 17.1];
 
-/// The made-up voice so far, the samples it is made of, and up to when.
-type Voice = ([viz::Signal; 2], std::collections::VecDeque<f32>, f64);
+/// The made-up voice so far, the samples it is made of, and up to when; and
+/// the part of the capsule its graph had then.
+type Voice = (
+    [viz::Signal; 2],
+    std::collections::VecDeque<f32>,
+    f64,
+    Option<session::Span>,
+);
 
 /// `…:play:…`: moves the made-up take on to `now`.
 fn play(c: &mut Capsule, now: f64, tx: &mut rune::Tx) -> bool {
@@ -1420,9 +1429,9 @@ fn play(c: &mut Capsule, now: f64, tx: &mut rune::Tx) -> bool {
         _ => Phase::Done { pasted: true },
     };
     VOICE.with_borrow_mut(|v| {
-        let (signals, heard, last) = v.get_or_insert_with(|| {
+        let (signals, heard, last, span) = v.get_or_insert_with(|| {
             let fresh = || viz::Signal::new(16_000);
-            ([fresh(), fresh()], Default::default(), now)
+            ([fresh(), fresh()], Default::default(), now, None)
         });
         // The session's own pace.
         if now - *last >= 1.0 / 31.0 || now == *last {
@@ -1439,7 +1448,11 @@ fn play(c: &mut Capsule, now: f64, tx: &mut rune::Tx) -> bool {
             *last = now;
             let done = (now - PLAY[2]) as f32 / session::DONE_SECS;
             let done = Some(done).filter(|d| (0.0..1.0).contains(d) && parts[0] == "display");
-            c.draw_demo_done(view, signals, false, done);
+            *span = match (*span, c.graph_span()) {
+                (Some(now), Some(end)) => Some(now.toward(end, dt)),
+                (now, end) => end.or(now),
+            };
+            c.draw_demo_done(view, signals, false, done, *span);
         }
     });
     tx.wake_after(Duration::from_millis(16));

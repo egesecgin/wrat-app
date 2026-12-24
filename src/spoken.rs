@@ -313,10 +313,20 @@ impl Spoken {
                 .center_y()
                 .child(self.word(i, true, at, ink, still))
         });
-        let line = el().key(key).size(at.width, at.leading).a11y_hidden();
+        // The spring of the words in it: when the window grows to the left,
+        // the two moves cancel out and the words stay where they are.
+        let line = el()
+            .key(key)
+            .size(at.width, at.leading)
+            .motion(RISE)
+            .a11y_hidden();
         swapped(line, still)
             .clip_fade(
-                if back < 0.0 { at.width * 0.22 } else { 0.0 },
+                if back < 0.0 {
+                    (at.width * 0.22).min(28.0)
+                } else {
+                    0.0
+                },
                 0.0,
                 0.0,
                 0.0,

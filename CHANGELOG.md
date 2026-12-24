@@ -6,7 +6,7 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 
 ## Unreleased
 
-- Words show on the capsule and the display while you talk. Whistle makes them out on this Mac. The switch is on the Look page.
+- Words show on the capsule and the display while you talk. On the capsule the graph moves over for them. Whistle makes them out on this Mac. The switch is on the Look page.
 - The window is new: setup in six steps with a try-out, and every page laid out again. Dictate changes the model, the microphone and the style in place.
 - Meetings has a page. It records you and the call, shows both levels and the transcript as it goes, and writes a Markdown file with who said what when. Pause, finish or discard from the page, a shortcut or the menu bar.
 - Before a meeting starts, one line says where the audio and the text go. A summary is written by a model on this Mac. An online one is only asked when you press the button or choose Always.

@@ -42,13 +42,20 @@ fn shrink(d: &wrat_core::config::Desk) -> f32 {
 }
 
 /// Points. The graph inside the overlay, as drawn on the stage.
-fn graph_size(d: &wrat_core::config::Desk) -> (f32, f32) {
+fn graph_size(cfg: &wrat_core::config::Config) -> (f32, f32) {
+    let d = &cfg.desk;
     if d.mode == "stage" {
         let k = shrink(d);
         let (w, h) = crate::session::display_size(d.stage);
         (w * k, h * k)
     } else {
-        crate::session::capsule_graph(&d.size)
+        // Beside the words it is a short strip, as on the real one.
+        let (w, h) = crate::session::capsule_graph(&d.size);
+        if cfg.live_words {
+            (crate::capsule::strip(w), h)
+        } else {
+            (w, h)
+        }
     }
 }
 
@@ -57,7 +64,7 @@ fn graph_size(d: &wrat_core::config::Desk) -> (f32, f32) {
 /// `capsule::view` draws the real one.
 pub(super) fn overlay(s: &Studio, p: Ink, key: &str) -> El {
     let d = &s.cfg.desk;
-    let (gw, gh) = graph_size(d);
+    let (gw, gh) = graph_size(&s.cfg);
     let lower = if p.tight && d.mode == "stage" {
         (STAGE_LOW - 24.0) / (STAGE_H - 24.0)
     } else {
@@ -129,7 +136,7 @@ pub(super) fn overlay(s: &Studio, p: Ink, key: &str) -> El {
             .border(1.0, Color::WHITE.alpha(0.13))
     } else {
         let (w, h) = crate::session::capsule_size(&d.size);
-        // The words get what the dot and the clock leave.
+        // The words get what the dot, the graph and the clock leave.
         let ticker = words.then(|| {
             row()
                 .key("ticker")
@@ -150,14 +157,13 @@ pub(super) fn overlay(s: &Studio, p: Ink, key: &str) -> El {
             .radius(h / 2.0)
             .clip_rounded(h / 2.0)
             .fill(ground)
-            .child(
+            .children((!words).then(|| {
                 el().key("back")
                     .absolute(0.0, 0.0)
                     .size(w, h)
-                    .opacity(if words { 0.45 } else { 1.0 })
                     .clip_fade(h * 0.9, 0.0, h * 1.2, 0.0)
-                    .child(graph(0.0, (h - gh) / 2.0)),
-            )
+                    .child(graph(0.0, (h - gh) / 2.0))
+            }))
             .child(
                 row()
                     .key("bar")
@@ -168,6 +174,12 @@ pub(super) fn overlay(s: &Studio, p: Ink, key: &str) -> El {
                     .center_y()
                     .justify_between()
                     .child(dot(8.0))
+                    .children(words.then(|| {
+                        el().key("back")
+                            .size(gw, gh)
+                            .clip_fade(7.0, 0.0, 7.0, 0.0)
+                            .child(graph(0.0, 0.0))
+                    }))
                     .children(ticker)
                     .child(clock(12.0)),
             )
@@ -301,7 +313,7 @@ impl Studio {
             return;
         }
         let d = &self.cfg.desk;
-        let (w, h) = graph_size(d);
+        let (w, h) = graph_size(&self.cfg);
         let want = format!("{} {} {:?} {w} {h}", d.viz, self.cfg.theme, d.colors);
         if self.sampled == want {
             return;
@@ -324,7 +336,7 @@ impl Studio {
     /// The overlay's graph, drawn once: with reduced motion, and in made-up
     /// windows.
     pub fn still_sample(&self) {
-        let (w, h) = graph_size(&self.cfg.desk);
+        let (w, h) = graph_size(&self.cfg);
         let (w, h) = ((w * 2.0) as usize, (h * 2.0) as usize);
         self.sample.set(
             w as u32,

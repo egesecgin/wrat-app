@@ -97,6 +97,8 @@ pub enum Cmd {
     Display(Option<(f32, f32)>),
     /// The capsule was dragged to this size (points), or is a preset's.
     CapsuleSize(Option<(f32, f32)>),
+    /// The capsule's graph has this part of it now.
+    CapsuleGraph(Span),
     /// A shortcut is being recorded in the window: hotkeys mean nothing until
     /// it is done.
     Hold(bool),
@@ -289,6 +291,63 @@ pub fn capsule_graph(size: &str) -> (f32, f32) {
 /// with a little air above and below.
 pub fn graph_of((w, h): (f32, f32)) -> (f32, f32) {
     (w, h - 12.0)
+}
+
+/// Points. The part of the capsule its graph has, from the left edge, and
+/// how far it takes to come out of nothing at both ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub from: f32,
+    pub to: f32,
+    pub fade: f32,
+}
+
+impl Span {
+    /// `dt` seconds on from here on the way to `end`: most of it in a fifth
+    /// of a second.
+    pub fn toward(self, end: Span, dt: f32) -> Span {
+        let part = 1.0 - (-dt.max(0.0) / 0.085).exp();
+        let mix = |a: f32, b: f32| {
+            if (a - b).abs() < 0.25 {
+                b
+            } else {
+                a + (b - a) * part
+            }
+        };
+        Span {
+            from: mix(self.from, end.from),
+            to: mix(self.to, end.to),
+            fade: mix(self.fade, end.fade),
+        }
+    }
+
+    /// A picture `w` by `h` pixels, `scale` of them a point, with the graph
+    /// in its place on it. `draw` makes the graph for a width in pixels.
+    pub fn place(
+        self,
+        (w, h): (usize, usize),
+        scale: f32,
+        draw: impl FnOnce(usize) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let px = |points: f32| ((points * scale).round().max(0.0) as usize).min(w);
+        let (from, to) = (px(self.from), px(self.to));
+        let mut out = vec![0; w * h * 4];
+        if to < from + 4 {
+            return out;
+        }
+        let wide = to - from;
+        let mut graph = draw(wide);
+        let fade = (self.fade * scale).clamp(1.0, wide as f32 / 2.0);
+        for y in 0..h {
+            let line = &mut graph[y * wide * 4..(y + 1) * wide * 4];
+            for (x, p) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let t = ((x.min(wide - 1 - x) as f32 + 0.5) / fade).min(1.0);
+                p[3] = (p[3] as f32 * t * t * (3.0 - 2.0 * t)) as u8;
+            }
+            out[(y * w + from) * 4..(y * w + to) * 4].copy_from_slice(line);
+        }
+        out
+    }
 }
 
 /// Points. The display's outer size: what was asked for, within reason. The
@@ -647,6 +706,10 @@ struct Session {
     pending: Pending,
     /// The capsule's size when it was dragged to one, not a preset's.
     capsule_fit: Option<(f32, f32)>,
+    /// The part of the capsule its graph is to have, and the part it had
+    /// when it was last drawn.
+    span: Option<Span>,
+    spanned: Option<(Span, Instant)>,
     run_take: RunTake,
     listen: Listen,
     /// What is listening along to the take in flight, and what it last said.
@@ -753,6 +816,8 @@ impl Session {
             give_back: None,
             pending: Pending::default(),
             capsule_fit: None,
+            span: None,
+            spanned: None,
             run_take,
             listen,
             ear: None,
@@ -878,6 +943,7 @@ impl Session {
             Cmd::Fired(Fired::Press(source)) => self.pressed(source, true),
             Cmd::Fired(Fired::Take(key)) => self.take_key(key),
             Cmd::CapsuleSize(size) => self.capsule_fit = size,
+            Cmd::CapsuleGraph(span) => self.span = Some(span),
             // A click or the menu: never the second tap of a hands-free lock.
             Cmd::Toggle(source) => self.pressed(source, false),
             // Push-to-talk let go: only ever ends a take, never starts one;
@@ -2132,8 +2198,26 @@ impl Session {
             .capsule_fit
             .map(graph_of)
             .unwrap_or_else(|| capsule_graph(&self.cfg.desk.size));
+        let end = self.span.unwrap_or(Span {
+            from: 0.0,
+            to: w,
+            fade: 0.0,
+        });
+        // It moves over to make room for the words, and back. Not from where
+        // an earlier take left it.
+        let span = match self.spanned {
+            Some((now, at)) if at.elapsed() < Duration::from_millis(400) && now != end => {
+                if (self.reduced)() {
+                    end
+                } else {
+                    now.toward(end, at.elapsed().as_secs_f32())
+                }
+            }
+            _ => end,
+        };
+        self.spanned = Some((span, Instant::now()));
         let (w, h) = ((w * SCALE) as usize, (h * SCALE) as usize);
-        let rgba = self.compose(CAPSULE, w, h, SCALE);
+        let rgba = span.place((w, h), SCALE, |wide| self.compose(CAPSULE, wide, h, SCALE));
         self.out.capsule.set(w as u32, h as u32, rgba);
     }
 
@@ -3213,6 +3297,27 @@ mod tests {
         }
         s.cfg = Config::default();
         s.cfg.save();
+    }
+
+    /// The capsule's graph goes to the part it is given: over a few frames,
+    /// or in one under Reduce motion.
+    #[test]
+    fn the_capsules_graph_goes_where_it_is_told() {
+        let span = |from, to, fade| Span { from, to, fade };
+        let (whole, strip) = (span(26.0, 200.0, 26.0), span(30.0, 74.0, 7.0));
+        for reduced in [false, true] {
+            let (mut s, _) = session();
+            s.reduced = if reduced { || true } else { || false };
+            s.handle(Cmd::CapsuleGraph(whole));
+            s.draw_overlay();
+            assert_eq!(s.spanned.unwrap().0, whole, "at once to begin with");
+            s.handle(Cmd::CapsuleGraph(strip));
+            s.spanned = Some((whole, Instant::now() - Duration::from_millis(33)));
+            s.draw_overlay();
+            let now = s.spanned.unwrap().0;
+            assert_eq!(now == strip, reduced);
+            assert!(now.to < whole.to && now.to >= strip.to);
+        }
     }
 
     /// Reduce motion: the preview is drawn once, still, and a take ends

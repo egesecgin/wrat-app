@@ -7,8 +7,7 @@
 
 use crate::place::{self, Grip, Rect};
 use crate::session::{
-    Ask, Cmd, KEPT, METER, Phase, Status, capsule_graph, capsule_size, display_frame, display_size,
-    graph_of,
+    Ask, Cmd, KEPT, METER, Phase, Span, Status, capsule_size, display_frame, display_size, graph_of,
 };
 use crate::spoken::{self, Setting, Spoken};
 use rune::tok::TextStyle;
@@ -57,6 +56,8 @@ pub struct Capsule {
     /// The capsule's size when it was dragged to one; None is the preset
     /// `size` names. (The display's is `display`.)
     pub fit: Option<(f32, f32)>,
+    /// The part of the capsule the session was last told to draw in.
+    pub told: Option<Span>,
     /// Where it is being dragged to, for the window that holds it to follow.
     pub mover: Option<Arc<dyn Fn(Moved) + Send + Sync>>,
     /// A drag in progress.
@@ -124,6 +125,26 @@ impl Capsule {
             self.finished = Spoken::default();
         }
         self.status = status;
+        self.tell_graph();
+    }
+
+    /// The part of the capsule the graph has now; None while it is not seen.
+    pub fn graph_span(&self) -> Option<Span> {
+        Along::of(self).graph
+    }
+
+    /// Say where on the capsule the graph goes now, if that is news.
+    pub fn tell_graph(&mut self) {
+        if self.mode == "stage" {
+            return;
+        }
+        let Some(span) = self.graph_span() else {
+            return;
+        };
+        if self.told != Some(span) {
+            self.told = Some(span);
+            self.send(Cmd::CapsuleGraph(span));
+        }
     }
 
     /// Points. It shows a meeting rather than a take, and how big.
@@ -142,7 +163,9 @@ impl Capsule {
         } else {
             ticker_setting(h, w)
         };
-        self.spoken.hear(heard, at)
+        let news = self.spoken.hear(heard, at);
+        self.tell_graph();
+        news
     }
 
     /// Points. The size of what a take shows, as the window holding it is.
@@ -197,6 +220,7 @@ impl Capsule {
         } else {
             self.fit = Some(size);
         }
+        self.tell_graph();
     }
 
     /// A step of a drag on it: `drag` from Rune, `pointer` where the pointer
@@ -566,6 +590,7 @@ fn named(key: &'static str, glyph: &'static Icon, name: &str, size: f32) -> El {
             } else if c.named == Some(key) {
                 c.named = None;
             }
+            c.tell_graph();
         })
 }
 
@@ -691,8 +716,10 @@ fn working_line(phase: &Phase, look: &Look, w: f32, h: f32, inset: f32) -> Optio
 /// Points. The capsule's ends, and between the things in it.
 const PILL_PAD: f32 = 14.0;
 const PILL_GAP: f32 = 9.0;
-/// Points. Less room than this and the words are left to the display.
-const TICKER_MIN: f32 = 96.0;
+/// Points. Less room than this and the words are left to the display; less
+/// than the second and the style's name gives them its own.
+const TICKER_MIN: f32 = 60.0;
+const TICKER_GOOD: f32 = 130.0;
 
 /// How the words on the capsule are set, `width` points of them.
 fn ticker_setting(h: f32, width: f32) -> Setting {
@@ -705,13 +732,108 @@ fn ticker_setting(h: f32, width: f32) -> Setting {
     }
 }
 
-/// The capsule: the graph from end to end, what is said about the take over
-/// it at both ends, and the last words where there is room for them.
+/// The type size of what is said beside the graph on a capsule `h` tall.
+fn pill_px(h: f32) -> f32 {
+    if h >= 48.0 { 13.5 } else { 12.5 }
+}
+
+/// What the capsule says while a take is worked on and there are no words.
+fn working_label(phase: &Phase) -> Option<&'static str> {
+    match phase {
+        Phase::Transcribing { polishing: true } => Some("Rewriting"),
+        Phase::Transcribing { polishing: false } => Some("Transcribing"),
+        _ => None,
+    }
+}
+
+/// Points. The graph beside the words, on a capsule `w` wide.
+pub fn strip(w: f32) -> f32 {
+    (w * 0.17).clamp(40.0, 60.0).round()
+}
+
+/// Points. What a take has on the capsule, from left to right: the dot, the
+/// graph, the words, what is said about it, the clock. Nothing lies on
+/// anything else, so with words the graph is a short strip beside the dot,
+/// and it is gone while the take is worked on.
+struct Along {
+    /// Where what comes after the dot begins, and where the words do.
+    left: f32,
+    words_at: f32,
+    clock: f32,
+    /// The room for the style's name and the icons.
+    about: f32,
+    /// How wide the words are, when they show.
+    words: Option<f32>,
+    graph: Option<Span>,
+}
+
+impl Along {
+    fn of(c: &Capsule) -> Along {
+        let s = &c.status;
+        let (pw, ph) = c.shape();
+        let px = pill_px(ph);
+        let wide = |t: &str, f| rune::text::measure(t, &[], f, None).0.ceil();
+        let clock = wide(
+            if s.seconds >= 600.0 { "00:00" } else { "0:00" },
+            TextStyle::new(px, 550.0).features("'tnum' 1"),
+        );
+        let left = PILL_PAD + 7.0 + PILL_GAP;
+        let named = (pw * 0.42 - clock).max(0.0);
+        // Where the clock and what is before it begin.
+        let right = |room: f32| {
+            let (_, about) = about(c, px - 1.0, 13.0, room, pw >= 320.0);
+            let about = if about > 0.0 { about + PILL_GAP } else { 0.0 };
+            pw - PILL_PAD - clock - about
+        };
+        let label = working_label(&s.phase);
+        let strip = strip(pw);
+        let beside = left + strip + PILL_GAP;
+        let words_at = if label.is_some() { left } else { beside };
+        let room = |name: f32, from: f32| right(name) - PILL_GAP - from;
+        let heard = !c.spoken.is_empty();
+        // The name does not come back between the last word and the paste: it
+        // would push the words along.
+        let short = match label {
+            _ if heard => room(named, beside) < TICKER_GOOD,
+            Some(label) => room(named, left) < wide(label, ticker_setting(ph, 0.0).style),
+            None => false,
+        };
+        let mut about = if short { 0.0 } else { named };
+        let mut words = Some(room(about, words_at)).filter(|w| heard && *w >= TICKER_MIN);
+        if words.is_none() && label.is_none() {
+            (about, words) = (named, None);
+        }
+        let graph = match (label, words) {
+            (Some(_), _) => None,
+            (None, Some(_)) => Some(Span {
+                from: left,
+                to: left + strip,
+                fade: 7.0,
+            }),
+            (None, None) => Some(Span {
+                from: left - 4.0,
+                to: right(about) - 4.0,
+                fade: 26.0,
+            }),
+        };
+        Along {
+            left,
+            words_at,
+            clock,
+            about,
+            words,
+            graph,
+        }
+    }
+}
+
+/// The capsule: the graph, the last words where there is room for them, and
+/// what is said about the take, each in a place of its own.
 fn pill(c: &Capsule, look: &Look) -> El {
     let s = &c.status;
     let idle = s.phase == Phase::Idle && !c.resizing();
     let (pw, ph) = c.drawn_shape();
-    let px = if ph >= 48.0 { 13.5 } else { 12.5 };
+    let px = pill_px(ph);
     let live = matches!(s.phase, Phase::Recording | Phase::Transcribing { .. });
     let mut base = el()
         .key("base")
@@ -720,40 +842,17 @@ fn pill(c: &Capsule, look: &Look) -> El {
         .clip_rounded(ph / 2.0);
     let mut over: Vec<El> = Vec::new();
     if live {
-        let clock_wide = rune::text::measure(
-            if s.seconds >= 600.0 { "00:00" } else { "0:00" },
-            &[],
-            TextStyle::new(px, 550.0).features("'tnum' 1"),
-            None,
-        )
-        .0
-        .ceil();
-        // The graph keeps the middle, whatever is said beside it.
-        let room = (pw * 0.42 - clock_wide).max(0.0);
-        let (about, wide) = about(c, px - 1.0, 13.0, room, pw >= 320.0);
-        let right = clock_wide + PILL_PAD + if wide > 0.0 { wide + PILL_GAP } else { 0.0 };
-        let left = PILL_PAD + 7.0 + PILL_GAP;
-        let at = ticker_setting(ph, pw - left - right - PILL_GAP);
-        let worded = at.width >= TICKER_MIN && !c.spoken.is_empty();
-        let working = s.phase != Phase::Recording;
-        base = base
-            .child(
-                el().key("graph")
-                    .absolute(0.0, 6.0)
-                    .size(pw, ph - 12.0)
-                    .pixels(&c.graph)
-                    .opacity(if worded || working { 0.28 } else { 1.0 })
-                    .opacity_motion(DIM),
-            )
-            .child(side_fade("fade-left", look.card, 0.0, ph, left - 4.0, true))
-            .child(side_fade(
-                "fade-right",
-                look.card,
-                pw - right - FEATHER - 4.0,
-                ph,
-                right + 4.0,
-                false,
-            ));
+        let along = Along::of(c);
+        let clock_wide = along.clock;
+        let (about, wide) = about(c, px - 1.0, 13.0, along.about, pw >= 320.0);
+        base = base.child(
+            el().key("graph")
+                .absolute(0.0, 6.0)
+                .size(pw, ph - 12.0)
+                .pixels(&c.graph)
+                .opacity(if along.graph.is_some() { 1.0 } else { 0.0 })
+                .opacity_motion(GONE),
+        );
         over.push(dot(c, look).absolute(PILL_PAD, ((ph - 7.0) / 2.0).round()));
         // In a place of its own: sharing the clock's row, an icon that turns
         // up mid-take would slide in over the time.
@@ -788,25 +887,23 @@ fn pill(c: &Capsule, look: &Look) -> El {
                         .child(clock(c, px)),
                 ),
         );
-        if worded {
+        let at = ticker_setting(ph, along.words.unwrap_or(0.0));
+        let top = ((ph - at.leading) / 2.0).round();
+        if along.words.is_some() {
             over.push(
                 c.spoken
                     .ticker("words", at, INK.alpha(0.96), look.still)
-                    .absolute(left, ((ph - at.leading) / 2.0).round()),
+                    .absolute(along.words_at, top),
             );
-        } else if working {
+        } else if let Some(label) = working_label(&s.phase) {
             over.push(
-                text(if s.phase == (Phase::Transcribing { polishing: true }) {
-                    "Rewriting"
-                } else {
-                    "Transcribing"
-                })
-                .key("label")
-                .font(at.style)
-                .color(INK.alpha(0.8))
-                .single_line()
-                .absolute(left, ((ph - at.leading) / 2.0).round())
-                .h(at.leading),
+                text(label)
+                    .key("label")
+                    .font(at.style)
+                    .color(INK.alpha(0.86))
+                    .single_line()
+                    .absolute(along.left, top)
+                    .h(at.leading),
             );
         }
     } else {
@@ -828,29 +925,6 @@ fn pill(c: &Capsule, look: &Look) -> El {
         .children(over)
         .child(rim(c, look, pw, ph, ph / 2.0))
         .children(c.adjusting.then(|| pill_grip(ph)))
-}
-
-/// Points. How far the graph takes to come out from under the ends.
-const FEATHER: f32 = 30.0;
-
-/// The card's colour over one end of the capsule, `solid` points of it and
-/// then thinning out, so what is written there has something to stand on.
-fn side_fade(key: &'static str, card: Color, x: f32, h: f32, solid: f32, left: bool) -> El {
-    let w = solid + FEATHER;
-    let out = |t: f32| (solid + FEATHER * t) / w;
-    let fade = [
-        (0.0, 1.0),
-        (out(0.0), 0.96),
-        (out(0.3), 0.7),
-        (out(0.6), 0.28),
-        (out(0.85), 0.05),
-        (1.0, 0.0),
-    ];
-    let turn = if left { 0.5 } else { 1.5 };
-    el().key(key).absolute(x, 0.0).size(w, h).linear_gradient(
-        turn * std::f32::consts::PI,
-        fade.map(|(at, a)| (at, card.alpha(a))),
-    )
 }
 
 /// The hairline around it, over everything inside.
@@ -998,6 +1072,9 @@ impl Sizes {
         }
     }
 }
+
+/// The capsule's graph as it leaves for the words of a take that is over.
+const GONE: Spring = Spring::new(0.25, 0.0);
 
 /// The graph as it steps back behind the words, and forward again.
 const DIM: Spring = Spring::new(0.7, 0.0);
@@ -1605,6 +1682,7 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         set_mode: None,
         transcribe: None,
         fit: None,
+        told: None,
         mover: None,
         held: None,
         hover: Grip::default(),
@@ -1648,30 +1726,39 @@ pub fn demo_signals(phase: &Phase, at: f32) -> [crate::viz::Signal; 2] {
 impl Capsule {
     /// Draw `signals` the way the session would: one graph, or both.
     pub fn draw_demo(&mut self, view: &str, signals: &[crate::viz::Signal; 2], both: bool) {
-        self.draw_demo_done(view, signals, both, None);
+        self.draw_demo_done(view, signals, both, None, self.graph_span());
     }
 
-    /// The same, with this much (0..1) of a done effect over it.
+    /// The same, with this much (0..1) of a done effect over it, or in this
+    /// part of the capsule.
     pub fn draw_demo_done(
         &mut self,
         view: &str,
         signals: &[crate::viz::Signal; 2],
         both: bool,
         done: Option<f32>,
+        span: Option<Span>,
     ) {
         let pal = wrat_core::palette::resolve(&self.theme, &self.colors);
-        let (w, h, scale, to) = if self.mode == "stage" {
+        let stage = self.mode == "stage";
+        let (w, h, scale, to) = if stage {
             let f = display_frame(display_size(self.display));
             (f.w, f.h, f.scale, &self.display_pixels)
         } else {
-            let (w, h) = self.fit.map_or_else(|| capsule_graph(&self.size), graph_of);
+            let (w, h) = graph_of(self.shape());
             ((w * 2.0) as usize, (h * 2.0) as usize, 2.0, &self.graph)
         };
         let mut canvas = crate::viz::Canvas::default();
-        let mut rgba = if both {
-            crate::viz::render_pair(&mut canvas, view, signals, &pal, w, h, scale)
-        } else {
-            crate::viz::render_on(&mut canvas, view, &signals[0], &pal, w, h, scale)
+        let mut draw = |wide: usize| {
+            if both {
+                crate::viz::render_pair(&mut canvas, view, signals, &pal, wide, h, scale)
+            } else {
+                crate::viz::render_on(&mut canvas, view, &signals[0], &pal, wide, h, scale)
+            }
+        };
+        let mut rgba = match span.filter(|_| !stage) {
+            Some(span) => span.place((w, h), scale, draw),
+            None => draw(w),
         };
         if let Some(done) = done {
             let over = crate::viz::render_done("rings", done, 7, &pal, w, h, scale);
@@ -1691,6 +1778,12 @@ mod tests {
             && r[1] >= of[1] - 0.5
             && r[0] + r[2] <= of[0] + of[2] + 0.5
             && r[1] + r[3] <= of[1] + of[3] + 0.5
+    }
+
+    /// Nothing was asked of the session. Where the graph goes is not a
+    /// request: a new size says it.
+    fn nothing_asked(rx: &std::sync::mpsc::Receiver<Cmd>) -> bool {
+        rx.try_iter().all(|cmd| matches!(cmd, Cmd::CapsuleGraph(_)))
     }
 
     fn runtime(c: Capsule, room: (f32, f32)) -> rune::Runtime<Capsule> {
@@ -1747,6 +1840,123 @@ mod tests {
             let icon = rt.presented("destination").is_some();
             assert_eq!(icon, mode == "stage" || size.0 >= 320.0, "{mode} {size:?}");
         }
+    }
+
+    /// On the capsule nothing lies on anything else: the graph, the words,
+    /// what is said about the take and the clock follow each other. The graph
+    /// goes while the take is worked on, and the style's name goes before
+    /// the words do.
+    #[test]
+    fn the_graph_and_the_words_have_their_own_room() {
+        for size in [(196.0, 34.0), (256.0, 42.0), (348.0, 52.0), (560.0, 64.0)] {
+            for flags in 0..8 {
+                for phase in [
+                    Phase::Recording,
+                    Phase::Transcribing { polishing: false },
+                    Phase::Transcribing { polishing: true },
+                ] {
+                    let on = |bit: i32| flags & bit != 0;
+                    let mut c = demo(phase.clone(), "medium", "magma", "wave");
+                    c.fit = Some(size);
+                    c.status.style = on(1).then(|| "Email".into());
+                    (c.status.locked, c.status.marked) = (on(2), on(2));
+                    if on(4) {
+                        c.hear(&spoken::demo(spoken::SAMPLE, 60.0));
+                    }
+                    let span = c.graph_span();
+                    let what = format!("{size:?} {flags} {phase:?}");
+                    let rt = runtime(c, (size.0 + 28.0, size.1 + 28.0));
+                    let at = |key: &str| rt.presented(key).map(|(r, _)| (r[0], r[0] + r[2]));
+                    let card = at("pill").unwrap();
+                    let words = at("words").or(at("label"));
+                    assert_eq!(
+                        span.is_some(),
+                        phase == Phase::Recording,
+                        "{what}: the graph"
+                    );
+                    let mut row = vec![at("dot").or(at("dot-after")).unwrap()];
+                    row.extend(span.map(|s| (card.0 + s.from, card.0 + s.to)));
+                    row.extend(words);
+                    row.extend(at("aside"));
+                    row.push(at("clock").unwrap());
+                    for pair in row.windows(2) {
+                        // The graph's ends are faded, so it may touch.
+                        assert!(pair[0].1 <= pair[1].0 + 0.5, "{what}: {row:?}");
+                    }
+                    assert!(row.last().unwrap().1 <= card.1, "{what}: {row:?}");
+                    if phase != Phase::Recording {
+                        assert!(words.is_some(), "{what}: neither words nor a label");
+                    } else if on(4) && (size.0 >= 256.0 || !on(2)) {
+                        assert!(at("words").is_some(), "{what}: no words");
+                    }
+                    if let (Some(w), true) = (at("words"), at("style-Email").is_some()) {
+                        assert!(
+                            w.1 - w.0 >= TICKER_GOOD,
+                            "{what}: the name before the words"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The session is told once when the words come, and once when the next
+    /// take has none yet.
+    #[test]
+    fn the_session_hears_where_the_graph_goes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut c = demo(Phase::Idle, "medium", "magma", "wave");
+        c.tx = Some(tx);
+        let takes = |c: &mut Capsule, phase: Phase| {
+            let mut s = c.status.clone();
+            s.phase = phase;
+            c.set_status(s);
+            rx.try_iter()
+                .map(|cmd| match cmd {
+                    Cmd::CapsuleGraph(span) => span.to - span.from,
+                    _ => panic!("something else was asked"),
+                })
+                .collect::<Vec<f32>>()
+        };
+        let whole = takes(&mut c, Phase::Recording);
+        assert_eq!(whole.len(), 1);
+        c.hear(&spoken::demo(spoken::SAMPLE, 5.0));
+        c.hear(&spoken::demo(spoken::SAMPLE, 6.0));
+        assert_eq!(takes(&mut c, Phase::Recording), [strip(256.0)]);
+        assert!(takes(&mut c, Phase::Transcribing { polishing: false }).is_empty());
+        takes(&mut c, Phase::Idle);
+        assert_eq!(takes(&mut c, Phase::Recording), whole);
+    }
+
+    /// The graph moves over in small steps, gets there, and keeps to its
+    /// place on the picture.
+    #[test]
+    fn the_graph_eases_into_its_place() {
+        let (mut now, end) = (
+            Span {
+                from: 26.0,
+                to: 200.0,
+                fade: 26.0,
+            },
+            Span {
+                from: 30.0,
+                to: 74.0,
+                fade: 7.0,
+            },
+        );
+        let mut steps = 0;
+        while now != end {
+            let next = now.toward(end, 1.0 / 30.0);
+            assert!(next.to < now.to && next.to >= end.to && now.to - next.to < 60.0);
+            now = next;
+            steps += 1;
+        }
+        assert!((4..30).contains(&steps), "{steps} steps");
+        let (w, h) = (400, 4);
+        let px = end.place((w, h), 2.0, |wide| vec![255; wide * h * 4]);
+        let seen = |x: usize| px[(w + x) * 4 + 3];
+        assert!(seen(59) == 0 && seen(148) == 0, "outside its place");
+        assert!(seen(60) < 40 && seen(147) < 40 && seen(104) == 255);
     }
 
     /// The pointer on an icon brings up its name, and only while it is there.
@@ -1949,7 +2159,7 @@ mod tests {
                 ],
                 "{mode}"
             );
-            assert!(rx.try_recv().is_err(), "{mode}: a drag is not a click");
+            assert!(nothing_asked(&rx), "{mode}: a drag is not a click");
             // Resized from the right edge: wider, the left edge stays.
             MOVED.lock().unwrap().clear();
             at(w - 2.0, h / 2.0);
@@ -1970,7 +2180,7 @@ mod tests {
                 (w + 60.0, h),
                 "{mode}: drawn at the new size"
             );
-            assert!(rx.try_recv().is_err());
+            assert!(nothing_asked(&rx));
             // A click that doesn't move never triggers transcription (shortcut only).
             rt.invalidate();
             rt.frame(1.0 / 60.0);
@@ -1980,7 +2190,7 @@ mod tests {
             rt.pointer_up(30.0, h / 2.0);
             step(&mut rt);
             assert!(
-                rx.try_recv().is_err(),
+                nothing_asked(&rx),
                 "{mode}: clicking the floating overlay must not toggle transcription"
             );
         }
@@ -2030,7 +2240,7 @@ mod tests {
         step(&mut rt);
         rt.pointer_up(w / 2.0, h / 2.0);
         step(&mut rt);
-        assert!(rx.try_recv().is_err(), "idle click must not transcribe");
+        assert!(nothing_asked(&rx), "idle click must not transcribe");
         let _ = ph;
 
         // 2. Display card: dragging the visual 3-dot corner grip resizes both axes.
@@ -2060,7 +2270,7 @@ mod tests {
             "display corner grip resizes both width and height"
         );
         assert_eq!(rt.state.shape(), (dw + 50.0, dh + 30.0));
-        assert!(rx.try_recv().is_err());
+        assert!(nothing_asked(&rx));
     }
 
     /// When locked (`adjusting == false`, the default), the floating overlay
@@ -2112,7 +2322,7 @@ mod tests {
                 "{mode}: no move/resize while locked"
             );
             assert_eq!(rt.state.shape(), (w, h));
-            assert!(rx.try_recv().is_err());
+            assert!(nothing_asked(&rx));
 
             // Unlocking shows the grip.
             rt.state.adjusting = true;
