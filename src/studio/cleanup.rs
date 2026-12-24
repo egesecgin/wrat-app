@@ -700,7 +700,7 @@ pub(super) fn api_key_row(s: &Studio, p: Ink, b: &'static polish::Backend) -> El
         |s: &mut Studio| &mut s.api_key,
         save,
     )
-    .child(get)
+    .children((p.w >= 480.0 || s.api_key.text.trim().is_empty()).then_some(get))
 }
 
 /// A line to start your own instructions from.

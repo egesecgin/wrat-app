@@ -6,6 +6,8 @@ use super::*;
 
 /// Points. The stage the overlay is shown on.
 const STAGE_H: f32 = 184.0;
+/// The same in a low window.
+const STAGE_LOW: f32 = 122.0;
 
 /// The desktop the overlay sits on, made up: soft light and dark ground, so
 /// the overlay reads as something that floats.
@@ -23,7 +25,7 @@ fn stage(p: Ink) -> El {
     };
     col()
         .w_full()
-        .h(STAGE_H)
+        .h(if p.tight { STAGE_LOW } else { STAGE_H })
         .radius(16.0)
         .linear_gradient(2.4, [(0.0, a), (1.0, b)])
         .border(p.hair, p.t.card_border)
@@ -43,7 +45,7 @@ fn shrink(d: &wrat_core::config::Desk) -> f32 {
 fn graph_size(d: &wrat_core::config::Desk) -> (f32, f32) {
     if d.mode == "stage" {
         let k = shrink(d);
-        let (w, h) = crate::session::display_graph(d.stage);
+        let (w, h) = crate::session::display_size(d.stage);
         (w * k, h * k)
     } else {
         crate::session::capsule_graph(&d.size)
@@ -51,63 +53,125 @@ fn graph_size(d: &wrat_core::config::Desk) -> (f32, f32) {
 }
 
 /// What a take will look like: the capsule or the display, in the view,
-/// colours and size chosen, with a made-up voice moving in it.
+/// colours and size chosen, with a made-up voice moving in it. Drawn the way
+/// `capsule::view` draws the real one.
 pub(super) fn overlay(s: &Studio, p: Ink, key: &str) -> El {
     let d = &s.cfg.desk;
     let (gw, gh) = graph_size(d);
-    let ground = rune::oklch(0.16, 0.012, 285.0);
-    let graph = el()
-        .key("sample")
-        .size(gw, gh)
-        .pixels_fit(&s.sample, rune::SurfaceFit::Fill)
-        .a11y_hidden();
-    let dot = el()
-        .key("dot")
-        .size(8.0, 8.0)
-        .radius(4.0)
-        .fill(rune::oklch(0.66, 0.22, 25.0));
-    let clock = text("0:07")
-        .font(TextStyle::new(12.0, 550.0).features("'tnum' 1"))
-        .color(Color::WHITE.alpha(0.92));
+    let lower = if p.tight && d.mode == "stage" {
+        (STAGE_LOW - 24.0) / (STAGE_H - 24.0)
+    } else {
+        1.0
+    };
+    let (gw, gh) = (gw * lower, gh * lower);
+    let ground = rune::oklch(0.15, 0.012, 285.0);
+    let words = s.cfg.live_words;
+    let graph = |x: f32, y: f32| {
+        el().key("sample")
+            .absolute(x, y)
+            .size(gw, gh)
+            .pixels_fit(&s.sample, rune::SurfaceFit::Fill)
+            .a11y_hidden()
+    };
+    let dot = |size: f32| {
+        el().key("dot")
+            .size(size, size)
+            .radius(size / 2.0)
+            .fill(rune::oklch(0.66, 0.22, 25.0))
+    };
+    let clock = |px: f32| {
+        text("0:07")
+            .key("clock")
+            .font(TextStyle::new(px, 600.0).features("'tnum' 1"))
+            .color(Color::WHITE.alpha(0.92))
+    };
+    let said = |px: f32| TextStyle::new(px, 650.0).lh(px * 1.25);
     let shape = if d.mode == "stage" {
-        let k = shrink(d);
-        let (w, h) = crate::session::display_size(d.stage);
-        let pad = crate::session::DISPLAY_PAD * k;
-        col()
-            .key("shape")
-            .size(w * k, h * k)
-            .px(pad)
-            .pt(pad)
+        let bottom = words.then(|| {
+            let under = (gh * 0.55).min(84.0);
+            col()
+                .key("said")
+                .absolute(0.0, gh - under)
+                .size(gw, under)
+                .px(12.0)
+                .pb(11.0)
+                .justify_end()
+                .linear_gradient(
+                    std::f32::consts::PI,
+                    [(0.0, ground.alpha(0.0)), (0.6, ground.alpha(0.86))],
+                )
+                .a11y_hidden()
+                .child(
+                    text("Your words show here while you talk")
+                        .key("words")
+                        .font(said(15.0))
+                        .color(Color::WHITE)
+                        .wrap(),
+                )
+        });
+        el().key("shape")
+            .size(gw, gh)
             .radius(16.0)
+            .clip_rounded(16.0)
             .fill(ground)
-            .border(1.0, Color::WHITE.alpha(0.13))
-            .shadow(10.0, 30.0, Color::BLACK.alpha(0.35))
-            .child(graph)
+            .child(graph(0.0, 0.0))
+            .children(bottom)
             .child(
                 row()
                     .key("bar")
-                    .grow(1.0)
-                    .px(4.0)
+                    .absolute(12.0, 9.0)
+                    .h(16.0)
+                    .gap(6.0)
                     .center_y()
-                    .justify_between()
-                    .child(dot)
-                    .child(clock),
+                    .child(dot(7.0))
+                    .child(clock(11.0)),
             )
+            .border(1.0, Color::WHITE.alpha(0.13))
     } else {
         let (w, h) = crate::session::capsule_size(&d.size);
-        row()
-            .key("shape")
+        // The words get what the dot and the clock leave.
+        let ticker = words.then(|| {
+            row()
+                .key("ticker")
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_end()
+                .clip_fade(24.0, 0.0, 0.0, 0.0)
+                .a11y_hidden()
+                .child(
+                    text("your words show here")
+                        .key("words")
+                        .font(said((h * 0.33).clamp(12.0, 16.0)))
+                        .color(Color::WHITE),
+                )
+        });
+        el().key("shape")
             .size(w, h)
-            .px(14.0)
-            .gap(9.0)
-            .center_y()
             .radius(h / 2.0)
+            .clip_rounded(h / 2.0)
             .fill(ground)
+            .child(
+                el().key("back")
+                    .absolute(0.0, 0.0)
+                    .size(w, h)
+                    .opacity(if words { 0.45 } else { 1.0 })
+                    .clip_fade(h * 0.9, 0.0, h * 1.2, 0.0)
+                    .child(graph(0.0, (h - gh) / 2.0)),
+            )
+            .child(
+                row()
+                    .key("bar")
+                    .absolute(0.0, 0.0)
+                    .size(w, h)
+                    .px(h * 0.36)
+                    .gap(9.0)
+                    .center_y()
+                    .justify_between()
+                    .child(dot(8.0))
+                    .children(ticker)
+                    .child(clock(12.0)),
+            )
             .border(1.0, Color::WHITE.alpha(0.13))
-            .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
-            .child(dot)
-            .child(graph)
-            .child(clock)
     };
     stage(p)
         .key(key)
@@ -470,6 +534,18 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
             None,
         ));
     }
+    let live = wrat_core::live::available(&s.cfg);
+    during.push(setting(
+        p,
+        "live-words",
+        "Words while you talk",
+        live.as_ref().err().map_or("", String::as_str),
+        toggle(p, s.cfg.live_words),
+        Some(|s: &mut Studio| {
+            s.cfg.live_words = !s.cfg.live_words;
+            s.changed();
+        }),
+    ));
     during.push(setting(
         p,
         "split",

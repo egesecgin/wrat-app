@@ -969,7 +969,7 @@ pub(super) fn cloud_key_row(s: &Studio, p: Ink, engine: &str) -> El {
         |s: &mut Studio| &mut s.api_key,
         save,
     )
-    .child(get)
+    .children((p.w >= 480.0 || s.api_key.text.trim().is_empty()).then_some(get))
 }
 
 #[cfg(test)]

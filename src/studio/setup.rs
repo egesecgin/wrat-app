@@ -197,7 +197,9 @@ fn title(p: Ink, words: &str, about: &str) -> El {
         .child(
             text(words.to_string())
                 .key("title")
-                .font(if p.roomy {
+                .font(if p.tight {
+                    TextStyle::new(26.0, 700.0).lh(31.0)
+                } else if p.roomy {
                     TextStyle::new(38.0, 700.0).lh(46.0)
                 } else {
                     TextStyle::new(30.0, 700.0).lh(36.0)
@@ -209,7 +211,9 @@ fn title(p: Ink, words: &str, about: &str) -> El {
         .children((!about.is_empty()).then(|| {
             text(about.to_string())
                 .key("aside")
-                .font(if p.roomy {
+                .font(if p.tight {
+                    TextStyle::new(14.0, 400.0).lh(20.0)
+                } else if p.roomy {
                     TextStyle::new(17.0, 400.0).lh(25.0)
                 } else {
                     TextStyle::new(15.0, 400.0).lh(22.0)
@@ -326,7 +330,11 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
             900.0
         })
         .self_center()
-        .h(if p.roomy { 110.0 } else { 66.0 })
+        .h(match (p.roomy, p.tight) {
+            (true, _) => 110.0,
+            (_, true) => 58.0,
+            _ => 66.0,
+        })
         .px(20.0)
         .center_y()
         .child(
@@ -374,7 +382,11 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
         .w_full()
         .max_w(if p.roomy { STEP_W + 120.0 } else { STEP_W })
         .items_center()
-        .gap(if p.roomy { 30.0 } else { 22.0 })
+        .gap(match (p.roomy, p.tight) {
+            (true, _) => 30.0,
+            (_, true) => 13.0,
+            _ => 22.0,
+        })
         .children(body)
         .children((!s.note.is_empty()).then(|| caption(p, "note", &s.note, p.tint)));
     col()
@@ -400,8 +412,9 @@ pub(super) fn setup_view(s: &Studio, p: Ink, step: usize) -> El {
                         .w_full()
                         .grow(1.0)
                         .px(space::S6)
-                        .pt(40.0)
-                        .pb(12.0)
+                        // The window's buttons are up there.
+                        .pt(if p.tight { 28.0 } else { 40.0 })
+                        .pb(if p.tight { 4.0 } else { 12.0 })
                         .items_center()
                         .justify_center()
                         .child(page),
@@ -679,9 +692,9 @@ fn keys_step(s: &Studio, p: Ink) -> Vec<El> {
         col()
             .key("keys-stage")
             .w_full()
-            .h(164.0)
+            .h(if p.tight { 126.0 } else { 164.0 })
             .center()
-            .gap(18.0)
+            .gap(if p.tight { 10.0 } else { 18.0 })
             .radius(18.0)
             .fill(if lit { p.accent.alpha(0.12) } else { p.t.card })
             .border(p.hair, if lit { p.accent } else { p.t.card_border })

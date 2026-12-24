@@ -399,10 +399,11 @@ pub(super) fn field_row(
                 .w(FIELD_LABEL),
         )
         .child(field_box(p, edit, placeholder, secure, field, save))
-        .child(if typed {
-            primary_button(p, "save", "Save", save)
+        .children(if typed {
+            Some(primary_button(p, "save", "Save", save))
         } else {
-            quiet_button(p, "save", "Save")
+            // In a narrow window the field needs the room.
+            (p.w >= 480.0).then(|| quiet_button(p, "save", "Save"))
         })
 }
 
@@ -567,7 +568,8 @@ pub(super) fn setting(
     control: El,
     flip: Option<fn(&mut Studio)>,
 ) -> El {
-    let mut words = col().key("words").gap(1.0).grow(1.0).min_w(0.0).child(
+    // A long value in the control never squeezes the label away.
+    let mut words = col().key("words").gap(1.0).grow(1.0).min_w(64.0).child(
         text(label)
             .key("label")
             .font(type_::BODY)
@@ -839,6 +841,8 @@ pub(super) fn picker(p: Ink, key: &'static str, shown: &str, open: fn(&mut Studi
         .focusable(true)
         .h(28.0)
         .max_w(300.0)
+        .min_w(0.0)
+        .shrink()
         .px(space::S3)
         .gap(space::S2)
         .center_y()
