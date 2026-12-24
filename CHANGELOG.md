@@ -6,6 +6,19 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 
 ## Unreleased
 
+### Changed
+
+- The display's graph runs to the edges of the card. The clock, the style and small icons for hands-free, marked to be cleaned and where the take goes sit in one line at the top.
+- When a take is done the display shows the end of the text, where it went and how many words it was.
+- A take that fails says what happened and what to do about it in two lines.
+- The capsule has the same icons and the same finished state.
+- The display draws at 30 frames a second.
+
+### Fixed
+
+- The ridge view no longer has stepped sides or a line along its bottom.
+- Two graphs side by side no longer meet in a hard line.
+
 ## 0.4.0 - 2026-12-09
 
 ### New

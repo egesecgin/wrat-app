@@ -3,6 +3,7 @@
 //! tells the windows what to show. Nothing else touches audio, so there is
 //! nothing to lock and nothing a slow window can stall.
 
+use crate::spoken::{self, Heard};
 use crate::viz::{self, Signal};
 use rune::{LiveText, Pixels};
 use std::collections::VecDeque;
@@ -113,6 +114,8 @@ pub struct Status {
     /// The clean key was pressed during the take (clean mode "On a key"):
     /// it will be cleaned up.
     pub marked: bool,
+    /// The app the words went back to, by name, once they are pasted.
+    pub into: Option<String>,
 }
 
 impl Default for Status {
@@ -133,6 +136,7 @@ impl Default for Status {
             destination: String::new(),
             locked: false,
             marked: false,
+            into: None,
         }
     }
 }
@@ -140,6 +144,10 @@ impl Default for Status {
 /// Where the session draws and whom it tells.
 pub struct Outputs {
     pub publish: Box<dyn Fn(Status) + Send>,
+    /// The words of the take being recorded, as they are made out. Apart
+    /// from the status: they change several times a second, and only the
+    /// overlay shows them.
+    pub heard: Box<dyn Fn(Heard) + Send>,
     pub history_changed: Box<dyn Fn() + Send>,
     /// The session changed the look itself (surprise, the overlay's menu).
     pub look_changed: Box<dyn Fn(&Config) + Send>,
@@ -161,36 +169,55 @@ pub fn capsule_size(size: &str) -> (f32, f32) {
     }
 }
 
-/// Points. The part of the capsule the graph gets.
+/// Points. The part of a preset capsule the graph gets.
 pub fn capsule_graph(size: &str) -> (f32, f32) {
     graph_of(capsule_size(size))
 }
 
-/// Points. The part of a capsule this big the graph gets.
+/// Points. The part of a capsule this big the graph gets: all of its width,
+/// with a little air above and below.
 pub fn graph_of((w, h): (f32, f32)) -> (f32, f32) {
-    (w - 86.0, h - 14.0)
+    (w, h - 12.0)
 }
 
-/// Points. The display's outer size: what was asked for, within reason.
+/// Points. The display's outer size: what was asked for, within reason. The
+/// graph fills it to the edges.
 pub fn display_size(asked: (f32, f32)) -> (f32, f32) {
     (asked.0.clamp(220.0, 640.0), asked.1.clamp(160.0, 480.0))
 }
 
-pub const DISPLAY_PAD: f32 = 10.0;
-pub const DISPLAY_BAR: f32 = 38.0;
+/// The display's graph as an image: its width and height in pixels, and how
+/// many of them make a point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub w: usize,
+    pub h: usize,
+    pub scale: f32,
+}
 
-/// Points. The part of the display the graph gets.
-pub fn display_graph(asked: (f32, f32)) -> (f32, f32) {
-    let (w, h) = display_size(asked);
-    (w - 2.0 * DISPLAY_PAD, h - DISPLAY_PAD - DISPLAY_BAR)
+/// Pixels. The most a display frame has: past that the GPU scales it up.
+const DISPLAY_PIXELS: f32 = 640_000.0;
+
+/// The image for a display this many points across.
+pub fn display_frame((w, h): (f32, f32)) -> Frame {
+    let (w, h) = (w.max(40.0), h.max(40.0));
+    let scale = SCALE.min((DISPLAY_PIXELS / (w * h)).sqrt());
+    Frame {
+        w: (w * scale) as usize,
+        h: (h * scale) as usize,
+        scale,
+    }
 }
 
 /// Points. The main window's preview graph at its widest; it narrows with
 /// the window.
 pub const PREVIEW: (f32, f32) = (520.0, 150.0);
 /// The preview on its own (no take) is decoration: 20 frames a second. A
-/// take draws at 60.
+/// take draws at 60 on the capsule, and at 30 on the display, which has
+/// twenty times the pixels.
 const PREVIEW_FRAME: Duration = Duration::from_millis(50);
+const CAPSULE_FRAME: Duration = Duration::from_millis(16);
+const DISPLAY_FRAME: Duration = Duration::from_micros(33_400);
 /// Seconds. After the stand-in voice falls silent, the longest the preview
 /// keeps drawing for a view to come to rest before it stops.
 const PREVIEW_SETTLE: f32 = 3.0;
@@ -249,6 +276,19 @@ type RunFile = fn(FileJob, &AtomicU8, &AtomicBool) -> Result<TakeDone, String>;
 
 fn run_file(job: FileJob, stage: &AtomicU8, cancel: &AtomicBool) -> Result<TakeDone, String> {
     job.run(stage, cancel)
+}
+
+/// Follows the words of the take being recorded: called once a frame, it says
+/// what has been made out so far.
+type Ear = Box<dyn FnMut() -> Heard>;
+
+/// Starts listening along to a take, on this machine only. None: no words
+/// until the take is over. A stand-in under test.
+type Listen = fn(&Config, &Capture) -> Option<Ear>;
+
+/// The engine that listens along plugs in here.
+fn listen(_: &Config, _: &Capture) -> Option<Ear> {
+    None
 }
 
 /// Runs a take's job: the engine, or a stand-in under test.
@@ -334,7 +374,7 @@ struct Session {
     demo: VecDeque<f32>,
     demo_t: f32,
     /// The display's graph, in image pixels, while the display is the shape.
-    display_px: Option<(usize, usize)>,
+    display_px: Option<Frame>,
     /// The effect playing over the display since a take landed.
     done_fx: Option<(String, u32, Instant)>,
     /// Keep drawing the display until then: lets a view settle after a take
@@ -373,10 +413,20 @@ struct Session {
     /// The capsule's size when it was dragged to one, not a preset's.
     capsule_fit: Option<(f32, f32)>,
     run_take: RunTake,
+    listen: Listen,
+    /// What is listening along to the take in flight, and what it last said.
+    ear: Option<Ear>,
+    heard: Heard,
+    /// The name of the app in `front`, once it has been looked up.
+    front_name: Option<Receiver<String>>,
 }
 
+/// How long a view gets to come to rest once a take ends: the ridge's last
+/// line takes that long to reach the back.
+const SETTLE: Duration = Duration::from_millis(3400);
+
 /// How long a done effect plays.
-const DONE_SECS: f32 = 0.9;
+pub const DONE_SECS: f32 = 0.9;
 
 /// A different number every call, well mixed.
 fn seed() -> u32 {
@@ -457,6 +507,10 @@ impl Session {
             give_back: None,
             capsule_fit: None,
             run_take,
+            listen,
+            ear: None,
+            heard: Heard::default(),
+            front_name: None,
         }
         .with_stand_in()
     }
@@ -471,6 +525,13 @@ impl Session {
         self.run_take = |job, stage| {
             let words = stand_in_words().unwrap_or_default();
             job.run_with(stage, move |_, _| Ok(words.clone()))
+        };
+        self.listen = |_, _| {
+            let words = stand_in_words().unwrap_or_default();
+            let started = Instant::now();
+            Some(Box::new(move || {
+                spoken::demo(&words, started.elapsed().as_secs_f32())
+            }))
         };
         self.copy = |text| {
             use std::io::Write;
@@ -491,10 +552,13 @@ impl Session {
         let mut last = Instant::now();
         loop {
             // Asleep unless something moves: an idle wrat costs nothing.
-            let display_moving = self.display_px.is_some()
-                && (self.done_fx.is_some() || self.settle_display.is_some());
-            let wait = if self.capture.is_some() || display_moving {
-                Some(Duration::from_millis(16))
+            let moving = self.done_fx.is_some() || self.settle_display.is_some();
+            let wait = if self.capture.is_some() || moving {
+                Some(if self.display_px.is_some() {
+                    DISPLAY_FRAME
+                } else {
+                    CAPSULE_FRAME
+                })
             } else if self.preview && !self.preview_still {
                 Some(PREVIEW_FRAME)
             } else if self.job.is_some() || self.file.is_some() || self.settle_at.is_some() {
@@ -569,17 +633,7 @@ impl Session {
                 self.wake_preview();
             }
             Cmd::Display(size) => {
-                self.display_px = size.map(|(w, h)| {
-                    // Twice the point size for a crisp image, but never more
-                    // pixels than a frame can afford: past that the GPU scales.
-                    let (mut w, mut h) = (w.max(40.0) * SCALE, h.max(40.0) * SCALE);
-                    let over = (w * h / 460_000.0).sqrt();
-                    if over > 1.0 {
-                        w /= over;
-                        h /= over;
-                    }
-                    (w as usize, h as usize)
-                });
+                self.display_px = size.map(display_frame);
                 self.settle_display = Some(Instant::now() + Duration::from_millis(600));
                 self.display_peek = Some(Instant::now() + DISPLAY_PEEK);
             }
@@ -613,6 +667,7 @@ impl Session {
             // An unfinished capture deletes its own recording when
             // dropped; the path goes too, in case there was none.
             self.capture = None;
+            self.ear = None;
             if let Some(wav) = self.wav.take() {
                 let _ = std::fs::remove_file(wav);
             }
@@ -873,6 +928,7 @@ impl Session {
         // Where you are right now is where the words go back to. Noted before
         // anything else happens, and never our own window.
         self.front = front_app().filter(|id| id != BUNDLE_ID);
+        self.front_name = self.front.clone().map(name_of);
         // Edit selection: the selected text is copied now, while the app it
         // is in is still in front, and the clipboard is put back afterwards.
         self.selection = None;
@@ -924,8 +980,11 @@ impl Session {
                     destination: wrat_core::take::destination(&self.cfg),
                     locked: false,
                     marked: false,
+                    into: None,
                 };
                 self.status.style = self.style_shown();
+                self.ear = (self.listen)(&self.cfg, &cap);
+                self.hear(Heard::default());
                 self.capture = Some(cap);
                 self.take_started = Instant::now();
                 self.last_checkpoint = Instant::now();
@@ -938,6 +997,14 @@ impl Session {
                 self.give_back_clipboard(Duration::ZERO);
                 self.set_phase(Phase::Failed(e))
             }
+        }
+    }
+
+    /// The words so far are `heard`: pass them on if that is news.
+    fn hear(&mut self, heard: Heard) {
+        if heard != self.heard {
+            self.heard = heard.clone();
+            (self.out.heard)(heard);
         }
     }
 
@@ -988,6 +1055,9 @@ impl Session {
             return;
         };
         self.cue("Pop");
+        if let Some(mut ear) = self.ear.take() {
+            self.hear(ear());
+        }
         let finished = capture.finish();
         self.stopped(finished);
     }
@@ -1013,7 +1083,7 @@ impl Session {
             return self.set_phase(Phase::Idle);
         }
         self.status.seconds = seconds;
-        self.settle_display = Some(Instant::now() + Duration::from_millis(2500));
+        self.settle_display = Some(Instant::now() + SETTLE);
         let mut job = TakeJob::from_cfg(&self.cfg, wav, self.front.clone(), self.command);
         job.selection = self.selection.take();
         // Clean mode "On a key": cleaned when the key was pressed during it.
@@ -1041,6 +1111,9 @@ impl Session {
             self.wake_preview();
         }
         self.was_recording = recording;
+        // The stand-in voice waits until the take is off the screen: the
+        // overlay draws from the same signal, and is coming to rest.
+        let resting = self.preview && self.status.phase == Phase::Idle;
         if let Some(cap) = &self.capture {
             if self.live == 2 && !self.cfg.desk.split {
                 // Mic and system audio as one graph: what is heard, together.
@@ -1103,15 +1176,19 @@ impl Session {
                 self.publish();
             }
             self.draw();
+            if let Some(mut ear) = self.ear.take() {
+                self.hear(ear());
+                self.ear = Some(ear);
+            }
             if let Some(e) = died {
                 // The device went away mid-sentence. What was said so far is
                 // still worth transcribing.
                 self.status.warning = Some(e);
                 self.stop();
             }
-        } else if self.preview && !self.preview_still && (self.reduced)() {
+        } else if resting && !self.preview_still && (self.reduced)() {
             self.still_preview();
-        } else if self.preview && !self.preview_still {
+        } else if resting && !self.preview_still {
             // The stand-in voice is one track.
             self.live = 1;
             self.demo_t += dt;
@@ -1131,14 +1208,12 @@ impl Session {
             if quiet && (!moved || self.demo_t >= self.demo_quiet_t + PREVIEW_SETTLE) {
                 self.preview_still = true;
             }
-        } else if self.display_px.is_some()
-            && (self.done_fx.is_some() || self.settle_display.is_some())
-        {
+        } else if self.done_fx.is_some() || self.settle_display.is_some() {
             // Nobody is talking: let the view come to rest, then stop drawing.
             for signal in self.signals.iter_mut().take(self.live) {
                 signal.feed(&self.silence, 0.0, dt);
             }
-            self.draw_display();
+            self.draw_overlay();
         }
         if self
             .done_fx
@@ -1253,6 +1328,11 @@ impl Session {
         self.status.raw = done.raw;
         self.status.last_file = None;
         self.status.warning = warning;
+        self.status.into = self
+            .front_name
+            .take()
+            .filter(|_| pasted)
+            .and_then(|name| name.recv_timeout(Duration::from_millis(80)).ok());
         self.command = false;
         // Reduce motion: the capsule's "Pasted" says it without an effect.
         if self.cfg.desk.done != "off" && !(self.reduced)() {
@@ -1286,24 +1366,26 @@ impl Session {
     fn compose_on(&self, c: &mut viz::Canvas, w: usize, h: usize, scale: f32) -> Vec<u8> {
         let pal = &wrat_core::palette::of(&self.cfg);
         let view = self.cfg.desk.viz.as_str();
-        if !self.split() {
-            return viz::render_on(c, view, &self.signals[0], pal, w, h, scale);
+        if self.split() {
+            viz::render_pair(c, view, &self.signals, pal, w, h, scale)
+        } else {
+            viz::render_on(c, view, &self.signals[0], pal, w, h, scale)
         }
-        let gap = (6.0 * scale) as usize;
-        let half = w.saturating_sub(gap) / 2;
-        let left = viz::render_on(c, view, &self.signals[0], pal, half, h, scale);
-        let right = viz::render_on(c, view, &self.signals[1], pal, half, h, scale);
-        let mut out = vec![0u8; w * h * 4];
-        for y in 0..h {
-            let row = y * w * 4;
-            out[row..row + half * 4].copy_from_slice(&left[y * half * 4..(y + 1) * half * 4]);
-            let at = row + (w - half) * 4;
-            out[at..at + half * 4].copy_from_slice(&right[y * half * 4..(y + 1) * half * 4]);
-        }
-        out
     }
 
     fn draw(&mut self) {
+        if self.preview {
+            self.draw_preview(false);
+        }
+        self.draw_overlay();
+    }
+
+    /// The graph of whichever shape is on screen: the display's or the
+    /// capsule's.
+    fn draw_overlay(&mut self) {
+        if self.display_px.is_some() {
+            return self.draw_display();
+        }
         let (w, h) = self
             .capsule_fit
             .map(graph_of)
@@ -1311,19 +1393,14 @@ impl Session {
         let (w, h) = ((w * SCALE) as usize, (h * SCALE) as usize);
         let rgba = self.compose(CAPSULE, w, h, SCALE);
         self.out.capsule.set(w as u32, h as u32, rgba);
-        if self.preview {
-            self.draw_preview(false);
-        }
-        self.draw_display();
     }
 
     /// The display's graph, at whatever size the display is.
     fn draw_display(&mut self) {
-        let Some((w, h)) = self.display_px else {
+        let Some(Frame { w, h, scale }) = self.display_px else {
             return;
         };
         let pal = &wrat_core::palette::of(&self.cfg);
-        let scale = SCALE.min(w as f32 / 180.0).max(1.0);
         let mut rgba = self.compose(DISPLAY, w, h, scale);
         if let Some((fx, roll, at)) = &self.done_fx {
             let over = viz::render_done(
@@ -1421,7 +1498,7 @@ fn fingerprint(rgba: &[u8]) -> u64 {
 }
 
 /// `top` over `bottom`, both straight-alpha RGBA of the same size.
-fn composite(bottom: &mut [u8], top: &[u8]) {
+pub fn composite(bottom: &mut [u8], top: &[u8]) {
     for (b, t) in bottom
         .as_chunks_mut::<4>()
         .0
@@ -1452,6 +1529,22 @@ fn front_app() -> Option<String> {
         paste::remember_front_app();
         paste::front_app()
     }
+}
+
+/// The name of the app with this bundle id, looked up on the side: asking
+/// the system takes longer than a take should wait to start.
+fn name_of(id: String) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let name = paste::running_apps()
+            .into_iter()
+            .find(|(_, app)| *app == id)
+            .map(|(name, _)| name);
+        if let Some(name) = name {
+            let _ = tx.send(name);
+        }
+    });
+    rx
 }
 
 /// Put the clipboard into the app the take came from.
@@ -1488,6 +1581,7 @@ mod tests {
         let shown = seen.clone();
         let out = Outputs {
             publish: Box::new(move |status: Status| shown.lock().unwrap().push(status.phase)),
+            heard: Box::new(|_| {}),
             history_changed: Box::new(|| {}),
             look_changed: Box::new(|_| {}),
             adjusting_changed: Box::new(|_| {}),

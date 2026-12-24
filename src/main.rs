@@ -7,6 +7,7 @@ mod icon;
 mod place;
 mod session;
 mod sheet;
+mod spoken;
 mod studio;
 mod tray;
 mod update;
@@ -18,6 +19,7 @@ use rune::{
     OverlayInput, OverlayPlacement, Pixels,
 };
 use session::{Cmd, Outputs, Phase, Status, capsule_size};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -82,7 +84,7 @@ fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk)
         }
     });
     let _ = tx.send(Cmd::CapsuleSize(fit));
-    let _ = tx.send(Cmd::Display(stage.then(|| session::display_graph(size))));
+    let _ = tx.send(Cmd::Display(stage.then_some(size)));
     said
 }
 
@@ -113,6 +115,9 @@ fn capsule_log(line: &str) {
         let _ = writeln!(f, "{at} {line}");
     }
 }
+
+/// How long the capsule or the display takes to go.
+const FADE_OUT: Duration = Duration::from_millis(220);
 
 fn hint(cfg: &Config) -> String {
     cfg.hotkey
@@ -147,17 +152,21 @@ impl Shown {
     /// and gone after it; only the capsule can be asked to stay. A take that
     /// just started always shows it, even if it is thought to be up already.
     fn next(&mut self, now: std::time::Instant) -> Option<bool> {
-        let peeking = self.peek.is_some_and(|until| now < until);
-        let want = self.active
-            || self.adjusting
-            || peeking
-            || (self.desk.mode != "stage" && self.desk.show == "always");
+        let want = self.wanted(now);
         let started = std::mem::take(&mut self.started);
         if want == self.visible && !(want && started) {
             return None;
         }
         self.visible = want;
         Some(want)
+    }
+
+    /// Whether it has a reason to be on screen.
+    fn wanted(&self, now: std::time::Instant) -> bool {
+        self.active
+            || self.adjusting
+            || self.peek.is_some_and(|until| now < until)
+            || (self.desk.mode != "stage" && self.desk.show == "always")
     }
 
     /// A take is in some state other than idle, or not.
@@ -319,6 +328,9 @@ fn run() {
         overlay_spec,
         Capsule {
             status: Status::default(),
+            spoken: Default::default(),
+            finished: Default::default(),
+            named: None,
             graph: graph.clone(),
             clock: clock.clone(),
             size: cfg.desk.size.clone(),
@@ -462,7 +474,7 @@ fn run() {
                         ));
                     });
                 } else {
-                    overlay.fade_out(Duration::from_millis(220));
+                    overlay.fade_out(FADE_OUT);
                 }
             }
         }
@@ -624,7 +636,7 @@ fn run() {
                     .map(|s| s.desk.mode == "stage")
                     .unwrap_or(false);
                 let _ = tx.send(if stage {
-                    Cmd::Display(Some(session::display_graph((r[2], r[3]))))
+                    Cmd::Display(Some((r[2], r[3])))
                 } else {
                     Cmd::CapsuleSize(Some((r[2], r[3])))
                 });
@@ -645,6 +657,7 @@ fn run() {
                 let (main, overlay, shown, sync) =
                     (main.clone(), overlay.clone(), shown.clone(), sync.clone());
                 let said = session::stand_in_words().is_some();
+                let turn = Arc::new(AtomicU64::new(0));
                 Box::new(move |status: Status| {
                     if said {
                         eprintln!(
@@ -652,14 +665,42 @@ fn run() {
                             status.phase, status.style, status.marked, status.last
                         );
                     }
+                    let mut stays = true;
                     if let Ok(mut s) = shown.lock() {
                         s.set_active(status.phase != Phase::Idle);
+                        stays = s.wanted(std::time::Instant::now());
                     }
                     let for_capsule = status.clone();
-                    overlay.update(move |c: &mut Capsule, _| c.status = for_capsule);
+                    let now = turn.fetch_add(1, Ordering::SeqCst) + 1;
+                    if stays {
+                        overlay.update(move |c: &mut Capsule, tx| {
+                            c.set_status(for_capsule);
+                            tx.animated();
+                        });
+                    } else {
+                        // It is on its way out: it leaves as it was, and is
+                        // idle by the time it is seen again.
+                        let (overlay, turn) = (overlay.clone(), turn.clone());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(FADE_OUT + Duration::from_millis(60));
+                            if turn.load(Ordering::SeqCst) == now {
+                                overlay.update(move |c: &mut Capsule, _| c.set_status(for_capsule));
+                            }
+                        });
+                    }
                     // A take started or ended: its shortcuts come or go.
                     main.update(move |s: &mut Studio, _| s.set_status(status));
                     sync();
+                })
+            },
+            heard: {
+                let overlay = overlay.clone();
+                Box::new(move |heard| {
+                    overlay.update(move |c: &mut Capsule, tx| {
+                        if c.hear(&heard) {
+                            tx.animated();
+                        }
+                    })
                 })
             },
             history_changed: {
@@ -946,6 +987,7 @@ fn check(seconds: u64) -> i32 {
         rx,
         Outputs {
             publish: Box::new(move |status| drop(seen_tx.send(status))),
+            heard: Box::new(|_| {}),
             history_changed: Box::new(|| {}),
             look_changed: Box::new(|_| {}),
             adjusting_changed: Box::new(|_| {}),
@@ -955,6 +997,11 @@ fn check(seconds: u64) -> i32 {
             clock: LiveText::new("0:00"),
         },
     );
+    // Drawn as the app would draw it, so what this costs is what a take costs.
+    let desk = Config::load().desk;
+    if desk.mode == "stage" {
+        let _ = tx.send(Cmd::Display(Some(session::display_size(desk.stage))));
+    }
     let _ = tx.send(Cmd::Toggle(Some("desktop")));
     let started = std::time::Instant::now();
     let mut stopped = false;
@@ -1039,22 +1086,28 @@ fn preview(what: &str) -> bool {
             } else {
                 0.0
             };
-            rune::run(AppSpec::new(
-                "capsule",
-                (size.0 + 28.0 + room, size.1 + 28.0 + room / 4.0),
-                preview_capsule,
-                capsule::view,
-            ));
+            rune::run(AppSpec {
+                poll: Some(play),
+                ..AppSpec::new(
+                    "capsule",
+                    (size.0 + 28.0 + room, size.1 + 28.0 + room / 4.0),
+                    preview_capsule,
+                    capsule::view,
+                )
+            });
             true
         }
         Some("display") => {
             let size = session::display_size(preview_display_size(&parts));
-            rune::run(AppSpec::new(
-                "capsule",
-                (size.0 + 28.0, size.1 + 28.0),
-                preview_display,
-                capsule::view,
-            ));
+            rune::run(AppSpec {
+                poll: Some(play),
+                ..AppSpec::new(
+                    "capsule",
+                    (size.0 + 28.0, size.1 + 28.0),
+                    preview_display,
+                    capsule::view,
+                )
+            });
             true
         }
         Some("studio") => {
@@ -1081,65 +1134,33 @@ fn preview(what: &str) -> bool {
     }
 }
 
+/// `capsule:<phase>:<size>:<view>:<theme>:<style>`, then flags, see
+/// `preview_take`.
 fn preview_capsule() -> Capsule {
     let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
-    let mut parts = spec.split(':').skip(1);
-    let phase = match parts.next().unwrap_or("recording") {
-        "transcribing" => Phase::Transcribing { polishing: false },
-        "polishing" => Phase::Transcribing { polishing: true },
-        "copied" => Phase::Done { pasted: false },
-        "pasted" => Phase::Done { pasted: true },
-        "failed" => Phase::Failed("No speech detected.".into()),
-        "idle" => Phase::Idle,
-        _ => Phase::Recording,
+    let parts: Vec<&str> = spec.split(':').collect();
+    let part = |i: usize, default: &'static str| {
+        let given = parts.get(i).copied().filter(|p| !p.is_empty());
+        given.unwrap_or(default).to_string()
     };
-    let size = parts.next().unwrap_or("medium").to_string();
-    let view = parts.next().unwrap_or("wave").to_string();
-    let theme = parts.next().unwrap_or("magma").to_string();
+    let size = part(2, "medium");
     // A size as `300x48`: where it was dragged to.
     let fit = size
         .split_once('x')
         .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)));
     let mut c = capsule::demo(
-        phase,
+        preview_phase(&part(1, "recording")),
         if fit.is_some() { "medium" } else { &size },
-        &theme,
-        &view,
+        &part(4, "magma"),
+        &part(3, "wave"),
     );
     c.fit = fit;
-    // `WRAT_PREVIEW_AT=3.1`: the made-up voice this many seconds in, so a
-    // run of snapshots can be strung into a moving picture.
-    let at = std::env::var("WRAT_PREVIEW_AT")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok());
-    if let Some(fit) = fit {
-        let (gw, gh) = session::graph_of(fit);
-        let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
-        c.graph.set(
-            (gw * 2.0) as u32,
-            (gh * 2.0) as u32,
-            viz::render(
-                &view,
-                &viz::demo_signal(at.unwrap_or(2.6)),
-                &pal,
-                (gw * 2.0) as usize,
-                (gh * 2.0) as usize,
-                2.0,
-            ),
-        );
-    }
-    // `capsule:<phase>:<size>:<view>:<theme>:<style>:locked:marked`: the
-    // style a take is written in, a take locked on hands-free, one the clean
-    // key marked.
-    c.status.style = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
-    let rest: Vec<&str> = parts.collect();
-    c.status.locked = rest.contains(&"locked");
-    c.status.marked = rest.contains(&"marked");
-    // A scripted drag has no desktop: it moves on the window's points, and
-    // says where it would put the capsule.
-    c.pointer = || None;
-    c.screens = || vec![[0.0, 0.0, 1512.0, 982.0]];
-    c.mover = Some(Arc::new(|m| eprintln!("capsule: {m:?}")));
+    preview_take(
+        &mut c,
+        &part(3, "wave"),
+        &part(5, ""),
+        &parts[parts.len().min(6)..],
+    );
     c
 }
 
@@ -1172,51 +1193,159 @@ fn preview_display_size(parts: &[&str]) -> (f32, f32) {
     )
 }
 
-/// `display:<phase>:<view>:<theme>:<width>:<height>:<style>:<destination>`
+/// `display:<phase>:<view>:<theme>:<width>:<height>:<style>:<destination>`,
+/// then any of the flags of a capsule. A phase is `recording`,
+/// `transcribing`, `polishing`, `pasted`, `copied`, `failed`, `idle`, or
+/// `play`: a whole take from start to end, for a moving picture.
 fn preview_display() -> Capsule {
     let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
     let parts: Vec<&str> = spec.split(':').collect();
-    let phase = match parts.get(1).copied().unwrap_or("recording") {
-        "transcribing" => Phase::Transcribing { polishing: false },
-        "copied" => Phase::Done { pasted: false },
-        "idle" => Phase::Idle,
-        _ => Phase::Recording,
+    let part = |i: usize, default: &'static str| {
+        let given = parts.get(i).copied().filter(|p| !p.is_empty());
+        given.unwrap_or(default).to_string()
     };
     let mut c = capsule::demo_display(
-        phase,
-        parts.get(2).copied().unwrap_or("rings"),
-        parts.get(3).copied().unwrap_or("magma"),
+        preview_phase(&part(1, "recording")),
+        &part(2, "rings"),
+        &part(3, "magma"),
         preview_display_size(&parts),
     );
-    if let Some(at) = std::env::var("WRAT_PREVIEW_AT")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-    {
-        let (gw, gh) = session::display_graph(preview_display_size(&parts));
-        let (pw, ph) = ((gw * 2.0) as usize, (gh * 2.0) as usize);
-        let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
-        c.display_pixels.set(
-            pw as u32,
-            ph as u32,
-            viz::render(
-                parts.get(2).copied().unwrap_or("rings"),
-                &viz::demo_signal(at),
-                &pal,
-                pw,
-                ph,
-                2.0,
-            ),
-        );
-    }
-    c.status.style = parts
-        .get(6)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
-    c.status.destination = parts.get(7).map(|s| s.to_string()).unwrap_or_default();
-    // `…:<destination>:locked:marked`: locked on hands-free, marked by the clean key.
-    c.status.locked = parts.iter().skip(8).any(|p| *p == "locked");
-    c.status.marked = parts.iter().skip(8).any(|p| *p == "marked");
+    c.status.destination = part(7, "");
+    preview_take(
+        &mut c,
+        &part(2, "rings"),
+        &part(6, ""),
+        &parts[parts.len().min(8)..],
+    );
     c
+}
+
+fn preview_phase(name: &str) -> Phase {
+    match name {
+        "transcribing" => Phase::Transcribing { polishing: false },
+        "polishing" => Phase::Transcribing { polishing: true },
+        "copied" => Phase::Done { pasted: false },
+        "pasted" => Phase::Done { pasted: true },
+        "failed" => Phase::Failed("No speech detected.".into()),
+        "offline" => Phase::Failed(
+            "Groq request failed: dns error. Your recording is safe: /tmp/wrat-unsent.wav".into(),
+        ),
+        "idle" => Phase::Idle,
+        _ => Phase::Recording,
+    }
+}
+
+/// `WRAT_PREVIEW_AT=3.1`: this many seconds into the made-up take, so a run
+/// of snapshots can be strung into a moving picture.
+fn preview_at() -> Option<f32> {
+    std::env::var("WRAT_PREVIEW_AT").ok()?.parse().ok()
+}
+
+/// The parts of a preview the capsule and the display share: the style, and
+/// the flags `locked` (hands-free), `marked` (by the clean key), `words`
+/// (heard as you talk), `split` (mic and system audio), `warned` (it could
+/// not paste), `notice` and `named` (the pointer on where it goes).
+fn preview_take(c: &mut Capsule, view: &str, style: &str, flags: &[&str]) {
+    let has = |flag: &str| flags.contains(&flag);
+    c.status.style = (!style.is_empty()).then(|| style.to_string());
+    c.status.locked = has("locked");
+    c.status.marked = has("marked");
+    c.status.into = Some("Notes".into());
+    c.status.warning = has("warned").then(|| "Could not switch back to your app.".into());
+    c.status.notice = has("notice")
+        .then(|| "Waiting for system audio. If macOS is asking, allow Wrat Audio.".into());
+    c.named = has("named").then_some("destination");
+    c.status.last = Some(spoken::SAMPLE.into());
+    let status = c.status.clone();
+    // As if it had just come to this state.
+    c.status.phase = Phase::Idle;
+    c.set_status(status);
+    let at = preview_at();
+    if let Some(at) = at {
+        c.clock
+            .set(format!("{}:{:02}", at as u32 / 60, at as u32 % 60));
+    }
+    if has("words") {
+        // Once the take is over, all of it was heard.
+        let heard = match c.status.phase {
+            Phase::Recording => at.unwrap_or(7.2),
+            _ => 60.0,
+        };
+        c.hear(&spoken::demo(spoken::SAMPLE, heard));
+    }
+    let signals = capsule::demo_signals(&c.status.phase, at.unwrap_or(2.6));
+    c.draw_demo(view, &signals, has("split"));
+    // A scripted drag has no desktop: it moves on the window's points, and
+    // says where it would put it.
+    c.pointer = || None;
+    c.screens = || vec![[0.0, 0.0, 1512.0, 982.0]];
+    c.mover = Some(Arc::new(|m| eprintln!("capsule: {m:?}")));
+}
+
+/// Seconds. When each part of a played take ends: talking, transcribing,
+/// rewriting, done.
+const PLAY: [f64; 4] = [12.6, 14.0, 15.4, 17.1];
+
+/// The made-up voice so far, the samples it is made of, and up to when.
+type Voice = ([viz::Signal; 2], std::collections::VecDeque<f32>, f64);
+
+/// `…:play:…`: moves the made-up take on to `now`.
+fn play(c: &mut Capsule, now: f64, tx: &mut rune::Tx) -> bool {
+    use std::cell::RefCell;
+    thread_local! {
+        static VOICE: RefCell<Option<Voice>> = const { RefCell::new(None) };
+    }
+    let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
+    let parts: Vec<&str> = spec.split(':').collect();
+    if parts.get(1) != Some(&"play") {
+        return false;
+    }
+    let view = parts[if parts[0] == "display" { 2 } else { 3 }];
+    let phase = match PLAY.iter().position(|end| now < *end) {
+        Some(0) => Phase::Recording,
+        Some(1) => Phase::Transcribing { polishing: false },
+        Some(2) => Phase::Transcribing { polishing: true },
+        _ => Phase::Done { pasted: true },
+    };
+    VOICE.with_borrow_mut(|v| {
+        let (signals, heard, last) = v.get_or_insert_with(|| {
+            let fresh = || viz::Signal::new(16_000);
+            ([fresh(), fresh()], Default::default(), now)
+        });
+        // The session's own pace.
+        if now - *last >= 1.0 / 31.0 || now == *last {
+            let dt = (now - *last) as f32;
+            let peak = if phase == Phase::Recording {
+                viz::demo_voice(heard, now as f32, dt, 16_000)
+            } else {
+                heard.iter_mut().for_each(|s| *s = 0.0);
+                0.0
+            };
+            for s in signals.iter_mut() {
+                s.feed(heard, peak, dt);
+            }
+            *last = now;
+            let done = (now - PLAY[2]) as f32 / session::DONE_SECS;
+            let done = Some(done).filter(|d| (0.0..1.0).contains(d) && parts[0] == "display");
+            c.draw_demo_done(view, signals, false, done);
+        }
+    });
+    tx.wake_after(Duration::from_millis(16));
+    c.clock.set(format!("0:{:02}", now.min(PLAY[0]) as u32));
+    let mut changed = false;
+    if phase == Phase::Recording {
+        changed = c.hear(&spoken::demo(spoken::SAMPLE, now as f32));
+    }
+    if phase != c.status.phase {
+        let mut status = c.status.clone();
+        status.phase = phase;
+        c.set_status(status);
+        changed = true;
+    }
+    if changed {
+        tx.animated();
+    }
+    changed
 }
 
 /// `studio:<tab>:<appearance>:<view>:<theme>:<extra>`, with made-up content.

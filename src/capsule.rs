@@ -1,18 +1,19 @@
-//! The capsule: the small floating pill that is all of wrat you see while you
-//! talk. It sits above every app on the edge you chose, never takes focus (so
-//! the app you are dictating into stays the app you are typing in), and tells
-//! you three things: it hears you, how long you have been going, and what
+//! What floats over every app while you talk, in one of two shapes: the
+//! capsule, a small pill on the edge you chose, or the display, a card with
+//! the graph from edge to edge. It never takes focus (so the app you are
+//! dictating into stays the app you are typing in), and it says four things:
+//! it hears you, what it heard, how long you have been going, and what
 //! became of your words.
 
 use crate::place::{self, Grip, Rect};
 use crate::session::{
-    Cmd, DISPLAY_BAR, DISPLAY_PAD, Phase, Status, capsule_graph, capsule_size, display_graph,
-    display_size, graph_of,
+    Cmd, Phase, Status, capsule_graph, capsule_size, display_frame, display_size, graph_of,
 };
-use rune::tok::{TextStyle, type_};
+use crate::spoken::{self, Heard, Setting, Spoken};
+use rune::tok::TextStyle;
 use rune::{
-    Color, Cursor, Cx, Drag, El, LiveText, LoopSpec, Pixels, PopupItem, PopupMenu, Tx, col, el,
-    row, text,
+    Color, Cursor, Cx, Drag, El, Icon, LiveText, LoopSpec, Pixels, PopupItem, PopupMenu, Spring,
+    Tx, col, el, icon, row, text,
 };
 
 use std::sync::Arc;
@@ -20,6 +21,11 @@ use std::sync::mpsc::Sender;
 
 pub struct Capsule {
     pub status: Status,
+    /// The words of the take as they are made out, and the text it became.
+    pub spoken: Spoken,
+    pub finished: Spoken,
+    /// The icon the pointer is on: its name shows beside it.
+    pub named: Option<&'static str>,
     pub graph: Pixels,
     pub clock: LiveText,
     /// "small", "medium" or "large".
@@ -96,6 +102,33 @@ impl Capsule {
         if let Some(tx) = &self.tx {
             let _ = tx.send(cmd);
         }
+    }
+
+    /// The take is in this state now.
+    pub fn set_status(&mut self, status: Status) {
+        let starts = status.phase == Phase::Recording && self.status.phase != Phase::Recording;
+        if starts {
+            self.spoken = Spoken::default();
+        }
+        if matches!(status.phase, Phase::Done { .. }) {
+            if self.status.phase != status.phase {
+                self.finished = Spoken::of(status.last.as_deref().unwrap_or_default());
+            }
+        } else {
+            self.finished = Spoken::default();
+        }
+        self.status = status;
+    }
+
+    /// The words of the take so far. Says whether that is news.
+    pub fn hear(&mut self, heard: &Heard) -> bool {
+        let (w, h) = self.shape();
+        let at = if self.mode == "stage" {
+            Sizes::of((w, h)).words
+        } else {
+            ticker_setting(h, w)
+        };
+        self.spoken.hear(heard, at)
     }
 
     /// Points. The size of what a take shows, as the window holding it is.
@@ -269,350 +302,885 @@ pub fn srgb([r, g, b]: [u8; 3]) -> Color {
 }
 
 const INK: Color = Color::WHITE;
-const TABULAR: TextStyle = TextStyle::new(12.5, 550.0).features("'tnum' 1");
+/// The colours and the motion one frame of it is drawn with.
+struct Look {
+    /// The card everything sits on, and what the words fade into.
+    card: Color,
+    accent: Color,
+    /// The accent's partner: the line while the words are rewritten.
+    second: Color,
+    /// Reduce motion: changes land at once and nothing loops.
+    still: bool,
+}
 
-pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
-    let (w, h) = c.shape();
-    let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
-    let accent = srgb(pal.rgb(0.85));
-    if c.mode == "stage" {
-        return droppable(
-            col()
-                .key("capsule")
-                .w_full()
-                .h_full()
-                .center()
-                .child(display(c, accent)),
-        );
-    }
-    let big = h >= 48.0;
-    let words = if big { type_::BODY } else { type_::LABEL };
-    let body = state(c, accent, words, || {
-        let (gw, gh) = graph_of((w, h));
-        // The style the words will be written in takes its room from the graph.
-        let tag = c
-            .status
-            .style
-            .as_deref()
-            .map(|name| style_tag(name, accent, c.status.marked));
-        let gw = gw
-            - c.status
-                .style
-                .as_deref()
-                .map_or(0.0, |n| tag_width(n) + 9.0);
-        // Locked on hands-free: the dot gets a ring, and says so in words
-        // where the graph can spare the room.
-        let spare = c.status.locked && gw - (tag_width(LOCKED) + 9.0) >= 60.0;
-        let lock = spare.then(|| lock_tag(accent));
-        let gw = if spare {
-            gw - (tag_width(LOCKED) + 9.0)
-        } else {
-            gw
+impl Look {
+    fn of(c: &Capsule, still: bool) -> Look {
+        let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
+        let accent = pal.rgb(0.85);
+        let apart = |m: &[u8; 3]| -> u32 {
+            m.iter()
+                .zip(accent)
+                .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
+                .sum()
         };
-        row()
-            .key("recording")
-            .center_y()
-            .gap(9.0)
-            .child(if c.status.locked {
-                locked_dot(accent)
-            } else {
-                recording_dot()
-            })
-            .child(el().key("graph").size(gw, gh).pixels(&c.graph))
-            .children(lock)
-            .children(tag)
-            .child(
-                row().key("clock-box").w(34.0).justify_end().child(
-                    text("0:00")
-                        .key("clock")
-                        .live_text(&c.clock)
-                        .font(TABULAR)
-                        .color(INK.alpha(0.92)),
-                ),
-            )
-    })
-    .w_full()
-    .h_full();
+        let second = pal
+            .marks()
+            .into_iter()
+            .filter(|m| wrat_core::palette::luminance(*m) > 0.12)
+            .max_by_key(apart)
+            .unwrap_or(accent);
+        Look {
+            card: rune::oklch(0.15, 0.012, 285.0),
+            accent: srgb(accent),
+            second: srgb(second),
+            still,
+        }
+    }
+}
 
-    // Between takes the pill is smaller: present, not in the way.
-    let idle = c.status.phase == Phase::Idle && !c.resizing();
-    let (pw, ph) = c.drawn_shape();
-    let pill = row()
-        .key("pill")
-        .label(match c.status.phase {
-            Phase::Recording => "Recording",
-            Phase::Transcribing { .. } => "Transcribing",
-            _ => "wrat",
-        })
-        .size(pw, ph)
-        .px(if idle { 12.0 } else { 14.0 })
-        .radius(ph / 2.0)
-        .fill(rune::oklch(0.16, 0.012, 285.0).alpha(0.96))
-        .border(
-            1.0,
-            if c.adjusting {
-                accent.alpha(0.55)
-            } else {
-                INK.alpha(0.13)
-            },
-        )
-        .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
-        .motion(rune::tok::motion::SNAPPY)
-        .child(body)
-        .children(c.adjusting.then(|| pill_grip(ph)));
+const RED: fn() -> Color = || rune::oklch(0.66, 0.22, 25.0);
+const AMBER: fn() -> Color = || rune::oklch(0.82, 0.15, 80.0);
+const GREEN: fn() -> Color = || rune::oklch(0.8, 0.17, 150.0);
+
+/// How bright the quiet things are: names, counts, icons.
+const QUIET: f32 = 0.68;
+
+/// The small icons, drawn for this size: one line weight, round ends.
+macro_rules! icon {
+    ($id:ident, $name:literal, $body:literal) => {
+        static $id: Icon = Icon {
+            name: $name,
+            view: 16.0,
+            body: concat!(
+                r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">"#,
+                $body,
+                "</g>"
+            ),
+        };
+    };
+}
+icon!(
+    LOCK,
+    "wrat-hands-free",
+    r#"<rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.8"/><path d="M5.4 7.2V5.1a2.6 2.6 0 0 1 5.2 0v2.1"/>"#
+);
+icon!(
+    PENCIL,
+    "wrat-rewrite",
+    r#"<path d="M3 13l.7-2.9 7-7a1.25 1.25 0 0 1 1.75 0l.45.45a1.25 1.25 0 0 1 0 1.75l-7 7z"/><path d="M9.5 4.3l2.2 2.2"/>"#
+);
+icon!(
+    LAPTOP,
+    "wrat-this-mac",
+    r#"<rect x="3.2" y="3.4" width="9.6" height="6.8" rx="1.3"/><path d="M1.8 12.8h12.4"/>"#
+);
+icon!(
+    CLOUD,
+    "wrat-cloud",
+    r#"<path d="M4.7 12.4a2.9 2.9 0 0 1-.35-5.78 3.9 3.9 0 0 1 7.5.75 2.55 2.55 0 0 1-.35 5.03z"/>"#
+);
+icon!(TICK, "wrat-tick", r#"<path d="M3.2 8.6l3.1 3.1 6.5-7"/>"#);
+icon!(
+    WARN,
+    "wrat-warning",
+    r#"<path d="M8 2.9l5.9 10.2H2.1z"/><path d="M8 6.7v2.9"/><path d="M8 11.3v.01"/>"#
+);
+
+pub fn view(c: &Capsule, cx: &mut Cx<Capsule>) -> El {
+    let look = Look::of(c, cx.is_reduced_motion());
+    let shape = if c.mode == "stage" {
+        display(c, &look)
+    } else {
+        pill(c, &look)
+    };
     droppable(
         col()
             .key("capsule")
             .w_full()
             .h_full()
             .center()
-            .child(interactive(pill.cursor(c.cursor()))),
+            .child(interactive(shape.cursor(c.cursor()))),
     )
 }
 
-/// What a take is doing, as one centred row: the same on the capsule and the
-/// display, in `words`. Recording
-/// looks different on each, so the caller draws that.
-fn state(c: &Capsule, accent: Color, words: TextStyle, recording: impl FnOnce() -> El) -> El {
+/// What it says to VoiceOver as a whole.
+fn spoken_label(c: &Capsule) -> String {
     match &c.status.phase {
-        Phase::Recording => recording(),
-        Phase::Transcribing { polishing } => {
-            row().key("working").gap(10.0).child(dots(accent)).child(
-                text(if *polishing {
-                    "Cleaning up"
+        Phase::Recording => "Recording".into(),
+        Phase::Transcribing { polishing: false } => "Transcribing".into(),
+        Phase::Transcribing { polishing: true } => "Rewriting".into(),
+        Phase::Done { .. } => format!("{}, {}", went(&c.status), word_count(&c.status)),
+        Phase::Failed(why) => {
+            let (what, todo) = explain(why);
+            format!("{what} {todo}").trim().to_string()
+        }
+        Phase::Idle => "wrat".into(),
+    }
+}
+
+/// Where the words went: "Pasted into Notes", "Copied".
+fn went(s: &Status) -> String {
+    match (&s.phase, &s.into) {
+        (Phase::Done { pasted: true }, Some(app)) => format!("Pasted into {app}"),
+        (Phase::Done { pasted: true }, None) => "Pasted".into(),
+        _ => "Copied".into(),
+    }
+}
+
+fn word_count(s: &Status) -> String {
+    match spoken::count(s.last.as_deref().unwrap_or_default()) {
+        1 => "1 word".into(),
+        n => format!("{n} words"),
+    }
+}
+
+/// Where a take goes, from `take::destination`: is it sent anywhere, and to
+/// whom, for the icon's name.
+fn goes_to(destination: &str) -> (bool, String) {
+    let legs: Vec<(&str, &str)> = destination
+        .split(" · ")
+        .filter_map(|leg| leg.split_once(" → "))
+        .filter(|(_, to)| !to.starts_with("on this"))
+        .collect();
+    match legs[..] {
+        [] => (false, "On this Mac".into()),
+        [(_, a), (_, b)] if a == b => (true, a.into()),
+        [("text", a)] => (true, format!("Text to {a}")),
+        [(_, a)] => (true, a.into()),
+        _ => (
+            true,
+            legs.iter()
+                .map(|(what, to)| format!("{what} to {to}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+    }
+}
+
+/// A failure as what happened and what to do about it.
+fn explain(why: &str) -> (String, String) {
+    let sentence = |s: &str| {
+        let s = s.trim().trim_end_matches(['.', ':', ',', ';']);
+        let mut chars = s.chars();
+        match chars.next() {
+            Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+            None => String::new(),
+        }
+    };
+    // The recording is kept when an engine fails: that is what to do next.
+    let (why, safe) = match why.split_once("Your recording is safe") {
+        Some((before, _)) => (before, true),
+        None => (why, false),
+    };
+    let low = why.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    let kept = if safe {
+        "The recording is kept under History."
+    } else {
+        "Try again in a moment."
+    };
+    let service = why
+        .split(" returned HTTP")
+        .next()
+        .and_then(|s| s.split(" request failed").next())
+        .and_then(|s| s.rsplit([':', ' ']).next())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("The service");
+    if has(&["no speech"]) {
+        return (
+            "No speech heard.".into(),
+            "Check which microphone is chosen under Speech.".into(),
+        );
+    }
+    if has(&["http 401", "http 403"]) {
+        return (
+            format!("{service} refused the API key."),
+            "Check the key under Speech.".into(),
+        );
+    }
+    if has(&["http 429"]) {
+        return (format!("{service} is over its limit."), kept.into());
+    }
+    if has(&["request failed", "http 5"]) {
+        return (format!("Could not reach {service}."), kept.into());
+    }
+    if has(&["microphone access is blocked"]) {
+        return (
+            "wrat may not use the microphone.".into(),
+            "Allow it in System Settings, Privacy & Security.".into(),
+        );
+    }
+    // "What happened. What to do.", or the same with a colon or a comma.
+    let cut = [". ", ": ", ", "]
+        .iter()
+        .find_map(|mark| why.split_once(mark))
+        .filter(|(a, b)| a.chars().count() >= 12 && !b.trim().is_empty());
+    match cut {
+        Some((what, todo)) => (sentence(what), sentence(todo)),
+        None if safe => (sentence(why), kept.into()),
+        None => (sentence(why), String::new()),
+    }
+}
+
+/// An icon whose name comes up beside it while the pointer is on it.
+fn named(key: &'static str, glyph: &'static Icon, name: &str, size: f32) -> El {
+    row()
+        .key(key)
+        .label(name.to_string())
+        .size(size, size)
+        .center()
+        .child(icon(glyph, size).color(INK.alpha(QUIET)))
+        .on_hover_change(move |c: &mut Capsule, inside, _: &mut Tx| {
+            if inside {
+                c.named = Some(key);
+            } else if c.named == Some(key) {
+                c.named = None;
+            }
+        })
+}
+
+/// What is quietly said about a take at its right: the style it is written
+/// in, then an icon each for marked to be cleaned, hands-free and where it
+/// goes. `room` is what it may take up; the name gives way first.
+fn about(c: &Capsule, px: f32, size: f32, room: f32, place: bool) -> (El, f32) {
+    let s = &c.status;
+    let (cloud, goes) = goes_to(&s.destination);
+    let mut icons: Vec<(&'static str, &'static Icon, String)> = Vec::new();
+    if s.marked {
+        icons.push(("marked", &PENCIL, "Will be cleaned up".into()));
+    }
+    if s.locked {
+        icons.push(("locked", &LOCK, "Hands-free".into()));
+    }
+    if place && !s.destination.is_empty() {
+        let glyph = if cloud { &CLOUD } else { &LAPTOP };
+        icons.push(("destination", glyph, goes));
+    }
+    let gap = size * 0.6;
+    let taken = icons.len() as f32 * (size + gap);
+    let style = TextStyle::new(px, 500.0);
+    let hovered = icons
+        .iter()
+        .find(|(key, ..)| c.named == Some(*key))
+        .map(|(_, _, name)| ("icon-name", name.clone()));
+    let name = hovered
+        .or_else(|| s.style.clone().map(|name| ("style", name)))
+        .map(|(key, name)| {
+            let wide = rune::text::measure(&name, &[], style, None).0.ceil();
+            (key, name, wide.min(room - taken).max(0.0))
+        })
+        .filter(|(_, _, wide)| *wide >= 22.0);
+    let wide = taken + name.as_ref().map_or(0.0, |(_, _, w)| *w + gap) - gap;
+    let el = row()
+        .key("about")
+        .instant_changes()
+        .center_y()
+        .gap(gap)
+        .children(name.map(|(key, name, wide)| {
+            text(name.clone())
+                .key(format!("{key}-{name}"))
+                .label(if key == "style" {
+                    format!("Written as {name}")
+                } else {
+                    name
+                })
+                .font(style)
+                .color(INK.alpha(QUIET))
+                .w(wide)
+                .single_line()
+                .truncate()
+        }))
+        .children(
+            icons
+                .iter()
+                .map(|(key, glyph, name)| named(key, glyph, name, size)),
+        );
+    (el, wide.max(0.0))
+}
+
+/// The recording dot, and what it turns into once the take is over: the
+/// accent's, steady.
+fn dot(c: &Capsule, look: &Look) -> El {
+    let recording = c.status.phase == Phase::Recording;
+    let dot = el()
+        .key(if recording { "dot" } else { "dot-after" })
+        .size(7.0, 7.0)
+        .radius(3.5)
+        .fill(if recording { RED() } else { look.accent });
+    if recording && !look.still {
+        dot.looping(LoopSpec::opacity(1.6, 0.0, 0.45, 1.0))
+    } else {
+        dot
+    }
+}
+
+fn clock(c: &Capsule, px: f32) -> El {
+    text("0:00")
+        .key("clock")
+        .live_text(&c.clock)
+        .font(TextStyle::new(px, 550.0).features("'tnum' 1"))
+        .color(INK.alpha(0.86))
+}
+
+/// The line along the bottom edge while the take is worked on: the accent
+/// while it is transcribed, its partner while it is rewritten.
+fn working_line(phase: &Phase, look: &Look, w: f32, h: f32, inset: f32) -> Option<El> {
+    let Phase::Transcribing { polishing } = phase else {
+        return None;
+    };
+    let color = if *polishing { look.second } else { look.accent };
+    let span = w - 2.0 * inset;
+    let line = el()
+        .key(if *polishing { "line-rewrite" } else { "line" })
+        .absolute(inset, h - 2.5)
+        .size(span, 2.5);
+    Some(if look.still {
+        line.fill(color.alpha(0.8))
+    } else {
+        // Its own width past each end, so it comes and goes out of sight.
+        let wide = (span * 0.42).round();
+        line.clip_fade(span * 0.06, 0.0, span * 0.06, 0.0).child(
+            el().key("run")
+                .absolute(0.0, 0.0)
+                .size(wide, 2.5)
+                .linear_gradient(
+                    std::f32::consts::FRAC_PI_2,
+                    [
+                        (0.0, color.alpha(0.0)),
+                        (0.5, color),
+                        (1.0, color.alpha(0.0)),
+                    ],
+                )
+                .looping(LoopSpec::slide(1.5, [-1.0, 0.0], [span / wide, 0.0])),
+        )
+    })
+}
+
+// ── the capsule ─────────────────────────────────────────────────────────────
+
+/// Points. The capsule's ends, and between the things in it.
+const PILL_PAD: f32 = 14.0;
+const PILL_GAP: f32 = 9.0;
+/// Points. Less room than this and the words are left to the display.
+const TICKER_MIN: f32 = 96.0;
+
+/// How the words on the capsule are set, `width` points of them.
+fn ticker_setting(h: f32, width: f32) -> Setting {
+    let px = (h * 0.31).clamp(12.0, 15.0);
+    Setting {
+        style: TextStyle::new(px, 560.0),
+        width,
+        leading: (px * 1.4).round(),
+        rows: 1,
+    }
+}
+
+/// The capsule: the graph from end to end, what is said about the take over
+/// it at both ends, and the last words where there is room for them.
+fn pill(c: &Capsule, look: &Look) -> El {
+    let s = &c.status;
+    let idle = s.phase == Phase::Idle && !c.resizing();
+    let (pw, ph) = c.drawn_shape();
+    let px = if ph >= 48.0 { 13.5 } else { 12.5 };
+    let live = matches!(s.phase, Phase::Recording | Phase::Transcribing { .. });
+    let mut base = el()
+        .key("base")
+        .absolute(0.0, 0.0)
+        .size(pw, ph)
+        .clip_rounded(ph / 2.0);
+    let mut over: Vec<El> = Vec::new();
+    if live {
+        let clock_wide = rune::text::measure(
+            if s.seconds >= 600.0 { "00:00" } else { "0:00" },
+            &[],
+            TextStyle::new(px, 550.0).features("'tnum' 1"),
+            None,
+        )
+        .0
+        .ceil();
+        // The graph keeps the middle, whatever is said beside it.
+        let room = (pw * 0.42 - clock_wide).max(0.0);
+        let (about, wide) = about(c, px - 1.0, 13.0, room, pw >= 320.0);
+        let right = clock_wide + PILL_PAD + if wide > 0.0 { wide + PILL_GAP } else { 0.0 };
+        let left = PILL_PAD + 7.0 + PILL_GAP;
+        let at = ticker_setting(ph, pw - left - right - PILL_GAP);
+        let worded = at.width >= TICKER_MIN && !c.spoken.is_empty();
+        let working = s.phase != Phase::Recording;
+        base = base
+            .child(
+                el().key("graph")
+                    .absolute(0.0, 6.0)
+                    .size(pw, ph - 12.0)
+                    .pixels(&c.graph)
+                    .opacity(if worded || working { 0.28 } else { 1.0 })
+                    .opacity_motion(DIM),
+            )
+            .child(side_fade("fade-left", look.card, 0.0, ph, left - 4.0, true))
+            .child(side_fade(
+                "fade-right",
+                look.card,
+                pw - right - FEATHER - 4.0,
+                ph,
+                right + 4.0,
+                false,
+            ));
+        over.push(dot(c, look).absolute(PILL_PAD, ((ph - 7.0) / 2.0).round()));
+        // In a place of its own: sharing the clock's row, an icon that turns
+        // up mid-take would slide in over the time.
+        if wide > 0.0 {
+            over.push(
+                row()
+                    .key("aside")
+                    .instant_changes()
+                    .pin(
+                        None,
+                        Some(0.0),
+                        Some(PILL_PAD + clock_wide + PILL_GAP),
+                        None,
+                    )
+                    .size(wide, ph)
+                    .center_y()
+                    .justify_end()
+                    .child(about),
+            );
+        }
+        over.push(
+            row()
+                .key("recording")
+                .pin(None, Some(0.0), Some(PILL_PAD), None)
+                .h(ph)
+                .center_y()
+                .child(
+                    row()
+                        .key("clock-box")
+                        .w(clock_wide)
+                        .justify_end()
+                        .child(clock(c, px)),
+                ),
+        );
+        if worded {
+            over.push(
+                c.spoken
+                    .ticker("words", at, INK.alpha(0.96), look.still)
+                    .absolute(left, ((ph - at.leading) / 2.0).round()),
+            );
+        } else if working {
+            over.push(
+                text(if s.phase == (Phase::Transcribing { polishing: true }) {
+                    "Rewriting"
                 } else {
                     "Transcribing"
                 })
                 .key("label")
-                .font(words)
-                .color(INK.alpha(0.92)),
-            )
+                .font(at.style)
+                .color(INK.alpha(0.8))
+                .single_line()
+                .absolute(left, ((ph - at.leading) / 2.0).round())
+                .h(at.leading),
+            );
         }
-        Phase::Done { pasted } => row()
-            .key("done")
-            .gap(8.0)
-            .child(badge("✓", rune::oklch(0.74, 0.17, 150.0)))
-            .child(
-                text(if *pasted { "Pasted" } else { "Copied" })
-                    .key("label")
-                    .font(words)
-                    .color(INK.alpha(0.95)),
-            )
-            .children(c.status.warning.as_ref().map(|_| {
-                // Something minor went wrong (could not paste): the main
-                // window has the sentence, this is just the flag.
-                el().key("flag")
-                    .size(6.0, 6.0)
-                    .radius(3.0)
-                    .fill(rune::oklch(0.8, 0.15, 80.0))
-            })),
-        Phase::Failed(why) => row()
-            .key("failed")
-            .gap(8.0)
-            .child(badge("!", rune::oklch(0.8, 0.15, 80.0)))
-            .child(
-                text(short(why))
-                    .key("label")
-                    .font(words)
-                    .color(INK.alpha(0.92))
-                    .truncate(),
-            ),
-        Phase::Idle => row()
-            .key("idle")
-            .gap(8.0)
-            .child(mark(
-                marks(&wrat_core::palette::resolve(&c.theme, &c.colors), true),
-                13.0,
-            ))
-            .child(text("wrat").key("label").font(words).color(INK.alpha(0.9)))
-            .children((!c.hint.is_empty()).then(|| {
-                text(c.hint.clone())
-                    .key("hint")
-                    .font(words)
-                    .color(INK.alpha(0.5))
-            })),
+    } else {
+        over.push(
+            settled(c, px, pw - 2.0 * PILL_PAD, true)
+                .absolute(PILL_PAD, 0.0)
+                .size(pw - 2.0 * PILL_PAD, ph),
+        );
     }
-    .center()
+    base = base.children(working_line(&s.phase, look, pw, ph, ph * 0.3));
+    el().key("pill")
+        .label(spoken_label(c))
+        .size(pw, ph)
+        .radius(ph / 2.0)
+        .fill(look.card.alpha(if idle { 0.92 } else { 0.97 }))
+        .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
+        .motion(rune::tok::motion::SNAPPY)
+        .child(base)
+        .children(over)
+        .child(rim(c, look, pw, ph, ph / 2.0))
+        .children(c.adjusting.then(|| pill_grip(ph)))
 }
 
-/// Points. How wide a style's tag is drawn.
-fn tag_width(name: &str) -> f32 {
-    name.chars().count() as f32 * 6.4 + 14.0
+/// Points. How far the graph takes to come out from under the ends.
+const FEATHER: f32 = 30.0;
+
+/// The card's colour over one end of the capsule, `solid` points of it and
+/// then thinning out, so what is written there has something to stand on.
+fn side_fade(key: &'static str, card: Color, x: f32, h: f32, solid: f32, left: bool) -> El {
+    let w = solid + FEATHER;
+    let out = |t: f32| (solid + FEATHER * t) / w;
+    let fade = [
+        (0.0, 1.0),
+        (out(0.0), 0.96),
+        (out(0.3), 0.7),
+        (out(0.6), 0.28),
+        (out(0.85), 0.05),
+        (1.0, 0.0),
+    ];
+    let turn = if left { 0.5 } else { 1.5 };
+    el().key(key).absolute(x, 0.0).size(w, h).linear_gradient(
+        turn * std::f32::consts::PI,
+        fade.map(|(at, a)| (at, card.alpha(a))),
+    )
 }
 
-/// The style a take is written in, as a small tag: "Email". `marked`: the
-/// clean key was pressed for it.
-fn style_tag(name: &str, accent: Color, marked: bool) -> El {
-    row()
-        .key("style")
-        .label(if marked {
-            format!("Will be cleaned, written as {name}")
-        } else {
-            format!("Written as {name}")
-        })
-        .w(tag_width(name))
-        .h(18.0)
-        .center()
-        .radius(9.0)
-        .fill(accent.alpha(0.22))
-        .child(
-            text(name.to_string())
-                .font(TextStyle::new(10.5, 650.0))
-                .color(INK.alpha(0.92)),
-        )
-}
-
-/// What a take locked on hands-free says.
-const LOCKED: &str = "Hands-free";
-
-/// The take goes on by itself until the next press.
-fn lock_tag(accent: Color) -> El {
-    row()
-        .key("locked")
-        .label("Recording hands-free")
-        .w(tag_width(LOCKED))
-        .h(18.0)
-        .center()
-        .radius(9.0)
-        .border(1.0, accent.alpha(0.6))
-        .child(
-            text(LOCKED)
-                .font(TextStyle::new(10.5, 650.0))
-                .color(INK.alpha(0.92)),
-        )
-}
-
-/// The recording dot of a take locked on hands-free: steady, in a ring.
-fn locked_dot(accent: Color) -> El {
-    el().key("dot-locked")
-        .label("Recording hands-free")
-        .size(14.0, 14.0)
-        .radius(7.0)
-        .border(1.5, accent)
-        .center()
-        .child(
-            el().key("dot")
-                .size(7.0, 7.0)
-                .radius(3.5)
-                .fill(rune::oklch(0.66, 0.22, 25.0)),
-        )
-}
-
-fn recording_dot() -> El {
-    el().key("dot")
-        .size(8.0, 8.0)
-        .radius(4.0)
-        .fill(rune::oklch(0.66, 0.22, 25.0))
-        .looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0))
-}
-
-/// Points. The display's words, larger as the display is.
-fn display_words(width: f32) -> f32 {
-    match width {
-        w if w < 330.0 => 12.5,
-        w if w < 460.0 => 13.5,
-        _ => 15.5,
-    }
-}
-
-/// Points. Narrower than this, where a take goes is left off the display.
-const DESTINATION_MIN: f32 = 110.0;
-
-/// The display: the graph with room to move, the state on a strip under it.
-fn display(c: &Capsule, accent: Color) -> El {
-    let (w, h) = display_size(c.display);
-    let (gw, gh) = display_graph(c.display);
-    let px = display_words(w);
-    let (words, figures) = (
-        TextStyle::new(px, 500.0),
-        TextStyle::new(px, 550.0).features("'tnum' 1"),
-    );
-    // The row never runs past the card: the dot, the clock and the tags keep
-    // their size, where the take goes has what is left, cut short, and goes
-    // when what is left could not say anything.
-    let room = w - 28.0;
-    let tags = 12.0
-        + 8.0
-        + px * 2.6
-        + if c.status.locked {
-            tag_width(LOCKED) + 8.0
-        } else {
-            0.0
-        }
-        + c.status
-            .style
-            .as_deref()
-            .map_or(0.0, |n| tag_width(n) + 8.0);
-    let destination = (!c.status.destination.is_empty() && room - tags - 8.0 >= DESTINATION_MIN)
-        .then(|| {
-            text(c.status.destination.clone())
-                .key("destination")
-                .font(TextStyle::new(px - 2.0, 500.0))
-                .color(INK.alpha(0.6))
-                .truncate()
-                .shrink()
-        });
-    let state = state(c, accent, words, || {
-        row()
-            .key("recording")
-            .gap(8.0)
-            .center()
-            .max_w(room)
-            .child(if c.status.locked {
-                locked_dot(accent)
-            } else {
-                recording_dot()
-            })
-            .child(
-                text("0:00")
-                    .key("clock")
-                    .live_text(&c.clock)
-                    .font(figures)
-                    .color(INK.alpha(0.92)),
-            )
-            .children(c.status.locked.then(|| lock_tag(accent)))
-            .children(
-                c.status
-                    .style
-                    .as_deref()
-                    .map(|name| style_tag(name, accent, c.status.marked)),
-            )
-            .children(destination)
-    });
-    let card = col()
-        .key("display")
-        .label(match c.status.phase {
-            Phase::Recording => "Recording",
-            Phase::Transcribing { .. } => "Transcribing",
-            _ => "wrat",
-        })
+/// The hairline around it, over everything inside.
+fn rim(c: &Capsule, look: &Look, w: f32, h: f32, r: f32) -> El {
+    el().key("rim")
+        .absolute(0.0, 0.0)
         .size(w, h)
-        .radius(20.0)
-        .fill(rune::oklch(0.15, 0.012, 285.0).alpha(0.97))
+        .radius(r)
         .border(
             1.0,
             if c.adjusting {
-                accent.alpha(0.55)
+                look.accent.alpha(0.6)
             } else {
                 INK.alpha(0.13)
             },
         )
-        .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
-        .items_center()
-        .child(el().key("top").h(DISPLAY_PAD).w_full())
-        .child(el().key("graph").size(gw, gh).pixels(&c.display_pixels))
-        .child(
+}
+
+/// One line for a take that is over, or for none: where the words went, what
+/// went wrong, or the mark and the shortcut. `brief`: the capsule, where the
+/// line is all there is.
+fn settled(c: &Capsule, px: f32, room: f32, brief: bool) -> El {
+    let s = &c.status;
+    let words = TextStyle::new(px, 550.0);
+    let quiet = TextStyle::new(px - 0.5, 500.0);
+    match &s.phase {
+        Phase::Done { .. } => {
+            // A minor problem (it could not paste): the reason has the room
+            // the count would have had.
+            let flagged = s.warning.is_some();
+            let (glyph, tint) = if flagged {
+                (&WARN, AMBER())
+            } else {
+                (&TICK, GREEN())
+            };
+            let said = went(s);
+            let more = match &s.warning {
+                Some(why) => explain(why).0,
+                None => word_count(s),
+            };
+            let wide = |t: &str, f| rune::text::measure(t, &[], f, None).0.ceil();
+            let left = 15.0 + 7.0 + wide(&said, words) + 14.0;
+            let fits = room - left >= if flagged { 80.0 } else { wide(&more, quiet) };
             row()
-                .key("bar")
-                .h(DISPLAY_BAR)
-                .w_full()
-                .px(14.0)
-                .center()
-                .child(state),
+                .key("done")
+                .center_y()
+                .gap(7.0)
+                .child(icon(glyph, 15.0).key("tick").color(tint))
+                .child(
+                    text(said)
+                        .key("went")
+                        .font(words)
+                        .color(INK.alpha(0.95))
+                        .single_line()
+                        .truncate()
+                        .shrink(),
+                )
+                .child(el().key("gap").grow(1.0))
+                .children(fits.then(|| {
+                    text(more)
+                        .key("count")
+                        .font(quiet)
+                        .color(INK.alpha(QUIET))
+                        .single_line()
+                        .max_w((room - left).max(0.0))
+                        .truncate()
+                }))
+        }
+        Phase::Failed(why) => row()
+            .key("failed")
+            .center_y()
+            .gap(7.0)
+            .child(icon(&WARN, 15.0).key("warn").color(AMBER()))
+            .child(
+                text(if brief {
+                    explain(why).0.trim_end_matches('.').to_string()
+                } else {
+                    "Nothing pasted".into()
+                })
+                .key("went")
+                .font(words)
+                .color(INK.alpha(0.95))
+                .single_line()
+                .truncate()
+                .shrink(),
+            ),
+        _ => {
+            let shown = if c.hint.is_empty() {
+                "wrat".to_string()
+            } else {
+                c.hint.clone()
+            };
+            let mut line = row()
+                .key("idle")
+                .center_y()
+                .gap(8.0)
+                .child(mark(
+                    marks(&wrat_core::palette::resolve(&c.theme, &c.colors), true),
+                    13.0,
+                ))
+                .child(text(shown).key("hint").font(words).color(INK.alpha(QUIET)));
+            if brief {
+                line = line.justify_center();
+            }
+            line
+        }
+    }
+}
+
+// ── the display ─────────────────────────────────────────────────────────────
+
+/// How things are sized on a display this big.
+#[derive(Clone, Copy, Debug)]
+struct Sizes {
+    /// Points. In from the edges.
+    pad: f32,
+    /// The status line: its text, its icons and how tall it is.
+    small: f32,
+    icon: f32,
+    line: f32,
+    words: Setting,
+}
+
+impl Sizes {
+    fn of((w, h): (f32, f32)) -> Sizes {
+        let pad = (w * 0.042).clamp(13.0, 24.0).round();
+        let px = (14.5 + (w - 220.0) * 0.02).clamp(14.5, 22.5);
+        let leading = (px * 1.34).round();
+        Sizes {
+            pad,
+            small: (11.5 + (w - 220.0) * 0.006).clamp(11.5, 13.5),
+            icon: (12.5 + (w - 220.0) * 0.008).clamp(12.5, 15.0),
+            line: 18.0,
+            words: Setting {
+                style: TextStyle::new(px, 570.0),
+                width: w - 2.0 * pad,
+                leading,
+                rows: ((h * 0.33 / leading) as usize).clamp(1, 3),
+            },
+        }
+    }
+}
+
+/// The graph as it steps back behind the words, and forward again.
+const DIM: Spring = Spring::new(0.7, 0.0);
+
+/// The display: the graph from edge to edge, the words of the take large
+/// over the lower part of it, and one quiet line at the top.
+fn display(c: &Capsule, look: &Look) -> El {
+    let (w, h) = display_size(c.display);
+    let size = Sizes::of((w, h));
+    let s = &c.status;
+    let pad = size.pad;
+
+    // What is written over the lower part, and how tall that is.
+    let (said, tall) = match &s.phase {
+        Phase::Recording | Phase::Transcribing { .. } if !c.spoken.is_empty() => (
+            Some(block(&c.spoken, "said", size, h, look)),
+            c.spoken.rows(size.words) as f32 * size.words.leading,
+        ),
+        Phase::Recording => match &s.notice {
+            Some(note) => {
+                let (el, tall) = lines("notice", note, "", size, h);
+                (Some(el), tall)
+            }
+            None => (None, 0.0),
+        },
+        Phase::Done { .. } if !c.finished.is_empty() => (
+            Some(block(&c.finished, "final", size, h, look)),
+            c.finished.rows(size.words) as f32 * size.words.leading,
+        ),
+        Phase::Failed(why) => {
+            let (what, todo) = explain(why);
+            let (el, tall) = lines("failed-words", &what, &todo, size, h);
+            (Some(el), tall)
+        }
+        _ => (None, 0.0),
+    };
+    let strength = match s.phase {
+        Phase::Idle => 0.4,
+        Phase::Failed(_) => 0.35,
+        _ if said.is_some() => 0.62,
+        _ => 1.0,
+    };
+
+    let base = el()
+        .key("base")
+        .absolute(0.0, 0.0)
+        .size(w, h)
+        .clip_rounded(RADIUS)
+        .child(
+            el().key("graph")
+                .absolute(0.0, 0.0)
+                .size(w, h)
+                .pixels(&c.display_pixels)
+                .opacity(strength)
+                .opacity_motion(DIM),
         )
+        .child(top_fade(look.card, w, size))
+        .children((tall > 0.0).then(|| bottom_fade(look.card, w, h, pad + tall, size)))
+        .children(working_line(&s.phase, look, w, h, 0.0));
+
+    // The said and the final words lie on top of each other while one gives
+    // way to the other.
+    let words = el()
+        .key("words")
+        .absolute(0.0, 0.0)
+        .size(w, h)
+        .dissolve()
+        .children(said);
+
+    el().key("display")
+        .label(spoken_label(c))
+        .size(w, h)
+        .radius(RADIUS)
+        .fill(look.card.alpha(0.97))
+        .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
+        .child(base)
+        .child(words)
+        .child(status_line(c, look, w, size))
+        .child(rim(c, look, w, h, RADIUS))
         .children(c.adjusting.then(corner_grip))
-        .cursor(c.cursor());
-    interactive(card)
+}
+
+/// Points. The display's corners.
+const RADIUS: f32 = 20.0;
+
+/// The words of `from`, over the bottom of a display `h` tall.
+fn block(from: &Spoken, key: &'static str, size: Sizes, h: f32, look: &Look) -> El {
+    let at = size.words;
+    from.block(key, at, INK.alpha(0.97), look.still)
+        .absolute(size.pad, h - size.pad - at.rows as f32 * at.leading)
+}
+
+/// A sentence and a second, quieter one, over the bottom of a display `h`
+/// tall; and how tall they are.
+fn lines(key: &'static str, what: &str, todo: &str, size: Sizes, h: f32) -> (El, f32) {
+    let at = size.words;
+    let px = at.style.size;
+    let head = TextStyle::new(px * 0.92, 600.0).lh((px * 1.22).round());
+    let more = TextStyle::new((px * 0.7).max(12.0), 500.0).lh((px * 0.98).max(16.0).round());
+    let tall = |t: &str, f: TextStyle| {
+        let lines = (rune::text::measure(t, &[], f, Some(at.width)).1 / f.line_height).round();
+        lines.clamp(1.0, 2.0) * f.line_height
+    };
+    let mut total = tall(what, head);
+    let mut list = vec![
+        text(what.to_string())
+            .key("what")
+            .font(head)
+            .color(INK.alpha(0.97))
+            .w(at.width)
+            .wrap()
+            .max_lines(2),
+    ];
+    if !todo.is_empty() {
+        total += tall(todo, more) + 4.0;
+        list.push(
+            text(todo.to_string())
+                .key("todo")
+                .font(more)
+                .color(INK.alpha(0.76))
+                .w(at.width)
+                .wrap()
+                .max_lines(2),
+        );
+    }
+    let el = col()
+        .key(key)
+        .absolute(size.pad, h - size.pad - total)
+        .w(at.width)
+        .gap(4.0)
+        .children(list);
+    (el, total)
+}
+
+/// The card's colour coming up from the bottom, behind `under` points of
+/// words and thinning out over them.
+fn bottom_fade(card: Color, w: f32, h: f32, under: f32, size: Sizes) -> El {
+    let tall = (under + size.words.leading * 2.6).min(h);
+    let edge = under / tall;
+    let over = |t: f32| edge + (1.0 - edge) * t;
+    let stops = [
+        (0.0, 0.9),
+        (edge * 0.6, 0.84),
+        (edge, 0.74),
+        (over(0.2), 0.58),
+        (over(0.42), 0.34),
+        (over(0.66), 0.13),
+        (over(0.85), 0.03),
+        (1.0, 0.0),
+    ];
+    el().key("fade")
+        .absolute(0.0, h - tall)
+        .size(w, tall)
+        .linear_gradient(0.0, stops.map(|(at, a)| (at, card.alpha(a))))
+}
+
+/// The same from the top, behind the status line.
+fn top_fade(card: Color, w: f32, size: Sizes) -> El {
+    let tall = size.pad + size.line + 30.0;
+    let stops = [
+        (0.0, 0.8),
+        (0.4, 0.66),
+        (0.66, 0.34),
+        (0.86, 0.09),
+        (1.0, 0.0),
+    ];
+    el().key("fade-top")
+        .absolute(0.0, 0.0)
+        .size(w, tall)
+        .linear_gradient(
+            std::f32::consts::PI,
+            stops.map(|(at, a)| (at, card.alpha(a))),
+        )
+}
+
+/// The one line at the display's top edge.
+fn status_line(c: &Capsule, look: &Look, w: f32, size: Sizes) -> El {
+    let s = &c.status;
+    let room = w - 2.0 * size.pad;
+    let line = match &s.phase {
+        Phase::Recording | Phase::Transcribing { .. } => {
+            let px = size.small;
+            // The dot, the clock and, where there is room for it, the work.
+            let label = match s.phase {
+                Phase::Transcribing { polishing } if room >= 250.0 => Some(if polishing {
+                    "Rewriting"
+                } else {
+                    "Transcribing"
+                }),
+                _ => None,
+            };
+            let left = 7.0 + 8.0 + px * 2.6 + if label.is_some() { px * 7.0 } else { 0.0 };
+            let (about, _) = about(c, px, size.icon, room - left - 16.0, true);
+            row()
+                .key("recording")
+                .center_y()
+                .justify_between()
+                .child(
+                    row()
+                        .key("now")
+                        .center_y()
+                        .gap(8.0)
+                        .child(dot(c, look))
+                        .child(clock(c, px))
+                        .children(label.map(|label| {
+                            text(label)
+                                .key(label)
+                                .font(TextStyle::new(px, 500.0))
+                                .color(INK.alpha(QUIET))
+                                .single_line()
+                        })),
+                )
+                .child(about)
+        }
+        _ => settled(c, size.small + 0.5, room, false),
+    };
+    line.absolute(size.pad, (size.pad * 0.8).round())
+        .size(room, size.line)
 }
 
 /// What a drag and a right-click do, the same on the capsule and the display.
@@ -691,30 +1259,6 @@ fn interactive(el: El) -> El {
     })
 }
 
-/// Three dots taking turns, the universal "working on it".
-fn dots(color: Color) -> El {
-    let mut r = row().key("dots").gap(4.0).center_y();
-    for i in 0..3 {
-        r = r.child(
-            el().key(format!("dot{i}"))
-                .size(5.0, 5.0)
-                .radius(2.5)
-                .fill(color)
-                .looping(LoopSpec::opacity(0.9, i as f64 * 0.18, 0.25, 1.0)),
-        );
-    }
-    r
-}
-
-fn badge(glyph: &'static str, color: Color) -> El {
-    el().key("badge")
-        .size(18.0, 18.0)
-        .radius(9.0)
-        .fill(color.alpha(0.22))
-        .center()
-        .child(text(glyph).font(TextStyle::new(11.5, 700.0)).color(color))
-}
-
 /// wrat's mark, the icon's four bars, `tall` points high, each bar its own
 /// colour.
 pub fn mark(colors: [Color; 4], tall: f32) -> El {
@@ -757,17 +1301,6 @@ pub fn preview_theme(spec: &str) -> (String, Vec<String>) {
     }
 }
 
-/// Errors are sentences; the capsule has room for a few words.
-fn short(why: &str) -> String {
-    let first = why.split(['.', ':', '(']).next().unwrap_or(why).trim();
-    let mut out: String = first.chars().take(46).collect();
-    if first.chars().count() > 46 {
-        out.push('…');
-    }
-    out
-}
-
-/// A capsule in each state, for previews and headless snapshots.
 /// Files dropped on the capsule or the display are transcribed, as they are
 /// on the main window.
 fn droppable(root: El) -> El {
@@ -823,24 +1356,18 @@ fn grip_cursor(g: Grip) -> Cursor {
     }
 }
 
+/// A capsule in each state, for previews and headless snapshots.
 pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
     let (theme, colors) = preview_theme(theme);
-    let pal = wrat_core::palette::resolve(&theme, &colors);
-    let (gw, gh) = capsule_graph(size);
-    let graph = Pixels::new();
-    let signal = crate::viz::demo_signal(2.6);
-    let (pw, ph) = ((gw * 2.0) as usize, (gh * 2.0) as usize);
-    graph.set(
-        pw as u32,
-        ph as u32,
-        crate::viz::render(view, &signal, &pal, pw, ph, 2.0),
-    );
-    Capsule {
+    let mut c = Capsule {
         status: Status {
             phase,
             ..Status::default()
         },
-        graph,
+        spoken: Spoken::default(),
+        finished: Spoken::default(),
+        named: None,
+        graph: Pixels::new(),
         clock: LiveText::new("0:07"),
         size: size.to_string(),
         theme,
@@ -863,24 +1390,72 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         set_adjusting: None,
         pointer: place::pointer,
         screens: place::displays,
-    }
+    };
+    c.draw_demo(view, &demo_signals(&c.status.phase, 2.6), false);
+    c
 }
 
 /// The display on made-up sound, for previews and snapshots.
 pub fn demo_display(phase: Phase, view: &str, theme: &str, size: (f32, f32)) -> Capsule {
     let mut c = demo(phase, "medium", theme, view);
-    let (gw, gh) = display_graph(size);
-    let (pw, ph) = ((gw * 2.0) as usize, (gh * 2.0) as usize);
-    let signal = crate::viz::demo_signal(2.6);
-    let pal = wrat_core::palette::resolve(&c.theme, &c.colors);
-    c.display_pixels.set(
-        pw as u32,
-        ph as u32,
-        crate::viz::render(view, &signal, &pal, pw, ph, 2.0),
-    );
     c.mode = "stage".to_string();
     c.display = size;
+    c.draw_demo(view, &demo_signals(&c.status.phase, 2.6), false);
     c
+}
+
+/// Two made-up voices `at` seconds in, come to rest if the take is over.
+pub fn demo_signals(phase: &Phase, at: f32) -> [crate::viz::Signal; 2] {
+    let quiet = match phase {
+        Phase::Recording => 0.0,
+        Phase::Transcribing { polishing: false } => 0.8,
+        Phase::Transcribing { polishing: true } => 1.8,
+        _ => 3.4,
+    };
+    [at, at + 1.3].map(|at| {
+        let mut s = crate::viz::demo_signal(at);
+        let silence = std::iter::repeat_n(0.0, 4096).collect();
+        for _ in 0..(quiet * 60.0) as usize {
+            s.feed(&silence, 0.0, 1.0 / 60.0);
+        }
+        s
+    })
+}
+
+impl Capsule {
+    /// Draw `signals` the way the session would: one graph, or both.
+    pub fn draw_demo(&mut self, view: &str, signals: &[crate::viz::Signal; 2], both: bool) {
+        self.draw_demo_done(view, signals, both, None);
+    }
+
+    /// The same, with this much (0..1) of a done effect over it.
+    pub fn draw_demo_done(
+        &mut self,
+        view: &str,
+        signals: &[crate::viz::Signal; 2],
+        both: bool,
+        done: Option<f32>,
+    ) {
+        let pal = wrat_core::palette::resolve(&self.theme, &self.colors);
+        let (w, h, scale, to) = if self.mode == "stage" {
+            let f = display_frame(display_size(self.display));
+            (f.w, f.h, f.scale, &self.display_pixels)
+        } else {
+            let (w, h) = self.fit.map_or_else(|| capsule_graph(&self.size), graph_of);
+            ((w * 2.0) as usize, (h * 2.0) as usize, 2.0, &self.graph)
+        };
+        let mut canvas = crate::viz::Canvas::default();
+        let mut rgba = if both {
+            crate::viz::render_pair(&mut canvas, view, signals, &pal, w, h, scale)
+        } else {
+            crate::viz::render_on(&mut canvas, view, &signals[0], &pal, w, h, scale)
+        };
+        if let Some(done) = done {
+            let over = crate::viz::render_done("rings", done, 7, &pal, w, h, scale);
+            crate::session::composite(&mut rgba, &over);
+        }
+        to.set(w as u32, h as u32, rgba);
+    }
 }
 
 #[cfg(test)]
@@ -888,114 +1463,221 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// The style a take will be written in shows while it records, beside
-    /// the graph on the capsule and beside the clock on the display.
+    fn inside(r: [f32; 4], of: [f32; 4]) -> bool {
+        r[0] >= of[0] - 0.5
+            && r[1] >= of[1] - 0.5
+            && r[0] + r[2] <= of[0] + of[2] + 0.5
+            && r[1] + r[3] <= of[1] + of[3] + 0.5
+    }
+
+    fn runtime(c: Capsule, room: (f32, f32)) -> rune::Runtime<Capsule> {
+        let mut rt = rune::Runtime::new(c, view, room, rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    /// The style, the clean key's mark and the hands-free lock show while a
+    /// take records, inside the shape and clear of the clock, at every size.
     #[test]
-    fn the_style_in_use_and_a_hands_free_lock_show_while_recording() {
-        for mode in ["pill", "stage"] {
+    fn what_is_said_about_a_take_fits_beside_the_clock() {
+        let sizes = [
+            ("pill", (196.0, 34.0)),
+            ("pill", (256.0, 42.0)),
+            ("pill", (348.0, 52.0)),
+            ("pill", (560.0, 64.0)),
+            ("stage", (220.0, 160.0)),
+            ("stage", (300.0, 230.0)),
+            ("stage", (540.0, 382.0)),
+            ("stage", (640.0, 480.0)),
+        ];
+        for (mode, size) in sizes {
             let mut c = demo(Phase::Recording, "medium", "magma", "wave");
             c.mode = mode.into();
-            c.adjusting = true;
-            let mut rt = rune::Runtime::new(c, view, (420.0, 340.0), rune::Env::new(true, 2.0));
-            rt.frame(0.0);
-            assert!(rt.find("style").is_none(), "{mode}: no rewrite, no style");
-            let wide = rt.presented("graph").map(|(r, _)| r[2]);
+            c.fit = Some(size);
+            c.display = size;
+            c.status.destination = "audio → Groq · text → OpenRouter".into();
+            let mut rt = runtime(c, (size.0 + 28.0, size.1 + 28.0));
+            assert!(rt.find("style-Email").is_none(), "no rewrite, no style");
+            assert!(rt.find("locked").is_none() && rt.find("marked").is_none());
             rt.state.status.style = Some("Email".into());
+            rt.state.status.locked = true;
+            rt.state.status.marked = true;
             rt.invalidate();
             rt.frame(1.0 / 60.0);
-            assert!(rt.find("style").is_some(), "{mode}");
-            if mode == "pill" {
-                let (pill, _) = rt.presented("pill").unwrap();
-                let (tag, _) = rt.presented("style").unwrap();
+            let card = if mode == "pill" { "pill" } else { "display" };
+            let (card, _) = rt.presented(card).unwrap();
+            let (clock, _) = rt.presented("clock").unwrap();
+            assert!(inside(clock, card), "{mode} {size:?}: {clock:?}");
+            for key in ["locked", "marked"] {
+                let (r, _) = rt.presented(key).unwrap();
+                assert!(inside(r, card), "{mode} {size:?} {key}: {r:?} in {card:?}");
                 assert!(
-                    rt.presented("graph").map(|(r, _)| r[2]) < wide,
-                    "the graph makes room"
-                );
-                assert!(
-                    tag[0] + tag[2] <= pill[0] + pill[2],
-                    "inside the capsule: {tag:?} {pill:?}"
+                    r[0] >= clock[0] + clock[2] || r[0] + r[2] <= clock[0],
+                    "{mode} {size:?} {key}: {r:?} over the clock {clock:?}"
                 );
             }
-            // Locked on hands-free: it says so too, in words where there is room.
-            assert!(rt.find("dot-locked").is_none());
-            rt.state.status.locked = true;
-            rt.invalidate();
-            rt.frame(1.0 / 60.0);
-            assert!(rt.find("dot-locked").is_some(), "{mode}");
-            for size in ["small", "medium", "large"] {
-                rt.state.size = size.into();
+            if let Some((r, _)) = rt.presented("style-Email") {
+                assert!(inside(r, card), "{mode} {size:?}: {r:?} in {card:?}");
+            } else {
+                assert!(size.0 < 256.0, "{mode} {size:?}: room for the style");
+            }
+            let icon = rt.presented("destination").is_some();
+            assert_eq!(icon, mode == "stage" || size.0 >= 320.0, "{mode} {size:?}");
+        }
+    }
+
+    /// The pointer on an icon brings up its name, and only while it is there.
+    #[test]
+    fn an_icon_says_its_name_under_the_pointer() {
+        let mut c = demo_display(Phase::Recording, "wave", "magma", (540.0, 382.0));
+        c.status.destination = "audio → Groq · text → Groq".into();
+        c.status.style = Some("Email".into());
+        let mut rt = runtime(c, (540.0, 382.0));
+        let ([x, y, w, h], _) = rt.presented("destination").unwrap();
+        assert!(rt.find("icon-name-Groq").is_none());
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("icon-name-Groq").is_some());
+        rt.pointer_move(200.0, 200.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.named, None);
+    }
+
+    /// At every size the words stay on the card, under the status line; the
+    /// text a take became takes their place.
+    #[test]
+    fn the_words_stay_on_the_card() {
+        for size in [
+            (220.0, 160.0),
+            (300.0, 220.0),
+            (380.0, 290.0),
+            (540.0, 382.0),
+            (640.0, 480.0),
+            (640.0, 160.0),
+            (220.0, 480.0),
+        ] {
+            let mut c = demo_display(Phase::Recording, "wave", "magma", size);
+            c.hear(&spoken::demo(spoken::SAMPLE, 60.0));
+            let mut rt = runtime(c, size);
+            for key in ["said", "final"] {
+                let (card, _) = rt.presented("display").unwrap();
+                let (words, _) = rt.presented(key).unwrap();
+                assert!(inside(words, card), "{size:?} {key}: {words:?}");
+                assert!(words[1] >= 40.0, "{size:?} {key}: {words:?} on the status");
+                let mut s = rt.state.status.clone();
+                s.phase = Phase::Done { pasted: true };
+                s.last = Some("Something else that was said, twice over.".into());
+                rt.state.set_status(s);
                 rt.invalidate();
                 rt.frame(1.0 / 60.0);
-                if mode == "pill" {
-                    let (pill, _) = rt.presented("pill").unwrap();
-                    let (graph, _) = rt.presented("graph").unwrap();
-                    let (tag, _) = rt.presented("style").unwrap();
-                    assert!(
-                        graph[2] >= 40.0,
-                        "{size}: the graph keeps some room: {graph:?}"
-                    );
-                    assert!(
-                        tag[0] + tag[2] <= pill[0] + pill[2],
-                        "{size}: the tags fit: {tag:?} {pill:?}"
-                    );
-                    assert_eq!(rt.find("locked").is_some(), size == "large", "{size}");
-                }
             }
         }
     }
 
-    /// On the display, the lock, the style and where the take goes share
-    /// one row that never runs past the card: where it goes is cut short,
-    /// or left off when nothing of it would fit.
+    /// Under Reduce Motion a new line is where it belongs in the frame it
+    /// arrives, and the line along the bottom edge does not travel.
     #[test]
-    fn the_display_row_fits_with_everything_on() {
-        for (w, h) in [
-            (220.0, 160.0),
-            (300.0, 230.0),
-            (380.0, 290.0),
-            (520.0, 360.0),
-        ] {
-            let mut c = demo_display(Phase::Recording, "rings", "magma", (w, h));
-            c.mode = "stage".into();
-            c.display = (w, h);
-            c.status.destination = "audio → Groq · text → OpenRouter".into();
-            let mut rt =
-                rune::Runtime::new(c, view, (w + 28.0, h + 28.0), rune::Env::new(true, 2.0));
-            for (locked, style) in [
-                (false, None),
-                (true, None),
-                (false, Some("Email")),
-                (true, Some("Email")),
-            ] {
-                rt.state.status.locked = locked;
-                rt.state.status.style = style.map(str::to_string);
-                rt.invalidate();
-                rt.frame(1.0 / 60.0);
-                let (card, _) = rt.presented("display").unwrap();
-                let (row, _) = rt.presented("recording").unwrap();
-                assert!(
-                    row[0] >= card[0] && row[0] + row[2] <= card[0] + card[2],
-                    "{w}x{h} {locked} {style:?}: {row:?} in {card:?}"
-                );
-                if let Some((d, _)) = rt.presented("destination") {
-                    assert!(
-                        d[0] + d[2] <= card[0] + card[2] && d[2] >= 60.0,
-                        "{w}x{h} {locked} {style:?}: {d:?}"
-                    );
-                }
-                for key in ["clock", "locked", "style"] {
-                    if let Some((r, _)) = rt.presented(key) {
-                        assert!(
-                            r[0] >= card[0] && r[0] + r[2] <= card[0] + card[2],
-                            "{w}x{h} {key}: {r:?} in {card:?}"
-                        );
-                    }
-                }
+    fn nothing_moves_under_reduce_motion() {
+        let still = |reduced: bool| {
+            let mut c = demo_display(Phase::Recording, "wave", "magma", (540.0, 382.0));
+            c.hear(&spoken::demo("One two three four", 60.0));
+            let mut rt = rune::Runtime::new(c, view, (568.0, 410.0), rune::Env::new(true, 2.0));
+            rt.set_system_reduced_motion(reduced);
+            rt.frame(0.0);
+            rt.update(|c: &mut Capsule, tx| {
+                c.hear(&spoken::demo(spoken::SAMPLE, 60.0));
+                tx.animated();
+            });
+            let mut seen = Vec::new();
+            for i in 1..60 {
+                rt.frame(i as f64 / 60.0);
+                seen.push(rt.presented("w37.0"));
             }
-            assert!(
-                rt.find("destination").is_some() || w < 330.0,
-                "{w}: room enough to say where it goes"
-            );
+            let mut s = rt.state.status.clone();
+            s.phase = Phase::Transcribing { polishing: false };
+            rt.state.set_status(s);
+            rt.invalidate();
+            rt.frame(1.1);
+            (
+                seen.windows(2).all(|p| p[0] == p[1]),
+                rt.find("run").is_none(),
+            )
+        };
+        assert_eq!(still(true), (true, true));
+        assert_eq!(still(false), (false, false), "it moves otherwise");
+    }
+
+    #[test]
+    fn a_new_take_starts_without_the_words_of_the_last() {
+        let mut c = demo_display(Phase::Recording, "wave", "magma", (540.0, 382.0));
+        assert!(c.hear(&spoken::demo(spoken::SAMPLE, 5.0)));
+        assert!(!c.hear(&spoken::demo(spoken::SAMPLE, 5.0)), "no news");
+        let mut to = |phase: Phase| {
+            let status = Status {
+                phase,
+                last: Some("Done and dusted.".into()),
+                ..Status::default()
+            };
+            c.set_status(status);
+            (c.spoken.is_empty(), c.finished.is_empty())
+        };
+        assert_eq!(to(Phase::Transcribing { polishing: false }), (false, true));
+        assert_eq!(to(Phase::Done { pasted: false }), (false, false));
+        assert_eq!(to(Phase::Idle), (false, true));
+        assert_eq!(to(Phase::Recording), (true, true));
+    }
+
+    #[test]
+    fn a_failure_says_what_happened_and_what_to_do() {
+        for (why, what, todo) in [
+            (
+                "No speech detected.",
+                "No speech heard.",
+                "Check which microphone is chosen under Speech.",
+            ),
+            (
+                "Groq request failed: dns error. Your recording is safe: /x/y.wav",
+                "Could not reach Groq.",
+                "The recording is kept under History.",
+            ),
+            (
+                "Groq returned HTTP 401: {\"error\":\"bad key\"}",
+                "Groq refused the API key.",
+                "Check the key under Speech.",
+            ),
+            (
+                "Nothing was captured. Allow Wrat Audio under Privacy & Security > System Audio Recording.",
+                "Nothing was captured.",
+                "Allow Wrat Audio under Privacy & Security > System Audio Recording.",
+            ),
+            (
+                crate::session::EDIT_NEEDS_REWRITE,
+                "Edit selection needs an AI rewrite.",
+                "Choose one under Post-processing.",
+            ),
+            ("no input devices found", "No input devices found.", ""),
+            ("", "", ""),
+        ] {
+            assert_eq!(explain(why), (what.to_string(), todo.to_string()), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_icon_knows_where_a_take_goes() {
+        for (destination, cloud, name) in [
+            ("on this Mac", false, "On this Mac"),
+            ("audio → on this Mac · text → Groq", true, "Text to Groq"),
+            ("audio → Groq", true, "Groq"),
+            ("audio → Groq · text → Groq", true, "Groq"),
+            (
+                "audio → Groq · text → OpenRouter",
+                true,
+                "audio to Groq, text to OpenRouter",
+            ),
+        ] {
+            assert_eq!(goes_to(destination), (cloud, name.to_string()));
         }
     }
 
@@ -1179,7 +1861,10 @@ mod tests {
             let (w, h) = c.shape();
             let mut rt = rune::Runtime::new(c, view, (w, h), rune::Env::new(true, 2.0));
             rt.frame(0.0);
-            assert!(rt.find("grip").is_none(), "{mode}: no resize grip while locked");
+            assert!(
+                rt.find("grip").is_none(),
+                "{mode}: no resize grip while locked"
+            );
             assert_eq!(rt.state.cursor(), Cursor::Default);
 
             // Attempt to drag the body and the right edge: both are ignored.
@@ -1210,43 +1895,10 @@ mod tests {
             rt.state.adjusting = true;
             rt.invalidate();
             rt.frame(1.0 / 60.0);
-            assert!(rt.find("grip").is_some(), "{mode}: grip shows once unlocked");
-        }
-    }
-
-    /// At every size it can be dragged to, the capsule keeps its layout: the
-    /// graph some room, the tags and the clock inside it.
-    #[test]
-    fn the_capsule_keeps_its_layout_at_any_size() {
-        let ((min_w, min_h), (max_w, max_h)) = crate::place::limits("pill");
-        for (w, h) in [
-            (min_w, min_h),
-            (min_w, max_h),
-            (max_w, min_h),
-            (max_w, max_h),
-            (300.0, 48.0),
-        ] {
-            let mut c = demo(Phase::Recording, "medium", "magma", "wave");
-            c.fit = Some((w, h));
-            c.status.style = Some("Email".into());
-            c.status.locked = true;
-            let mut rt = rune::Runtime::new(c, view, (w, h), rune::Env::new(true, 2.0));
-            rt.frame(0.0);
-            let (pill, _) = rt.presented("pill").unwrap();
-            let (graph, _) = rt.presented("graph").unwrap();
-            let (tag, _) = rt.presented("style").unwrap();
-            let (clock, _) = rt.presented("clock-box").unwrap();
-            assert_eq!((pill[2], pill[3]), (w, h));
-            assert!(graph[2] >= 40.0, "{w}x{h}: {graph:?}");
-            for r in [tag, clock] {
-                assert!(
-                    r[0] >= pill[0]
-                        && r[0] + r[2] <= pill[0] + pill[2] + 0.5
-                        && r[1] >= pill[1]
-                        && r[1] + r[3] <= pill[1] + pill[3] + 0.5,
-                    "{w}x{h}: {r:?} in {pill:?}"
-                );
-            }
+            assert!(
+                rt.find("grip").is_some(),
+                "{mode}: grip shows once unlocked"
+            );
         }
     }
 
