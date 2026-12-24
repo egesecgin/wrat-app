@@ -13,20 +13,29 @@
 //! | `Meeting(Ask::Finish)` | moves it from `recording` to `writing`, then `last` |
 //! | `Meeting(Ask::Discard)` | stops and deletes the audio: ask first |
 //! | `Meeting(Ask::Hide(on))` | `meetings.hidden`: the overlay stays away |
+//! | `Meeting(Ask::Watch(on))` | the Meetings page is in front: `meetings.lines` and `meters.sides` are kept up |
 //! | `Meeting(Ask::FinishUnfinished(started))`, `DiscardUnfinished` | one of `meetings.unfinished` |
 //! | `FilesTimed(paths, format)` | as `Files`, and writes a file beside each: `status.saved` |
+//! | `SaveFile(Save)` | a transcribed file's words as text or with their times: `status.saved` |
 //! | `Retry` | `status.retry` names what failed last; it is transcribed again and not pasted |
 //! | `PasteLast` | the newest entry of the history, into the app in front |
 //!
 //! * `meetings.recording`: `paused`, `seconds`, `problem` (a sentence, or none).
 //! * `meetings.meters`: `clock` (a `LiveText`) and `levels`, two `Pixels` of
-//!   `METER` points, you and the others. They move by themselves: no status
-//!   comes for them.
+//!   `METER` points, you and the others; `sides` are the same over the last
+//!   seconds, `SIDE` points each. They move by themselves: no status comes
+//!   for them.
+//! * `meetings.lines`: what has been said so far, while the page is watched.
 //! * `meetings.writing`: `percent` and `summarising` for each one being
 //!   written up. Another meeting can be recorded meanwhile.
 //! * `meetings.last`: `Ok(MeetingDone)` with the file, or `Err` with a
 //!   sentence; the audio is then in `meetings.unfinished`.
-//! * `status.file_percent`: how much of a `FilesTimed` file is transcribed.
+//! * `status.file_percent`: how much of the file is transcribed, where that
+//!   is known. An engine on this Mac gets a file in pieces and with its times
+//!   (`status.timed` names it), so it can be saved as subtitles without
+//!   another pass; an online one gets it whole.
+//! * `status.scratched`: the take took itself back. Its words are in the
+//!   history and nothing was pasted.
 //! * `status.note`: the take goes to the notes; `status.noted` is the file's
 //!   name once it is there.
 //!
@@ -49,11 +58,11 @@ use wrat_core::config::Config;
 use wrat_core::hotkeys::{self, Fired, TakeKey};
 use wrat_core::live::{Live, LiveText as Heard};
 use wrat_core::meeting::Meeting;
-use wrat_core::segments::Format;
+use wrat_core::segments::{self, Format, Segment};
 use wrat_core::take::{self, FileJob, TakeDone, TakeJob, Timed};
 use wrat_core::{clipboard, history, notes, paste, polish};
 
-pub use meetings::{Ask, KEPT, METER, Meetings, demo_meeting};
+pub use meetings::{Ask, KEPT, METER, Meetings, Recording, SIDE, Waiting, WriteUp, demo_meeting};
 
 /// Our own bundle id: dictating into wrat's own window isn't a thing.
 pub const BUNDLE_ID: &str = "dev.wrat.desk";
@@ -89,6 +98,8 @@ pub enum Cmd {
     Files(Vec<PathBuf>),
     /// The same, with what was said and when written beside each file.
     FilesTimed(Vec<PathBuf>, Format),
+    /// Write a transcribed file's words to a file of their own.
+    SaveFile(Save),
     /// Stop the file being transcribed and forget the ones waiting.
     CancelFiles,
     /// Unlock (`true`) or lock (`false`) dragging and resizing on the floating overlay.
@@ -100,6 +111,18 @@ pub enum Cmd {
     /// Transcribe what failed last once more, see `Status::retry`.
     Retry,
     Quit,
+}
+
+/// What to save of a file that has been transcribed.
+#[derive(Clone, Debug)]
+pub struct Save {
+    /// The audio or video.
+    pub path: PathBuf,
+    /// Its words as they show, for `Format::Text`.
+    pub text: String,
+    pub format: Format,
+    /// Beside the file when not said.
+    pub to: Option<PathBuf>,
 }
 
 /// How far the file being transcribed has got.
@@ -166,8 +189,13 @@ pub struct Status {
     pub note: bool,
     /// The name of the file the note was added to, once it is.
     pub noted: Option<String>,
-    /// 0 to 100: how much of the file is transcribed, for a `FilesTimed` one.
+    /// 0 to 100: how much of the file is transcribed, where that is known.
     pub file_percent: Option<u8>,
+    /// The file whose times are known: saving it as subtitles takes no
+    /// second pass.
+    pub timed: Option<PathBuf>,
+    /// The take took itself back ("scratch that"): kept, and not pasted.
+    pub scratched: bool,
     /// The subtitles or transcript written for the last file.
     pub saved: Option<PathBuf>,
     /// What could be transcribed again after it failed: a file's name, or
@@ -198,6 +226,8 @@ impl Default for Status {
             note: false,
             noted: None,
             file_percent: None,
+            timed: None,
+            scratched: false,
             saved: None,
             retry: None,
             meetings: Meetings::default(),
@@ -400,15 +430,70 @@ fn stand_in_voice() -> Vec<f32> {
         .collect()
 }
 
+/// A file waiting to be transcribed, and what is to come of it.
+#[derive(Clone)]
+struct FileAsk {
+    path: PathBuf,
+    /// Written beside it, or to `to`.
+    format: Option<Format>,
+    to: Option<PathBuf>,
+    /// Its words are here already: only the times are wanted.
+    again: bool,
+}
+
 /// The file in flight.
 struct FileWork {
-    path: PathBuf,
-    format: Option<Format>,
+    ask: FileAsk,
+    /// Where its times go for the time being.
+    times: Option<PathBuf>,
     percent: Arc<AtomicU8>,
     name: String,
     rx: Receiver<Result<TakeDone, String>>,
     stage: Arc<AtomicU8>,
     cancel: Arc<AtomicBool>,
+}
+
+/// A place for a file's times until they are read back.
+fn times_file() -> PathBuf {
+    std::env::temp_dir().join(format!("wrat-times-{}-{}.srt", std::process::id(), seed()))
+}
+
+/// The rewrite a plain transcription gets and one with times does not.
+fn write_up(done: &mut TakeDone, setup: &polish::Setup, stage: &AtomicU8, cancel: &AtomicBool) {
+    if setup.backend.is_empty() || done.text.trim().is_empty() || cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    stage.store(take::STAGE_POLISHING, Ordering::Relaxed);
+    let (text, warning) = polish::run(&done.text, setup);
+    if text != done.text {
+        done.raw = Some(std::mem::replace(&mut done.text, text));
+    }
+    done.warning = warning;
+}
+
+/// What SubRip says was said when.
+fn segments_of(srt: &str) -> Vec<Segment> {
+    let seconds = |stamp: &str| {
+        stamp
+            .trim()
+            .replace(',', ".")
+            .split(':')
+            .try_fold(0.0, |all, part| {
+                Some(all * 60.0 + part.parse::<f64>().ok()?)
+            })
+    };
+    srt.split("\n\n")
+        .filter_map(|cue| {
+            let mut lines = cue.trim().lines().skip(1);
+            let (start, end) = lines.next()?.split_once(" --> ")?;
+            Some(Segment {
+                start: seconds(start)?,
+                end: seconds(end)?,
+                text: lines.collect::<Vec<_>>().join(" "),
+                speaker: None,
+            })
+        })
+        .collect()
 }
 
 struct Session {
@@ -475,7 +560,9 @@ struct Session {
     /// Files waiting their turn, the one being transcribed, and how many of
     /// this batch are done. Apart from the take: a file dropped while you
     /// talk waits for nothing and gets in the way of nothing.
-    files: VecDeque<(PathBuf, Option<Format>)>,
+    files: VecDeque<FileAsk>,
+    /// The last file's words with their times.
+    times: Vec<Segment>,
     file: Option<FileWork>,
     files_done: usize,
     run_file: RunFile,
@@ -508,7 +595,7 @@ struct Session {
     /// Presses Return in the app in front: the system's, except under test.
     press_return: fn() -> Result<(), String>,
     /// What failed last and could be transcribed again.
-    failed: Option<(PathBuf, Option<Format>)>,
+    failed: Option<FileAsk>,
     open_meeting: meetings::OpenMeeting,
     board: meetings::Board,
 }
@@ -587,6 +674,7 @@ impl Session {
             held: false,
             latch: wrat_core::hotkeys::Latch::default(),
             files: VecDeque::new(),
+            times: Vec::new(),
             file: None,
             files_done: 0,
             run_file,
@@ -679,7 +767,7 @@ impl Session {
             } else {
                 None
             };
-            let seen = self.preview || !self.status.meetings.hidden;
+            let seen = self.preview || self.board.watched || !self.status.meetings.hidden;
             let wait = [wait, self.board.wait(seen)].into_iter().flatten().min();
             let first = match wait {
                 Some(d) => match rx.recv_timeout(d.saturating_sub(last.elapsed())) {
@@ -760,10 +848,11 @@ impl Session {
             Cmd::NextView | Cmd::NextColors => self.next_look(matches!(cmd, Cmd::NextView)),
             Cmd::Files(paths) => self.queue_files(paths, None),
             Cmd::FilesTimed(paths, format) => self.queue_files(paths, Some(format)),
+            Cmd::SaveFile(save) => self.save_file(save),
             Cmd::Retry => {
                 self.status.retry = None;
-                if let Some((path, format)) = self.failed.take() {
-                    self.queue_files(vec![path], format);
+                if let Some(ask) = self.failed.take() {
+                    self.queue(vec![ask]);
                 }
             }
             Cmd::CancelFiles => {
@@ -883,12 +972,22 @@ impl Session {
         }
     }
 
-    /// Queue the files wrat can read; say in one line why the others are not.
     fn queue_files(&mut self, paths: Vec<PathBuf>, format: Option<Format>) {
+        let ask = |path| FileAsk {
+            path,
+            format,
+            to: None,
+            again: false,
+        };
+        self.queue(paths.into_iter().map(ask).collect());
+    }
+
+    /// Queue the files wrat can read; say in one line why the others are not.
+    fn queue(&mut self, asks: Vec<FileAsk>) {
         let mut refused = Vec::new();
-        for path in paths {
-            match wrat_core::media::check_file(&path) {
-                Ok(()) => self.files.push_back((path, format)),
+        for ask in asks {
+            match wrat_core::media::check_file(&ask.path) {
+                Ok(()) => self.files.push_back(ask),
                 Err(why) => refused.push(why),
             }
         }
@@ -910,16 +1009,31 @@ impl Session {
     /// Start the next file waiting, if any.
     fn next_file(&mut self) {
         self.status.file_percent = None;
-        let Some((path, format)) = self.files.pop_front() else {
+        let Some(ask) = self.files.pop_front() else {
             self.files_done = 0;
             self.status.file = None;
             return;
         };
         // The engine chosen on the Speech page, as it is now.
         self.cfg.refresh();
-        let mut job = FileJob::from_cfg(&self.cfg, path.clone());
-        job.timed = format.map(|format| Timed { format, to: None });
-        self.status.file_percent = format.map(|_| 0);
+        let mut job = FileJob::from_cfg(&self.cfg, ask.path.clone());
+        // An engine on this Mac hears a file in pieces anyway: with their
+        // times, which are then there for subtitles.
+        let times =
+            (ask.format.is_none() && !wrat_core::engine::is_cloud(&job.engine)).then(times_file);
+        job.timed = match (&times, ask.format) {
+            (Some(to), _) => Some(Timed {
+                format: Format::Srt,
+                to: Some(to.clone()),
+            }),
+            (None, Some(format)) => Some(Timed {
+                format,
+                to: ask.to.clone(),
+            }),
+            (None, None) => None,
+        };
+        self.status.file_percent = job.timed.as_ref().map(|_| 0);
+        let rewrite = times.is_some().then(|| job.setup.clone());
         let percent = job.percent.clone();
         let (stage, cancel) = (
             Arc::new(AtomicU8::new(take::STAGE_CONVERTING)),
@@ -929,9 +1043,15 @@ impl Session {
         let (run, st, ca) = (self.run_file, stage.clone(), cancel.clone());
         std::thread::Builder::new()
             .name("wrat-file".into())
-            .spawn(move || drop(tx.send(run(job, &st, &ca))))
+            .spawn(move || {
+                let mut done = run(job, &st, &ca);
+                if let (Ok(done), Some(setup)) = (&mut done, rewrite) {
+                    write_up(done, &setup, &st, &ca);
+                }
+                drop(tx.send(done))
+            })
             .expect("could not start a file transcription");
-        let name = wrat_core::media::file_name(&path);
+        let name = wrat_core::media::file_name(&ask.path);
         self.status.file = Some(FileStatus {
             name: name.clone(),
             stage: FileStage::Converting,
@@ -939,8 +1059,8 @@ impl Session {
             total: self.files_done + 1 + self.files.len(),
         });
         self.file = Some(FileWork {
-            path,
-            format,
+            ask,
+            times,
             percent,
             name,
             rx,
@@ -968,7 +1088,10 @@ impl Session {
             f.total = total;
             self.publish();
         }
-        let percent = work.format.map(|_| work.percent.load(Ordering::Relaxed));
+        let percent = self
+            .status
+            .file_percent
+            .map(|_| work.percent.load(Ordering::Relaxed));
         if percent != self.status.file_percent {
             self.status.file_percent = percent;
             self.publish();
@@ -990,22 +1113,33 @@ impl Session {
     /// A file's words: the last take, the history (with the file's name),
     /// the clipboard. Never pasted into whatever happens to be in front.
     fn file_finished(&mut self, work: &FileWork, result: Result<TakeDone, String>) {
+        let times = work.times.as_ref().map(|path| {
+            let said = std::fs::read_to_string(path).unwrap_or_default();
+            let _ = std::fs::remove_file(path);
+            segments_of(&said)
+        });
         let done = match result {
             Ok(done) if done.text.trim().is_empty() => {
                 self.status.file_problem = Some(format!("No speech found in {}", work.name));
+                return;
+            }
+            // Its words were here before; now the subtitles are too.
+            Ok(done) if work.ask.again => {
+                self.status.saved = done.saved;
                 return;
             }
             Ok(done) => done,
             Err(e) if e == take::CANCELLED => return,
             Err(e) => {
                 self.status.file_problem = Some(e);
-                self.failed = Some((work.path.clone(), work.format));
+                self.failed = Some(work.ask.clone());
                 self.status.retry = Some(work.name.clone());
                 return;
             }
         };
         let engine = wrat_core::engine::resolve(&self.cfg);
         let entry = history::Entry {
+            before: None,
             text: done.text.clone(),
             timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1015,7 +1149,7 @@ impl Session {
             engine,
             // The file itself: "Show in Finder" finds it, and the history
             // says which file it was.
-            audio: Some(work.path.to_string_lossy().to_string()),
+            audio: Some(work.ask.path.to_string_lossy().to_string()),
             raw: done.raw.clone(),
         };
         history::append(&entry);
@@ -1027,8 +1161,48 @@ impl Session {
         self.status.raw = done.raw;
         // None for a take that failed and was tried again.
         self.status.last_file = entry.source_file();
-        self.status.saved = done.saved;
+        self.status.scratched = false;
+        self.status.saved = done.saved.filter(|_| times.is_none());
+        self.times = times.unwrap_or_default();
+        self.status.timed = (!self.times.is_empty()).then(|| work.ask.path.clone());
         (self.out.history_changed)();
+    }
+
+    /// A transcribed file's words, saved. Without their times, subtitles
+    /// need the file transcribed once more.
+    fn save_file(&mut self, save: Save) {
+        self.status.saved = None;
+        let beside = || save.path.with_extension(save.format.ext());
+        let known = self.status.timed.as_ref() == Some(&save.path);
+        if save.format == Format::Text || known {
+            let to = save.to.clone().unwrap_or_else(beside);
+            let title = save.path.file_stem().unwrap_or_default().to_string_lossy();
+            // Text as it shows, so a rewrite is in it.
+            let plain = [Segment {
+                start: 0.0,
+                end: 0.0,
+                text: save.text,
+                speaker: None,
+            }];
+            let what: &[Segment] = match save.format {
+                Format::Text => &plain,
+                _ => &self.times,
+            };
+            match segments::save(what, save.format, &title, &to) {
+                Ok(path) => {
+                    self.status.saved = Some(path);
+                    self.status.file_problem = None;
+                }
+                Err(e) => self.status.file_problem = Some(e),
+            }
+            return self.publish();
+        }
+        self.queue(vec![FileAsk {
+            path: save.path,
+            format: Some(save.format),
+            to: save.to,
+            again: true,
+        }]);
     }
 
     fn publish(&self) {
@@ -1126,6 +1300,7 @@ impl Session {
                     into: None,
                     note: self.note,
                     noted: None,
+                    scratched: false,
                     ..std::mem::take(&mut self.status)
                 };
                 self.status.style = self.style_shown();
@@ -1408,11 +1583,13 @@ impl Session {
 
     fn finished(&mut self, result: Result<TakeDone, String>) {
         let done = match result {
+            Ok(TakeDone {
+                text,
+                raw: Some(raw),
+                ..
+            }) if text.trim().is_empty() => return self.scratched(raw),
             Ok(done) if done.text.trim().is_empty() => {
-                let why = if done.raw.is_some() {
-                    // "Scratch that", and nothing after it.
-                    "Nothing left to paste. All of it was scratched."
-                } else if self.status.source != "mic" && cfg!(target_os = "macos") {
+                let why = if self.status.source != "mic" && cfg!(target_os = "macos") {
                     "Nothing was captured. Allow Wrat Audio under Privacy & Security > System Audio Recording."
                 } else {
                     "No speech detected."
@@ -1424,7 +1601,12 @@ impl Session {
             Err(e) => {
                 self.give_back_clipboard(Duration::ZERO);
                 if let Some((_, wav)) = e.rsplit_once("Your recording is safe: ") {
-                    self.failed = Some((wav.into(), None));
+                    self.failed = Some(FileAsk {
+                        path: wav.into(),
+                        format: None,
+                        to: None,
+                        again: false,
+                    });
                     self.status.retry = Some("the last take".into());
                 }
                 return self.set_phase(Phase::Failed(e));
@@ -1452,19 +1634,7 @@ impl Session {
         {
             warning = warning.or(Some(e));
         }
-        // The engine the take used: an unset one means the one picked for you.
-        let engine = wrat_core::engine::resolve(&self.cfg);
-        history::append(&history::Entry {
-            text: done.text.clone(),
-            timestamp: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-            model: self.cfg.model_for(&engine),
-            engine,
-            audio: TakeJob::kept(self.kept.as_ref()).map(|p| p.to_string_lossy().to_string()),
-            raw: done.raw.clone(),
-        });
+        self.keep(&done.text, done.raw.clone());
         self.status.last = Some(done.text);
         self.status.raw = done.raw;
         self.status.last_file = None;
@@ -1484,6 +1654,38 @@ impl Session {
         }
         (self.out.history_changed)();
         self.set_phase(Phase::Done { pasted });
+    }
+
+    /// A take's words, and its recording if that is kept, in the history.
+    fn keep(&self, text: &str, raw: Option<String>) {
+        // The engine the take used: an unset one means the one picked for you.
+        let engine = wrat_core::engine::resolve(&self.cfg);
+        history::append(&history::Entry {
+            before: None,
+            text: text.to_string(),
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            model: self.cfg.model_for(&engine),
+            engine,
+            audio: TakeJob::kept(self.kept.as_ref()).map(|p| p.to_string_lossy().to_string()),
+            raw,
+        });
+    }
+
+    /// "Scratch that", and nothing after it: what was said is kept, and goes
+    /// nowhere else.
+    fn scratched(&mut self, said: String) {
+        self.give_back_clipboard(Duration::ZERO);
+        self.keep(&said, None);
+        self.status.last = Some(said);
+        self.status.raw = None;
+        self.status.last_file = None;
+        self.status.scratched = true;
+        self.command = false;
+        (self.out.history_changed)();
+        self.set_phase(Phase::Done { pasted: false });
     }
 
     /// Put `text` on the clipboard and, when asked to, into the app the take
@@ -1566,6 +1768,7 @@ impl Session {
         self.front_name = self.front.clone().map(name_of);
         (self.command, self.note) = (false, false);
         (self.status.note, self.status.noted) = (false, None);
+        self.status.scratched = false;
         match self.deliver(&entry.text, true) {
             Ok((pasted, problem)) => {
                 self.status.last = Some(entry.text);
@@ -2510,6 +2713,114 @@ mod tests {
 
     /// A take that never reached its engine keeps its recording, and trying
     /// again transcribes that.
+    /// "Scratch that" and nothing after it: nowhere but in the history.
+    #[test]
+    fn a_scratched_take_is_kept_and_not_pasted() {
+        let (mut s, _) = session();
+        s.front = Some("com.apple.Notes".into());
+        s.paste = |_| panic!("pasted");
+        COPIED.lock().unwrap().clear();
+        s.finished(Ok(TakeDone {
+            raw: Some("Never mind. Scratch that.".into()),
+            ..TakeDone::default()
+        }));
+        assert_eq!(s.status.phase, Phase::Done { pasted: false });
+        assert!(s.status.scratched);
+        assert!(COPIED.lock().unwrap().is_empty());
+        let kept = history::last().unwrap();
+        assert_eq!(kept.text, "Never mind. Scratch that.");
+        history::remove(&kept);
+    }
+
+    /// An engine on this Mac says when things were said, so the file can be
+    /// saved in any format without hearing it again; the words themselves
+    /// come out the same.
+    #[test]
+    fn a_files_times_are_kept_for_subtitles() {
+        let (mut s, _) = session();
+        s.cfg.engine = "whispercpp".into();
+        s.cfg.save();
+        s.run_file = |job, _, _| {
+            let timed = job.timed.expect("with its times");
+            let said = [
+                Segment {
+                    start: 0.0,
+                    end: 2.5,
+                    text: "Good morning.".into(),
+                    speaker: None,
+                },
+                Segment {
+                    start: 3661.0,
+                    end: 3662.0,
+                    text: "Good night.".into(),
+                    speaker: None,
+                },
+            ];
+            let saved = segments::save(&said, timed.format, "", &timed.to.unwrap())?;
+            Ok(TakeDone {
+                text: "Good morning. Good night.".into(),
+                saved: Some(saved),
+                ..TakeDone::default()
+            })
+        };
+        let talk = media("talk.mp4");
+        s.handle(Cmd::Files(vec![talk.clone()]));
+        settle_files(&mut s);
+        assert_eq!(s.status.last.as_deref(), Some("Good morning. Good night."));
+        assert_eq!(s.status.saved, None, "nothing beside the file unasked");
+        assert_eq!(s.status.timed, Some(talk.clone()));
+        s.run_file = |_, _, _| panic!("heard again");
+        let to = std::env::temp_dir().join(format!("wrat-saved-{}.vtt", std::process::id()));
+        let _ = std::fs::remove_file(&to);
+        let save = |format, to: &PathBuf| {
+            Cmd::SaveFile(Save {
+                path: talk.clone(),
+                text: "As it shows.".into(),
+                format,
+                to: Some(to.clone()),
+            })
+        };
+        s.handle(save(Format::Vtt, &to));
+        assert_eq!(s.status.saved.as_ref(), Some(&to));
+        let vtt = std::fs::read_to_string(&to).unwrap();
+        assert!(
+            vtt.contains("01:01:01.000 --> 01:01:02.000\nGood night."),
+            "{vtt}"
+        );
+        std::fs::remove_file(&to).unwrap();
+        s.handle(save(Format::Text, &to));
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "As it shows.\n");
+        std::fs::remove_file(&to).unwrap();
+        s.cfg.engine = String::new();
+        s.cfg.save();
+    }
+
+    /// An online engine gave no times: subtitles take another pass, which
+    /// adds nothing to the history.
+    #[test]
+    fn subtitles_without_times_hear_the_file_again() {
+        let (mut s, _) = session();
+        s.run_file = |job, _, _| {
+            Ok(TakeDone {
+                text: "other words".into(),
+                saved: job.timed.and_then(|t| t.to),
+                ..TakeDone::default()
+            })
+        };
+        let before = history::last();
+        s.status.last = Some("the words".into());
+        s.handle(Cmd::SaveFile(Save {
+            path: media("talk.mp4"),
+            text: "the words".into(),
+            format: Format::Srt,
+            to: Some("/tmp/there.srt".into()),
+        }));
+        settle_files(&mut s);
+        assert_eq!(s.status.saved, Some("/tmp/there.srt".into()));
+        assert_eq!(s.status.last.as_deref(), Some("the words"));
+        assert_eq!(history::last(), before);
+    }
+
     #[test]
     fn what_failed_can_be_tried_again() {
         let (mut s, _) = session();

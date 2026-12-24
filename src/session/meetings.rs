@@ -5,13 +5,16 @@
 use super::{Session, take};
 use crate::viz::Canvas;
 use rune::{LiveText, Pixels};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use wrat_core::config::Config;
+use wrat_core::live::LiveLine;
 use wrat_core::meeting::{self, Meeting, MeetingDone};
 use wrat_core::palette::Palette;
+use wrat_core::segments::Speaker;
 
 /// What can be asked of meetings, see `Cmd::Meeting`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +29,9 @@ pub enum Ask {
     /// Keep the overlay out of the way (`true`) until the next meeting, or
     /// bring it back.
     Hide(bool),
+    /// The Meetings page is in front (`true`): what is being said and how
+    /// loud are kept up for it.
+    Watch(bool),
     /// Write up, or delete, the unfinished meeting that began then.
     FinishUnfinished(u64),
     DiscardUnfinished(u64),
@@ -45,7 +51,23 @@ pub struct Meetings {
     pub hidden: bool,
     /// `last` is a few seconds old: the overlay says it.
     pub news: bool,
+    /// What is being said, while the page is watched.
+    pub lines: Lines,
     pub meters: Meters,
+}
+
+/// What has been said in a meeting so far, in order. Two are the same when
+/// nothing was said in between.
+#[derive(Clone, Debug, Default)]
+pub struct Lines {
+    revision: u64,
+    pub said: Arc<Vec<LiveLine>>,
+}
+
+impl PartialEq for Lines {
+    fn eq(&self, other: &Lines) -> bool {
+        self.revision == other.revision && self.said.len() == other.said.len()
+    }
 }
 
 impl Meetings {
@@ -76,6 +98,8 @@ pub struct Recording {
     pub seconds: u64,
     /// What is wrong with the recording right now, if anything.
     pub problem: Option<String>,
+    /// `Meetings::lines` has something to come.
+    pub listening: bool,
 }
 
 /// A meeting being written up.
@@ -103,6 +127,9 @@ pub struct Meters {
     pub clock: LiveText,
     /// How loud you are, and everyone else: a bar `METER` points in size.
     pub levels: [Pixels; 2],
+    /// The same over the last seconds, `SIDE` points in size, while the page
+    /// is watched.
+    pub sides: [Pixels; 2],
 }
 
 impl Default for Meters {
@@ -110,6 +137,7 @@ impl Default for Meters {
         Meters {
             clock: LiveText::new("0:00"),
             levels: [Pixels::new(), Pixels::new()],
+            sides: [Pixels::new(), Pixels::new()],
         }
     }
 }
@@ -130,6 +158,12 @@ impl std::fmt::Debug for Meters {
 
 /// Points. The size of a level bar.
 pub const METER: (f32, f32) = (46.0, 4.0);
+/// Points. The size of one side's levels over the last seconds, and how many
+/// bars it has.
+pub const SIDE: (f32, f32) = (560.0, 34.0);
+const BARS: usize = 80;
+/// How often another bar comes in.
+const BAR: Duration = Duration::from_millis(125);
 /// How often the level bars move, and how often a meeting nobody sees is
 /// looked at.
 const METER_FRAME: Duration = Duration::from_millis(66);
@@ -152,6 +186,11 @@ pub(super) struct Board {
     levels: [f32; 2],
     drawn: Option<Instant>,
     canvas: Canvas,
+    pub watched: bool,
+    /// The loudest of each side in each of the last moments, the newest at
+    /// the back, and when that one began.
+    loud: [VecDeque<f32>; 2],
+    barred: Option<Instant>,
 }
 
 struct Job {
@@ -196,12 +235,15 @@ impl Session {
                         self.board.meeting = Some(m);
                         self.board.news_until = None;
                         self.board.levels = [0.0; 2];
+                        self.board.loud = Default::default();
                         let shown = &mut self.status.meetings;
                         shown.recording = Some(Recording {
                             paused: false,
                             seconds: 0,
                             problem: None,
+                            listening: false,
                         });
+                        shown.lines = Lines::default();
                         (shown.hidden, shown.news) = (false, false);
                         shown.meters.clock.set("0:00");
                         self.draw_levels((0.0, 0.0));
@@ -233,6 +275,15 @@ impl Session {
                 self.status.meetings.recording = None;
             }
             Ask::Hide(on) => self.status.meetings.hidden = on,
+            Ask::Watch(on) => {
+                if self.board.watched == on {
+                    return;
+                }
+                self.board.watched = on;
+                if on && self.board.meeting.is_some() {
+                    self.draw_sides();
+                }
+            }
             Ask::FinishUnfinished(started) => {
                 let found = meeting::unfinished()
                     .into_iter()
@@ -309,6 +360,14 @@ impl Session {
         if let (Some(m), Some(shown)) = (&self.board.meeting, &mut self.status.meetings.recording) {
             shown.seconds = m.elapsed().as_secs();
             shown.problem = m.problem();
+            shown.listening = m.has_lines();
+            let lines = &mut self.status.meetings.lines;
+            if self.board.watched && m.lines_revision() != lines.revision {
+                *lines = Lines {
+                    revision: m.lines_revision(),
+                    said: Arc::new(m.lines()),
+                };
+            }
             if before.recording.as_ref().map(|r| r.seconds) != Some(shown.seconds) {
                 self.status.meetings.meters.clock.set(clock(shown.seconds));
             }
@@ -363,6 +422,54 @@ impl Session {
         let pal = wrat_core::palette::of(&self.cfg);
         let bars = &self.status.meetings.meters.levels;
         draw_bars(&mut self.board.canvas, bars, self.board.levels, &pal);
+        // A bar is as tall as its moment was loud.
+        let next = self.board.barred.is_none_or(|at| at.elapsed() >= BAR);
+        if next {
+            self.board.barred = Some(Instant::now());
+        }
+        for (loud, now) in self.board.loud.iter_mut().zip([now.0, now.1]) {
+            let now = now.clamp(0.0, 1.0).sqrt();
+            match loud.back_mut() {
+                Some(last) if !next => *last = last.max(now),
+                _ => loud.push_back(now),
+            }
+            if loud.len() > BARS {
+                loud.pop_front();
+            }
+        }
+        if next && self.board.watched {
+            self.draw_sides();
+        }
+    }
+
+    fn draw_sides(&mut self) {
+        let accent = wrat_core::palette::of(&self.cfg).accent(true);
+        let sides = &self.status.meetings.meters.sides;
+        let loud = self.board.loud.each_ref().map(|l| {
+            let mut all = vec![0.0; BARS - l.len().min(BARS)];
+            all.extend(l);
+            all
+        });
+        draw_sides(&mut self.board.canvas, sides, &loud, accent);
+    }
+}
+
+/// Each side's last seconds, the newest at the right: you in the palette's
+/// colour, the others in white. The older the fainter.
+fn draw_sides(c: &mut Canvas, sides: &[Pixels; 2], loud: &[Vec<f32>; 2], accent: [u8; 3]) {
+    let (w, h) = (SIDE.0 * 2.0, SIDE.1 * 2.0);
+    let step = w / BARS as f32;
+    let inks = [accent.map(|v| v as f32 / 255.0), [0.92; 3]];
+    for ((side, loud), ink) in sides.iter().zip(loud).zip(inks) {
+        c.reset(w as usize, h as usize);
+        for (i, level) in loud.iter().enumerate() {
+            let tall = 6.0 + (h - 6.0) * level.clamp(0.0, 1.0);
+            let x = i as f32 * step + (step - 6.0) / 2.0;
+            let shown = 0.3 + 0.7 * i as f32 / BARS as f32;
+            let (top, bottom) = ((h - tall) / 2.0, (h + tall) / 2.0);
+            c.bar(x, top, x + 6.0, bottom, 3.0, shown, |_| ink);
+        }
+        side.set(w as u32, h as u32, c.to_rgba());
     }
 }
 
@@ -381,6 +488,43 @@ fn draw_bars(c: &mut Canvas, bars: &[Pixels; 2], levels: [f32; 2], pal: &Palette
     }
 }
 
+/// How loud a made-up voice was over the last seconds, 0 to 1.
+fn demo_loudness(i: usize, voice: f32) -> f32 {
+    let t = i as f32 * 0.31 + voice * 7.0;
+    let phrase = ((t * 0.42 + voice * 2.2).sin() * 1.6).clamp(0.0, 1.0);
+    let syllable = 0.55 + 0.45 * (t * 2.7).sin() * (t * 1.3 + 1.0).cos();
+    (phrase * syllable).clamp(0.0, 1.0)
+}
+
+fn demo_lines() -> Vec<LiveLine> {
+    use Speaker::{Others, You};
+    let said = [
+        (You, 1391.0, "Good. Then the printer is the last thing."),
+        (
+            Others,
+            1397.0,
+            "They can do matte paper, and it is ready in nine days.",
+        ),
+        (
+            Others,
+            1412.0,
+            "So we ship the small one first and see who asks for the rest.",
+        ),
+        (You, 1431.0, "Yes. I will write that up today."),
+        (Others, 1442.0, "And the trial ends on"),
+    ];
+    let last = said.len() - 1;
+    said.iter()
+        .enumerate()
+        .map(|(i, (speaker, at, text))| LiveLine {
+            speaker: *speaker,
+            text: text.to_string(),
+            at: *at,
+            settled: i != last,
+        })
+        .collect()
+}
+
 /// A made-up meeting for previews, by flag: `meeting`, `paused`, `problem`,
 /// `writing`, `summary`, `saved` or `lost`.
 pub fn demo_meeting(m: &mut Meetings, flags: &[&str]) {
@@ -390,6 +534,7 @@ pub fn demo_meeting(m: &mut Meetings, flags: &[&str]) {
             paused: has("paused"),
             seconds: 1447,
             problem: has("problem").then(|| "The microphone went quiet.".into()),
+            listening: true,
         });
         m.meters.clock.set(clock(1447));
         let pal = wrat_core::palette::resolve("magma", &[]);
@@ -399,6 +544,17 @@ pub fn demo_meeting(m: &mut Meetings, flags: &[&str]) {
             [0.72, 0.38]
         };
         draw_bars(&mut Canvas::default(), &m.meters.levels, levels, &pal);
+        let loud = [0.2, 1.4].map(|voice| (0..BARS).map(|i| demo_loudness(i, voice)).collect());
+        draw_sides(
+            &mut Canvas::default(),
+            &m.meters.sides,
+            &loud,
+            pal.accent(true),
+        );
+        m.lines = Lines {
+            revision: 1,
+            said: Arc::new(demo_lines()),
+        };
     }
     if has("writing") || has("summary") {
         m.writing.push(WriteUp {

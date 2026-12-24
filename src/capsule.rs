@@ -116,7 +116,9 @@ impl Capsule {
         }
         if matches!(status.phase, Phase::Done { .. }) {
             if self.status.phase != status.phase || self.status.last != status.last {
-                self.finished = Spoken::of(status.last.as_deref().unwrap_or_default());
+                // A scratched take went nowhere, so its words are not shown.
+                let went = status.last.as_deref().filter(|_| !status.scratched);
+                self.finished = Spoken::of(went.unwrap_or_default());
             }
         } else {
             self.finished = Spoken::default();
@@ -442,6 +444,9 @@ fn went(s: &Status) -> String {
     if let Some(file) = &s.noted {
         return format!("Added to {file}");
     }
+    if s.scratched {
+        return "Scratched".into();
+    }
     match (&s.phase, &s.into) {
         (Phase::Done { pasted: true }, Some(app)) => format!("Pasted into {app}"),
         (Phase::Done { pasted: true }, None) => "Pasted".into(),
@@ -450,6 +455,9 @@ fn went(s: &Status) -> String {
 }
 
 fn word_count(s: &Status) -> String {
+    if s.scratched {
+        return "Kept in History".into();
+    }
     match spoken::count(s.last.as_deref().unwrap_or_default()) {
         1 => "1 word".into(),
         n => format!("{n} words"),
