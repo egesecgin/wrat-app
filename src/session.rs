@@ -2,8 +2,40 @@
 //! and the take in flight, hears about hotkeys and clicks as messages, and
 //! tells the windows what to show. Nothing else touches audio, so there is
 //! nothing to lock and nothing a slow window can stall.
+//!
+//! # For the main window
+//!
+//! Send these; what comes of them is in `Status`, published on every change.
+//!
+//! | `Cmd` | |
+//! |---|---|
+//! | `Meeting(Ask::Start)`, `Pause`, `Resume` | `status.meetings.recording` |
+//! | `Meeting(Ask::Finish)` | moves it from `recording` to `writing`, then `last` |
+//! | `Meeting(Ask::Discard)` | stops and deletes the audio: ask first |
+//! | `Meeting(Ask::Hide(on))` | `meetings.hidden`: the overlay stays away |
+//! | `Meeting(Ask::FinishUnfinished(started))`, `DiscardUnfinished` | one of `meetings.unfinished` |
+//! | `FilesTimed(paths, format)` | as `Files`, and writes a file beside each: `status.saved` |
+//! | `Retry` | `status.retry` names what failed last; it is transcribed again and not pasted |
+//! | `PasteLast` | the newest entry of the history, into the app in front |
+//!
+//! * `meetings.recording`: `paused`, `seconds`, `problem` (a sentence, or none).
+//! * `meetings.meters`: `clock` (a `LiveText`) and `levels`, two `Pixels` of
+//!   `METER` points, you and the others. They move by themselves: no status
+//!   comes for them.
+//! * `meetings.writing`: `percent` and `summarising` for each one being
+//!   written up. Another meeting can be recorded meanwhile.
+//! * `meetings.last`: `Ok(MeetingDone)` with the file, or `Err` with a
+//!   sentence; the audio is then in `meetings.unfinished`.
+//! * `status.file_percent`: how much of a `FilesTimed` file is transcribed.
+//! * `status.note`: the take goes to the notes; `status.noted` is the file's
+//!   name once it is there.
+//!
+//! A take during a meeting works: each has inputs of its own. What is
+//! dictated is then also in the meeting, as "You".
 
-use crate::spoken::{self, Heard};
+mod meetings;
+
+use crate::spoken;
 use crate::viz::{self, Signal};
 use rune::{LiveText, Pixels};
 use std::collections::VecDeque;
@@ -14,13 +46,19 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use wrat_core::audio::{self, Capture, SystemState};
 use wrat_core::config::Config;
-use wrat_core::hotkeys::{Fired, TakeKey};
-use wrat_core::take::{self, FileJob, TakeDone, TakeJob};
-use wrat_core::{clipboard, history, paste, polish};
+use wrat_core::hotkeys::{self, Fired, TakeKey};
+use wrat_core::live::{Live, LiveText as Heard};
+use wrat_core::meeting::Meeting;
+use wrat_core::segments::Format;
+use wrat_core::take::{self, FileJob, TakeDone, TakeJob, Timed};
+use wrat_core::{clipboard, history, notes, paste, polish};
+
+pub use meetings::{Ask, METER, Meetings, demo_meeting};
 
 /// Our own bundle id: dictating into wrat's own window isn't a thing.
 pub const BUNDLE_ID: &str = "dev.wrat.desk";
 
+#[derive(Debug)]
 pub enum Cmd {
     /// A global hotkey did something.
     Fired(Fired),
@@ -49,10 +87,18 @@ pub enum Cmd {
     /// after the other. Never pasted: they land in the last take, the
     /// history and the clipboard.
     Files(Vec<PathBuf>),
+    /// The same, with what was said and when written beside each file.
+    FilesTimed(Vec<PathBuf>, Format),
     /// Stop the file being transcribed and forget the ones waiting.
     CancelFiles,
     /// Unlock (`true`) or lock (`false`) dragging and resizing on the floating overlay.
     SetAdjusting(bool),
+    /// Something about meetings.
+    Meeting(Ask),
+    /// Paste the newest text of the history again.
+    PasteLast,
+    /// Transcribe what failed last once more, see `Status::retry`.
+    Retry,
     Quit,
 }
 
@@ -116,6 +162,18 @@ pub struct Status {
     pub marked: bool,
     /// The app the words went back to, by name, once they are pasted.
     pub into: Option<String>,
+    /// The take is a note: it goes to the notes file and is not pasted.
+    pub note: bool,
+    /// The name of the file the note was added to, once it is.
+    pub noted: Option<String>,
+    /// 0 to 100: how much of the file is transcribed, for a `FilesTimed` one.
+    pub file_percent: Option<u8>,
+    /// The subtitles or transcript written for the last file.
+    pub saved: Option<PathBuf>,
+    /// What could be transcribed again after it failed: a file's name, or
+    /// "the last take".
+    pub retry: Option<String>,
+    pub meetings: Meetings,
 }
 
 impl Default for Status {
@@ -137,6 +195,12 @@ impl Default for Status {
             locked: false,
             marked: false,
             into: None,
+            note: false,
+            noted: None,
+            file_percent: None,
+            saved: None,
+            retry: None,
+            meetings: Meetings::default(),
         }
     }
 }
@@ -228,11 +292,11 @@ const SCALE: f32 = 2.0;
 
 /// Start the session thread. The channel is made by the caller, because the
 /// windows that send on it have to exist before the session can talk to them.
-pub fn spawn(rx: Receiver<Cmd>, out: Outputs) {
+pub fn spawn(rx: Receiver<Cmd>, out: Outputs) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("wrat-session".into())
         .spawn(move || Session::new(out).run(rx))
-        .expect("could not start the session thread");
+        .expect("could not start the session thread")
 }
 
 /// Opens the recording: the real devices, or a stand-in under test.
@@ -279,16 +343,20 @@ fn run_file(job: FileJob, stage: &AtomicU8, cancel: &AtomicBool) -> Result<TakeD
 }
 
 /// Follows the words of the take being recorded: called once a frame, it says
-/// what has been made out so far.
-type Ear = Box<dyn FnMut() -> Heard>;
+/// what has been made out so far when that has changed.
+type Ear = Box<dyn FnMut() -> Option<Heard>>;
 
-/// Starts listening along to a take, on this machine only. None: no words
-/// until the take is over. A stand-in under test.
+/// Starts listening along to a take. None: no words until the take is over.
+/// A stand-in under test.
 type Listen = fn(&Config, &Capture) -> Option<Ear>;
 
-/// The engine that listens along plugs in here.
-fn listen(_: &Config, _: &Capture) -> Option<Ear> {
-    None
+fn listen(cfg: &Config, capture: &Capture) -> Option<Ear> {
+    let live = Live::start(cfg, capture)?;
+    let mut seen = 0;
+    Some(Box::new(move || {
+        let now = live.revision();
+        (std::mem::replace(&mut seen, now) != now).then(|| live.text())
+    }))
 }
 
 /// Runs a take's job: the engine, or a stand-in under test.
@@ -307,6 +375,20 @@ pub fn stand_in_words() -> Option<String> {
     std::env::var("WRAT_STAND_IN").ok()
 }
 
+/// `WRAT_SCRIPT="2:dictate,9:dictate,12:note"`: a run that presses its own
+/// shortcuts, at these seconds after the launch, and never a key in another
+/// app: what would be pasted or pressed is said on stderr instead. With the
+/// inputs from `WRAT_MIC_CMD` and `WRAT_SYSTEM_CMD` and the clipboard in
+/// `WRAT_CLIPBOARD_FILE`, the rest of the app is the real one.
+pub fn script() -> Option<String> {
+    std::env::var("WRAT_SCRIPT").ok()
+}
+
+/// A scripted run of either kind: it says what it does on stderr.
+pub fn scripted() -> bool {
+    stand_in_words().is_some() || script().is_some()
+}
+
 /// Two seconds of something like speech: a tone in syllables.
 fn stand_in_voice() -> Vec<f32> {
     (0..32_000)
@@ -321,6 +403,8 @@ fn stand_in_voice() -> Vec<f32> {
 /// The file in flight.
 struct FileWork {
     path: PathBuf,
+    format: Option<Format>,
+    percent: Arc<AtomicU8>,
     name: String,
     rx: Receiver<Result<TakeDone, String>>,
     stage: Arc<AtomicU8>,
@@ -342,6 +426,8 @@ struct Session {
     /// The app the take should go back to, noted when it starts.
     front: Option<String>,
     command: bool,
+    /// The take is added to the notes instead of being pasted.
+    note: bool,
     job: Option<Receiver<Result<TakeDone, String>>>,
     /// How far the job has got (transcribing or polishing), set by the job.
     progress: Arc<AtomicU8>,
@@ -389,7 +475,7 @@ struct Session {
     /// Files waiting their turn, the one being transcribed, and how many of
     /// this batch are done. Apart from the take: a file dropped while you
     /// talk waits for nothing and gets in the way of nothing.
-    files: VecDeque<PathBuf>,
+    files: VecDeque<(PathBuf, Option<Format>)>,
     file: Option<FileWork>,
     files_done: usize,
     run_file: RunFile,
@@ -419,6 +505,12 @@ struct Session {
     heard: Heard,
     /// The name of the app in `front`, once it has been looked up.
     front_name: Option<Receiver<String>>,
+    /// Presses Return in the app in front: the system's, except under test.
+    press_return: fn() -> Result<(), String>,
+    /// What failed last and could be transcribed again.
+    failed: Option<(PathBuf, Option<Format>)>,
+    open_meeting: meetings::OpenMeeting,
+    board: meetings::Board,
 }
 
 /// How long a view gets to come to rest once a take ends: the ridge's last
@@ -469,6 +561,7 @@ impl Session {
             live: 0,
             front: None,
             command: false,
+            note: false,
             job: None,
             progress: Arc::new(AtomicU8::new(0)),
             kept: None,
@@ -511,6 +604,10 @@ impl Session {
             ear: None,
             heard: Heard::default(),
             front_name: None,
+            press_return,
+            failed: None,
+            open_meeting: Meeting::start,
+            board: Default::default(),
         }
         .with_stand_in()
     }
@@ -518,6 +615,17 @@ impl Session {
     /// Everything from outside swapped for stand-ins, when asked for
     /// (`stand_in_words`).
     fn with_stand_in(mut self) -> Session {
+        if script().is_some() {
+            self.paste = |app| {
+                eprintln!("keys: paste into {app}");
+                Ok(())
+            };
+            self.press_return = || {
+                eprintln!("keys: return");
+                Ok(())
+            };
+            self.grab = || Ok(None);
+        }
         if stand_in_words().is_none() {
             return self;
         }
@@ -530,7 +638,7 @@ impl Session {
             let words = stand_in_words().unwrap_or_default();
             let started = Instant::now();
             Some(Box::new(move || {
-                spoken::demo(&words, started.elapsed().as_secs_f32())
+                Some(spoken::demo(&words, started.elapsed().as_secs_f32()))
             }))
         };
         self.copy = |text| {
@@ -544,12 +652,17 @@ impl Session {
             writeln!(f, "{text}").map_err(|e| e.to_string())
         };
         self.paste = |_| Ok(());
+        self.press_return = || Ok(());
         self.grab = || Ok(None);
         self
     }
 
     fn run(mut self, rx: Receiver<Cmd>) {
         let mut last = Instant::now();
+        self.look_for_unfinished();
+        if !self.status.meetings.unfinished.is_empty() {
+            self.publish();
+        }
         loop {
             // Asleep unless something moves: an idle wrat costs nothing.
             let moving = self.done_fx.is_some() || self.settle_display.is_some();
@@ -566,6 +679,8 @@ impl Session {
             } else {
                 None
             };
+            let seen = self.preview || !self.status.meetings.hidden;
+            let wait = [wait, self.board.wait(seen)].into_iter().flatten().min();
             let first = match wait {
                 Some(d) => match rx.recv_timeout(d.saturating_sub(last.elapsed())) {
                     Ok(cmd) => Some(cmd),
@@ -596,9 +711,14 @@ impl Session {
             Cmd::Hold(on) => self.held = on,
             // The keys being pressed right now are a shortcut being chosen.
             Cmd::Fired(_) if self.held => {}
+            Cmd::Fired(Fired::Press(Some(hotkeys::PASTE_LAST))) | Cmd::PasteLast => {
+                self.paste_last()
+            }
+            Cmd::Fired(Fired::Press(Some(hotkeys::MEETING))) => self.toggle_meeting(),
             // Brings up the history or the shortcut sheet (the window sees
             // to it), never a take.
-            Cmd::Fired(Fired::Press(source)) if !wrat_core::hotkeys::records(source) => {}
+            Cmd::Fired(Fired::Press(source)) if !hotkeys::records(source) => {}
+            Cmd::Meeting(ask) => self.meeting(ask),
             Cmd::Fired(Fired::Press(source)) => self.pressed(source, true),
             Cmd::Fired(Fired::Take(key)) => self.take_key(key),
             Cmd::CapsuleSize(size) => self.capsule_fit = size,
@@ -638,7 +758,14 @@ impl Session {
                 self.display_peek = Some(Instant::now() + DISPLAY_PEEK);
             }
             Cmd::NextView | Cmd::NextColors => self.next_look(matches!(cmd, Cmd::NextView)),
-            Cmd::Files(paths) => self.queue_files(paths),
+            Cmd::Files(paths) => self.queue_files(paths, None),
+            Cmd::FilesTimed(paths, format) => self.queue_files(paths, Some(format)),
+            Cmd::Retry => {
+                self.status.retry = None;
+                if let Some((path, format)) = self.failed.take() {
+                    self.queue_files(vec![path], format);
+                }
+            }
             Cmd::CancelFiles => {
                 self.files.clear();
                 if let Some(work) = self.file.take() {
@@ -652,6 +779,8 @@ impl Session {
             Cmd::SetAdjusting(on) => (self.out.adjusting_changed)(on),
             Cmd::Quit => {
                 self.capture = None;
+                // Closed, not deleted: it is among the unfinished next time.
+                self.board.meeting = None;
                 if let Some(work) = self.file.take() {
                     work.cancel.store(true, Ordering::Relaxed);
                 }
@@ -755,11 +884,11 @@ impl Session {
     }
 
     /// Queue the files wrat can read; say in one line why the others are not.
-    fn queue_files(&mut self, paths: Vec<PathBuf>) {
+    fn queue_files(&mut self, paths: Vec<PathBuf>, format: Option<Format>) {
         let mut refused = Vec::new();
         for path in paths {
             match wrat_core::media::check_file(&path) {
-                Ok(()) => self.files.push_back(path),
+                Ok(()) => self.files.push_back((path, format)),
                 Err(why) => refused.push(why),
             }
         }
@@ -780,14 +909,18 @@ impl Session {
 
     /// Start the next file waiting, if any.
     fn next_file(&mut self) {
-        let Some(path) = self.files.pop_front() else {
+        self.status.file_percent = None;
+        let Some((path, format)) = self.files.pop_front() else {
             self.files_done = 0;
             self.status.file = None;
             return;
         };
         // The engine chosen on the Speech page, as it is now.
         self.cfg.refresh();
-        let job = FileJob::from_cfg(&self.cfg, path.clone());
+        let mut job = FileJob::from_cfg(&self.cfg, path.clone());
+        job.timed = format.map(|format| Timed { format, to: None });
+        self.status.file_percent = format.map(|_| 0);
+        let percent = job.percent.clone();
         let (stage, cancel) = (
             Arc::new(AtomicU8::new(take::STAGE_CONVERTING)),
             Arc::new(AtomicBool::new(false)),
@@ -807,6 +940,8 @@ impl Session {
         });
         self.file = Some(FileWork {
             path,
+            format,
+            percent,
             name,
             rx,
             stage,
@@ -831,6 +966,11 @@ impl Session {
         {
             f.stage = stage;
             f.total = total;
+            self.publish();
+        }
+        let percent = work.format.map(|_| work.percent.load(Ordering::Relaxed));
+        if percent != self.status.file_percent {
+            self.status.file_percent = percent;
             self.publish();
         }
         let result = match work.rx.try_recv() {
@@ -859,11 +999,13 @@ impl Session {
             Err(e) if e == take::CANCELLED => return,
             Err(e) => {
                 self.status.file_problem = Some(e);
+                self.failed = Some((work.path.clone(), work.format));
+                self.status.retry = Some(work.name.clone());
                 return;
             }
         };
         let engine = wrat_core::engine::resolve(&self.cfg);
-        history::append(&history::Entry {
+        let entry = history::Entry {
             text: done.text.clone(),
             timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -874,14 +1016,18 @@ impl Session {
             // The file itself: "Show in Finder" finds it, and the history
             // says which file it was.
             audio: Some(work.path.to_string_lossy().to_string()),
-        });
+            raw: done.raw.clone(),
+        };
+        history::append(&entry);
         self.status.warning = done.warning;
         if let Err(e) = (self.copy)(&done.text) {
             self.status.warning = Some(e);
         }
         self.status.last = Some(done.text);
         self.status.raw = done.raw;
-        self.status.last_file = Some(work.name.clone());
+        // None for a take that failed and was tried again.
+        self.status.last_file = entry.source_file();
+        self.status.saved = done.saved;
         (self.out.history_changed)();
     }
 
@@ -920,6 +1066,7 @@ impl Session {
         self.done_fx = None;
         self.latch.reset();
         self.command = pinned == Some("command");
+        self.note = pinned == Some(hotkeys::NOTE);
         let source = match pinned {
             Some("desktop") => "desktop",
             Some("both") => "both",
@@ -959,6 +1106,8 @@ impl Session {
                 for (signal, rate) in self.signals.iter_mut().zip(cap.rates) {
                     signal.reset(rate);
                 }
+                // The last take stays to be seen; files and meetings carry on
+                // through this one.
                 self.status = Status {
                     phase: Phase::Recording,
                     source: match source {
@@ -968,19 +1117,16 @@ impl Session {
                     },
                     device: cap.device_name.clone(),
                     notice: cap.warning.clone(),
-                    last: self.status.last.take(),
-                    raw: self.status.raw.take(),
                     warning: None,
                     seconds: 0.0,
-                    // A file being transcribed carries on through the take.
-                    file: self.status.file.take(),
-                    file_problem: self.status.file_problem.take(),
-                    last_file: self.status.last_file.take(),
                     style: None,
-                    destination: wrat_core::take::destination(&self.cfg),
+                    destination: take::destination(&self.cfg),
                     locked: false,
                     marked: false,
                     into: None,
+                    note: self.note,
+                    noted: None,
+                    ..std::mem::take(&mut self.status)
                 };
                 self.status.style = self.style_shown();
                 self.ear = (self.listen)(&self.cfg, &cap);
@@ -1026,7 +1172,8 @@ impl Session {
 
     /// A short system sound, if sounds are on.
     fn cue(&self, name: &str) {
-        if !self.cfg.desk.sounds {
+        // Nor in the middle of a meeting: it would be on the recording.
+        if !self.cfg.desk.sounds || self.board.meeting.is_some() {
             return;
         }
         #[cfg(target_os = "macos")]
@@ -1055,8 +1202,8 @@ impl Session {
             return;
         };
         self.cue("Pop");
-        if let Some(mut ear) = self.ear.take() {
-            self.hear(ear());
+        if let Some(heard) = self.ear.take().and_then(|mut ear| ear()) {
+            self.hear(heard);
         }
         let finished = capture.finish();
         self.stopped(finished);
@@ -1176,9 +1323,8 @@ impl Session {
                 self.publish();
             }
             self.draw();
-            if let Some(mut ear) = self.ear.take() {
-                self.hear(ear());
-                self.ear = Some(ear);
+            if let Some(heard) = self.ear.as_mut().and_then(|ear| ear()) {
+                self.hear(heard);
             }
             if let Some(e) = died {
                 // The device went away mid-sentence. What was said so far is
@@ -1253,6 +1399,7 @@ impl Session {
         }
 
         self.tick_file();
+        self.tick_meetings();
 
         if self.settle_at.is_some_and(|at| Instant::now() >= at) {
             self.set_phase(Phase::Idle);
@@ -1262,7 +1409,10 @@ impl Session {
     fn finished(&mut self, result: Result<TakeDone, String>) {
         let done = match result {
             Ok(done) if done.text.trim().is_empty() => {
-                let why = if self.status.source != "mic" && cfg!(target_os = "macos") {
+                let why = if done.raw.is_some() {
+                    // "Scratch that", and nothing after it.
+                    "Nothing left to paste. All of it was scratched."
+                } else if self.status.source != "mic" && cfg!(target_os = "macos") {
                     "Nothing was captured. Allow Wrat Audio under Privacy & Security > System Audio Recording."
                 } else {
                     "No speech detected."
@@ -1273,44 +1423,34 @@ impl Session {
             Ok(done) => done,
             Err(e) => {
                 self.give_back_clipboard(Duration::ZERO);
+                if let Some((_, wav)) = e.rsplit_once("Your recording is safe: ") {
+                    self.failed = Some((wav.into(), None));
+                    self.status.retry = Some("the last take".into());
+                }
                 return self.set_phase(Phase::Failed(e));
             }
         };
-        let will_paste = (self.cfg.auto_paste || self.command) && self.front.is_some();
-        // Keep my clipboard: what was there comes back after the paste, as it
-        // does after Edit selection.
-        if will_paste && self.cfg.keep_clipboard && !self.command {
-            self.give_back = (self.read_clipboard)();
-        }
-        // On the clipboard only to be pasted: clipboard managers skip it.
-        let passing = will_paste && self.give_back.is_some();
-        let copied = if passing {
-            (self.copy_transient)(&done.text)
+        let earlier = done.warning.clone().or(self.status.warning.take());
+        let delivered = if self.note {
+            self.note_down(&done.text)
         } else {
-            (self.copy)(&done.text)
+            self.deliver(&done.text, self.cfg.auto_paste || self.command)
         };
-        if let Err(e) = copied {
-            self.status.last = Some(done.text);
-            self.give_back_clipboard(Duration::ZERO);
-            return self.set_phase(Phase::Failed(e));
-        }
-        let mut warning = done.warning.or(self.status.warning.take());
-        let mut pasted = false;
-        if will_paste {
-            match (self.paste)(self.front.as_deref().unwrap_or_default()) {
-                Ok(()) => pasted = true,
-                Err(e) => warning = warning.or(Some(e)),
+        let (pasted, problem) = match delivered {
+            Ok(how) => how,
+            Err(e) => {
+                self.status.last = Some(done.text);
+                self.give_back_clipboard(Duration::ZERO);
+                return self.set_phase(Phase::Failed(e));
             }
-        }
-        // The edit is in place: what was on the clipboard comes back. Not
-        // pasted, it stays there for you to paste yourself, as an ordinary copy.
-        if pasted {
-            self.give_back_clipboard(GIVE_BACK_AFTER);
-        } else {
-            if passing {
-                let _ = (self.copy)(&done.text);
-            }
-            self.give_back = None;
+        };
+        let mut warning = earlier.or(problem);
+        // "Press enter", said at the end: only into what was pasted.
+        if pasted
+            && done.press_enter
+            && let Err(e) = (self.press_return)()
+        {
+            warning = warning.or(Some(e));
         }
         // The engine the take used: an unset one means the one picked for you.
         let engine = wrat_core::engine::resolve(&self.cfg);
@@ -1323,16 +1463,13 @@ impl Session {
             model: self.cfg.model_for(&engine),
             engine,
             audio: TakeJob::kept(self.kept.as_ref()).map(|p| p.to_string_lossy().to_string()),
+            raw: done.raw.clone(),
         });
         self.status.last = Some(done.text);
         self.status.raw = done.raw;
         self.status.last_file = None;
         self.status.warning = warning;
-        self.status.into = self
-            .front_name
-            .take()
-            .filter(|_| pasted)
-            .and_then(|name| name.recv_timeout(Duration::from_millis(80)).ok());
+        self.went_into(pasted);
         self.command = false;
         // Reduce motion: the capsule's "Pasted" says it without an effect.
         if self.cfg.desk.done != "off" && !(self.reduced)() {
@@ -1347,6 +1484,99 @@ impl Session {
         }
         (self.out.history_changed)();
         self.set_phase(Phase::Done { pasted });
+    }
+
+    /// Put `text` on the clipboard and, when asked to, into the app the take
+    /// came from. Says whether it was pasted, and why not if it should have
+    /// been; an error means it is not even on the clipboard.
+    fn deliver(&mut self, text: &str, paste: bool) -> Result<(bool, Option<String>), String> {
+        let will_paste = paste && self.front.is_some();
+        // Keep my clipboard: what was there comes back after the paste, as it
+        // does after Edit selection.
+        if will_paste && self.cfg.keep_clipboard && !self.command {
+            self.give_back = (self.read_clipboard)();
+        }
+        // On the clipboard only to be pasted: clipboard managers skip it.
+        let passing = will_paste && self.give_back.is_some();
+        if passing {
+            (self.copy_transient)(text)?;
+        } else {
+            (self.copy)(text)?;
+        }
+        let mut problem = None;
+        let mut pasted = false;
+        if will_paste {
+            match (self.paste)(self.front.as_deref().unwrap_or_default()) {
+                Ok(()) => pasted = true,
+                Err(e) => problem = Some(e),
+            }
+        }
+        // The edit is in place: what was on the clipboard comes back. Not
+        // pasted, it stays there for you to paste yourself, as an ordinary copy.
+        if pasted {
+            self.give_back_clipboard(GIVE_BACK_AFTER);
+        } else {
+            if passing {
+                let _ = (self.copy)(text);
+            }
+            self.give_back = None;
+        }
+        Ok((pasted, problem))
+    }
+
+    /// Add `text` to the notes file. If that fails the clipboard has it.
+    fn note_down(&mut self, text: &str) -> Result<(bool, Option<String>), String> {
+        match notes::append(&self.cfg, text) {
+            Ok(path) => {
+                self.status.noted = Some(wrat_core::media::file_name(&path));
+                Ok((false, None))
+            }
+            Err(e) => {
+                (self.copy)(text)?;
+                Ok((false, Some(e)))
+            }
+        }
+    }
+
+    /// The name of the app it was pasted into, if it is known by now.
+    fn went_into(&mut self, pasted: bool) {
+        self.status.into = self
+            .front_name
+            .take()
+            .filter(|_| pasted)
+            .and_then(|name| name.recv_timeout(Duration::from_millis(300)).ok());
+    }
+
+    /// The newest text of the history, once more, into the app in front. Not
+    /// in the middle of a take, which has the overlay and the clipboard.
+    fn paste_last(&mut self) {
+        if matches!(
+            self.status.phase,
+            Phase::Recording | Phase::Transcribing { .. }
+        ) {
+            return;
+        }
+        self.cfg.refresh();
+        let Some(entry) = history::last() else {
+            return self.set_phase(Phase::Failed(
+                "Nothing to paste yet. The history is empty.".into(),
+            ));
+        };
+        self.front = front_app().filter(|id| id != BUNDLE_ID);
+        self.front_name = self.front.clone().map(name_of);
+        (self.command, self.note) = (false, false);
+        (self.status.note, self.status.noted) = (false, None);
+        match self.deliver(&entry.text, true) {
+            Ok((pasted, problem)) => {
+                self.status.last = Some(entry.text);
+                self.status.raw = entry.raw;
+                self.status.last_file = None;
+                self.status.warning = problem;
+                self.went_into(pasted);
+                self.set_phase(Phase::Done { pasted });
+            }
+            Err(e) => self.set_phase(Phase::Failed(e)),
+        }
     }
 
     /// Mic and system audio are recorded and asked to be shown apart.
@@ -1520,6 +1750,9 @@ pub fn composite(bottom: &mut [u8], top: &[u8]) {
 
 /// The app in front right now.
 fn front_app() -> Option<String> {
+    if script().is_some() {
+        return Some("com.apple.finder".into());
+    }
     #[cfg(target_os = "macos")]
     {
         paste::frontmost()
@@ -1545,6 +1778,18 @@ fn name_of(id: String) -> Receiver<String> {
         }
     });
     rx
+}
+
+/// Press Return in the app in front, once the text is in it.
+fn press_return() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        paste::press_return_here()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        paste::press_return()
+    }
 }
 
 /// Put the clipboard into the app the take came from.
@@ -1644,8 +1889,7 @@ mod tests {
         let name = wrat_core::media::file_name(&job.path);
         Ok(TakeDone {
             text: format!("words of {name}"),
-            raw: None,
-            warning: None,
+            ..TakeDone::default()
         })
     }
 
@@ -1896,8 +2140,7 @@ mod tests {
         COPIED.lock().unwrap().clear();
         s.finished(Ok(TakeDone {
             text: "The shorter words.".into(),
-            raw: None,
-            warning: None,
+            ..TakeDone::default()
         }));
         assert_eq!(s.status.phase, Phase::Done { pasted: true });
         assert_eq!(*PASTED.lock().unwrap(), ["com.apple.mail"]);
@@ -1926,8 +2169,7 @@ mod tests {
         CLEANED.lock().unwrap().push(job.clean);
         Ok(TakeDone {
             text: "words".into(),
-            raw: None,
-            warning: None,
+            ..TakeDone::default()
         })
     }
 
@@ -2100,8 +2342,7 @@ mod tests {
         COPIED.lock().unwrap().clear();
         s.finished(Ok(TakeDone {
             text: "Hello there.".into(),
-            raw: None,
-            warning: None,
+            ..TakeDone::default()
         }));
         std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
         assert_eq!(
@@ -2115,8 +2356,7 @@ mod tests {
         COPIED.lock().unwrap().clear();
         s.finished(Ok(TakeDone {
             text: "Hello again.".into(),
-            raw: None,
-            warning: None,
+            ..TakeDone::default()
         }));
         assert_eq!(s.status.phase, Phase::Done { pasted: true });
         std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
@@ -2130,8 +2370,7 @@ mod tests {
         COPIED.lock().unwrap().clear();
         s.finished(Ok(TakeDone {
             text: "Not pasted.".into(),
-            raw: None,
-            warning: None,
+            ..TakeDone::default()
         }));
         std::thread::sleep(GIVE_BACK_AFTER + Duration::from_millis(300));
         assert_eq!(
@@ -2162,19 +2401,207 @@ mod tests {
         s.cfg.desk.done = "rings".into();
         s.finished(Ok(TakeDone {
             text: "Still.".into(),
-            raw: None,
-            warning: None,
+            ..TakeDone::default()
         }));
         assert!(s.done_fx.is_none());
         s.reduced = || false;
         s.finished(Ok(TakeDone {
             text: "Moving.".into(),
-            raw: None,
-            warning: None,
+            ..TakeDone::default()
         }));
         assert!(s.done_fx.is_some());
         if let Some(path) = history::file_path() {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    static PRESSED: Mutex<u32> = Mutex::new(0);
+
+    /// "Press enter" presses it once the words are in, and only then.
+    #[test]
+    fn return_is_pressed_only_after_a_paste() {
+        let (mut s, _) = session();
+        s.press_return = || {
+            *PRESSED.lock().unwrap() += 1;
+            Ok(())
+        };
+        let done = || TakeDone {
+            text: "Send it.".into(),
+            press_enter: true,
+            ..TakeDone::default()
+        };
+        s.cfg.auto_paste = true;
+        s.paste = |_| Err("no paste under test".into());
+        s.front = Some("com.apple.mail".into());
+        s.finished(Ok(done()));
+        s.front = None;
+        s.finished(Ok(done()));
+        assert_eq!(*PRESSED.lock().unwrap(), 0);
+        s.paste = |_| Ok(());
+        s.front = Some("com.apple.mail".into());
+        s.finished(Ok(done()));
+        assert_eq!(*PRESSED.lock().unwrap(), 1);
+    }
+
+    /// A note goes to its file: nothing is pasted, the clipboard is left as
+    /// it was, and the history has it. Without a file it can be written to,
+    /// the clipboard has it.
+    #[test]
+    fn a_note_goes_to_the_notes_file() {
+        let (mut s, _) = session();
+        s.paste = |_| panic!("a note is not pasted");
+        s.press_return = || panic!("nor sent");
+        s.front = Some("com.apple.mail".into());
+        s.cfg.auto_paste = true;
+        let file = media("Ideas.md");
+        std::fs::remove_file(&file).unwrap();
+        s.cfg.notes.path = file.to_string_lossy().to_string();
+        let done = |text: &str| TakeDone {
+            text: text.into(),
+            press_enter: true,
+            ..TakeDone::default()
+        };
+        COPIED.lock().unwrap().clear();
+        s.note = true;
+        s.finished(Ok(done("Water the plants.")));
+        assert_eq!(s.status.phase, Phase::Done { pasted: false });
+        assert_eq!(s.status.noted.as_deref(), Some("Ideas.md"));
+        assert!(COPIED.lock().unwrap().is_empty());
+        let notes = std::fs::read_to_string(&file).unwrap();
+        assert!(notes.contains("Water the plants."), "{notes}");
+        assert_eq!(history::load()[0].text, "Water the plants.");
+
+        s.status.noted = None;
+        // A folder where the file should be.
+        s.cfg.notes.path = file.parent().unwrap().to_string_lossy().to_string();
+        s.finished(Ok(done("Buy bread.")));
+        assert_eq!(s.status.noted, None);
+        assert!(s.status.warning.is_some());
+        assert_eq!(*COPIED.lock().unwrap(), ["Buy bread."]);
+    }
+
+    /// The newest text of the history, pasted again; not during a take.
+    #[test]
+    fn paste_last_pastes_the_newest_text() {
+        let (mut s, _) = session();
+        if let Some(path) = history::file_path() {
+            let _ = std::fs::remove_file(path);
+        }
+        s.handle(Cmd::PasteLast);
+        assert!(matches!(s.status.phase, Phase::Failed(_)), "nothing yet");
+        s.finished(Ok(TakeDone {
+            text: "Once more.".into(),
+            ..TakeDone::default()
+        }));
+        COPIED.lock().unwrap().clear();
+        s.status.phase = Phase::Recording;
+        s.handle(Cmd::PasteLast);
+        assert!(COPIED.lock().unwrap().is_empty());
+        s.status.phase = Phase::Idle;
+        s.paste = |_| Ok(());
+        s.handle(Cmd::PasteLast);
+        assert!(matches!(s.status.phase, Phase::Done { .. }));
+        assert_eq!(
+            COPIED.lock().unwrap()[0].trim_start_matches("passing: "),
+            "Once more."
+        );
+        assert_eq!(history::load().len(), 1, "it is not a new take");
+    }
+
+    /// A take that never reached its engine keeps its recording, and trying
+    /// again transcribes that.
+    #[test]
+    fn what_failed_can_be_tried_again() {
+        let (mut s, _) = session();
+        s.run_file = words_of;
+        let wav = media("unsent.wav");
+        s.finished(Err(format!(
+            "dns error. Your recording is safe: {}",
+            wav.display()
+        )));
+        assert_eq!(s.status.retry.as_deref(), Some("the last take"));
+        s.handle(Cmd::Retry);
+        assert_eq!(s.status.retry, None);
+        settle_files(&mut s);
+        assert_eq!(s.status.last.as_deref(), Some("words of unsent.wav"));
+
+        s.run_file = |_, _, _| Err("dns error".into());
+        s.handle(Cmd::FilesTimed(vec![media("talk.m4a")], Format::Srt));
+        assert_eq!(s.status.file_percent, Some(0));
+        settle_files(&mut s);
+        assert_eq!(s.status.retry.as_deref(), Some("talk.m4a"));
+        s.run_file = |job, _, _| {
+            assert!(job.timed.is_some(), "still with its times");
+            Ok(TakeDone {
+                text: "words".into(),
+                saved: Some("/tmp/talk.srt".into()),
+                ..TakeDone::default()
+            })
+        };
+        s.handle(Cmd::Retry);
+        settle_files(&mut s);
+        assert_eq!(s.status.saved, Some("/tmp/talk.srt".into()));
+        assert_eq!(s.status.file_percent, None);
+    }
+
+    /// A meeting that cannot be written up is kept, and offered again. A take
+    /// in the middle of one, and quitting, leave it recording and whole.
+    #[test]
+    fn a_meeting_is_kept_until_it_is_written_up() {
+        let (mut s, _) = session();
+        // SAFETY: tests that read these run one at a time.
+        unsafe {
+            std::env::set_var("WRAT_MIC_CMD", "cat /dev/zero");
+            std::env::set_var("WRAT_SYSTEM_CMD", "cat /dev/zero");
+        }
+        s.open_meeting = |cfg| {
+            let mut cfg = cfg.clone();
+            // No key: it fails before anything is sent.
+            cfg.engine = "openai".into();
+            Meeting::start(&cfg)
+        };
+        let ticks = |s: &mut Session, done: &dyn Fn(&Meetings) -> bool| {
+            for _ in 0..400 {
+                s.tick(0.0);
+                if done(&s.status.meetings) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("still {:?}", s.status.meetings);
+        };
+        s.handle(Cmd::Fired(Fired::Press(Some(hotkeys::MEETING))));
+        assert!(s.status.meetings.shows());
+        ticks(&mut s, &|m| {
+            m.recording.as_ref().is_some_and(|r| r.seconds >= 1)
+        });
+        s.handle(Cmd::Meeting(Ask::Hide(true)));
+        assert!(!s.status.meetings.shows());
+        s.handle(Cmd::Meeting(Ask::Pause));
+        assert!(s.status.meetings.recording.as_ref().unwrap().paused);
+        s.handle(Cmd::Fired(Fired::Press(Some(hotkeys::MEETING))));
+        assert_eq!(s.status.meetings.recording, None);
+        ticks(&mut s, &|m| m.last.is_some());
+        assert!(s.status.meetings.last.as_ref().unwrap().is_err());
+        assert!(
+            s.status.meetings.shows(),
+            "a failure is said even if hidden"
+        );
+        assert_eq!(s.status.meetings.unfinished.len(), 1);
+        let started = s.status.meetings.unfinished[0].started;
+        s.handle(Cmd::Meeting(Ask::DiscardUnfinished(started)));
+        assert!(s.status.meetings.unfinished.is_empty());
+
+        std::thread::sleep(Duration::from_millis(1100));
+        s.handle(Cmd::Meeting(Ask::Start));
+        ticks(&mut s, &|m| {
+            m.recording.as_ref().is_some_and(|r| r.seconds >= 1)
+        });
+        assert!(!s.handle(Cmd::Quit));
+        s.look_for_unfinished();
+        let kept = s.status.meetings.unfinished.clone();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].seconds >= 1.0, "{kept:?}");
+        s.handle(Cmd::Meeting(Ask::DiscardUnfinished(kept[0].started)));
     }
 }

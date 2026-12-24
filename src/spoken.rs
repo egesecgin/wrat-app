@@ -6,14 +6,7 @@ use rune::text::{advance, measure};
 use rune::tok::TextStyle;
 use rune::{Color, Direction, El, Spring, SpringPair, Transition, el, row, text};
 use std::cell::Cell;
-
-/// What has been heard so far: `settled` will not change any more,
-/// `tentative` is the end of it, still being made out.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Heard {
-    pub settled: String,
-    pub tentative: String,
-}
+use wrat_core::live::LiveText as Heard;
 
 /// One word, or one character of a script written without spaces.
 #[derive(Clone, Debug)]

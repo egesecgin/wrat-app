@@ -1535,6 +1535,7 @@ fn preview_studio() -> Studio {
         engine: "parakeet".into(),
         model: "tdt-0.6b-v3".into(),
         audio: None,
+        raw: None,
     };
     s.index = wrat_core::search::Index::build(vec![
         sample(

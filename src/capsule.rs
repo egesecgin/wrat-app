@@ -9,7 +9,7 @@ use crate::place::{self, Grip, Rect};
 use crate::session::{
     Cmd, Phase, Status, capsule_graph, capsule_size, display_frame, display_size, graph_of,
 };
-use crate::spoken::{self, Heard, Setting, Spoken};
+use crate::spoken::{self, Setting, Spoken};
 use rune::tok::TextStyle;
 use rune::{
     Color, Cursor, Cx, Drag, El, Icon, LiveText, LoopSpec, Pixels, PopupItem, PopupMenu, Spring,
@@ -18,6 +18,7 @@ use rune::{
 
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use wrat_core::live::LiveText as Heard;
 
 pub struct Capsule {
     pub status: Status,
