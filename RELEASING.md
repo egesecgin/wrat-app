@@ -17,18 +17,43 @@ pre-release or a private repository is invisible to it: installed copies see
 
 1. Under `## Unreleased` in `CHANGELOG.md`, write what changed. That text is
    the release notes and what the app's About page shows.
-2. `scripts/release.sh 0.3.0 --push`
-   (bumps the version in `Cargo.toml`, dates the changelog, commits, tags
-   `v0.3.0` and pushes; without `--push` nothing leaves your machine).
-3. The `release` workflow builds everything and makes a **draft** release.
+2. Wait for the `ci` workflow on `main` to pass. It runs on every pull
+   request, every push to `main`, and by hand on any branch (Actions > ci >
+   Run workflow).
+3. `scripts/release.sh 0.3.0 --push`
+   (bumps the version in `Cargo.toml`, dates the changelog, puts the newest
+   `wrat-core` in `Cargo.lock`, commits, tags `v0.3.0` and pushes; without
+   `--push` nothing leaves your machine).
+4. The `release` workflow builds everything and makes a **draft** release.
    Open it on GitHub (Releases), download the DMG or archive and try it.
-4. Press **Publish release**. From that moment every copy finds it: the app
+5. Press **Publish release**. From that moment every copy finds it: the app
    within a day (or at once with About > Check now / the menu bar's
    "Check for updates…"), the terminal tool at its next daily check or
    `wrat update`.
 
-Release `wrat` before `wrat-app` when the app needs a new `wrat-core`: the app
-builds against `wrat` at the head of its `main` branch.
+Release `wrat` before `wrat-app` when the app needs a new `wrat-core`:
+`scripts/release.sh` takes the one at the head of `wrat`'s `main` branch, and
+the release is built with exactly that. The app's `ci` always tests against
+the newest one, whatever `Cargo.lock` says.
+
+## What the app's release workflow checks
+
+- **Processors.** whisper.cpp builds for the processor it is built on, and
+  such an app stops with an illegal instruction on an older one.
+  `scripts/ci/build-universal.sh` builds the Apple silicon half for the first
+  M1 and the Intel half for the oldest Mac with macOS 12, and
+  `scripts/ci/baseline.sh check` reads the machine code for anything newer.
+  Both are built for macOS 12.0: Rust's own default for Intel is older, and
+  with it the current Xcode makes an app that does not start.
+- **The app itself.** `scripts/ci/check-bundle.sh` checks the version, the
+  signature, both halves, and that Whistle is there and can be run. Then it
+  starts each half, and dictates one sentence to Whistle with no window, no
+  microphone and no network.
+
+`./bundle.sh --dmg` does both as well, so its disk image can be given away. It
+needs `rustup target add aarch64-apple-darwin x86_64-apple-darwin` and
+`rustup component add llvm-tools` once. `./bundle.sh` and
+`./bundle.sh --install` build for the Mac they run on only.
 
 ## One-time setup
 
@@ -88,7 +113,12 @@ Without these the workflows still run and still make a draft. The app is then
 signed ad hoc: it opens on another Mac only after right-click > Open (or
 System Settings > Privacy & Security > Open Anyway), and it cannot update
 itself; its update check says there is a new version and opens the download
-page. The terminal binaries work either way (`curl` does not quarantine them).
+page. `install.sh` and the Homebrew cask take away the quarantine mark, so an
+app installed with them opens at once. Each ad hoc version is a new app to
+macOS: after an update it asks for the microphone and Accessibility again.
+Wrat opens on its permissions page then, and Allow there also clears the old
+entry, which looks switched on and does nothing. The terminal binaries work
+either way (`curl` does not quarantine them).
 
 ### 3. While `wrat` is private: let the app's CI fetch `wrat-core`
 
@@ -139,7 +169,8 @@ once. After that, updates arrive by themselves.
    `curl -fsSL https://raw.githubusercontent.com/egesecgin/wrat/main/install.sh | sh`.
 
 To build a draft again for an existing tag: Actions > release > Run workflow,
-with the tag (e.g. `v0.3.0`).
+with the tag (e.g. `v0.3.0`). Tags before 0.5.0 have no
+`scripts/ci/build-universal.sh` and cannot be built this way any more.
 
 ### 6. Homebrew (optional)
 
@@ -152,6 +183,11 @@ lines from the release's `SHA256SUMS`:
 ```sh
 gh release download v0.3.0 --repo egesecgin/wrat --pattern SHA256SUMS --output -
 ```
+
+The cask's `sha256` is the line for `Wrat.dmg`. It quits a running Wrat before
+an upgrade, except the one from 0.4.0. Once the app is signed with a Developer
+ID, take its `postflight` out and put `auto_updates true` in, because Wrat then
+updates itself.
 
 Then `brew install egesecgin/wrat/wrat` and
 `brew install --cask egesecgin/wrat/wrat-app`. `wrat update` notices a
@@ -192,8 +228,6 @@ talk to GitHub only.
 cargo build && scripts/test-update-e2e.sh
 ```
 
-## Loose ends
-
-- `wrat-app`'s `Cargo.lock` is kept out of commits, so its CI resolves
-  dependencies afresh (Rune stays pinned by its rev). Commit the lock file to
-  make app builds reproducible.
+`scripts/ci/test-install.sh` runs `install.sh` with a pretend release in a
+scratch folder: a fresh install, an upgrade of a running copy, and downloads it
+has to refuse. `ci` runs it too.
