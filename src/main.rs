@@ -705,7 +705,7 @@ fn run() {
         })
     };
 
-    session::spawn(
+    let session = session::spawn(
         rx,
         Outputs {
             publish: {
@@ -790,6 +790,11 @@ fn run() {
         },
     );
 
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some((tx.clone(), session));
+    }
+    rune::fast_exit(leave);
+
     // Everything that has to happen on the main thread once the loop runs:
     // the menu-bar item and the global hotkeys.
     {
@@ -863,7 +868,6 @@ fn run() {
                     }
                     tray::Pick::Update => update::from_menu(&files_main, &open_main),
                     tray::Pick::Quit => {
-                        wrat_core::daemon::clear_app();
                         let _ = menu_tx.send(Cmd::Quit);
                         main_quit.quit();
                     }
@@ -1036,7 +1040,26 @@ fn run() {
         });
     }
     app.run();
+    // Not reached when the app quits by itself, see `leave`.
+    leave();
+}
+
+/// The session, for the end of the app to wait for.
+type Session = (mpsc::Sender<Cmd>, std::thread::JoinHandle<()>);
+static LAST: Mutex<Option<Session>> = Mutex::new(None);
+
+/// The last thing the app does, however it was told to quit: a meeting still
+/// recording has its audio closed, and is offered again at the next launch.
+fn leave() {
     wrat_core::daemon::clear_app();
+    let Some((tx, session)) = LAST.lock().ok().and_then(|mut last| last.take()) else {
+        return;
+    };
+    let _ = tx.send(Cmd::Quit);
+    let started = std::time::Instant::now();
+    while !session.is_finished() && started.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// `wrat-app --check [seconds]`: one whole take with no window at all. Records
