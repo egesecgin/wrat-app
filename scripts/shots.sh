@@ -48,7 +48,7 @@ if [ "${1:-}" != compose ]; then
         echo "page-cleanup-$a|studio:cleanup:$a|--size 800x1600" >> "$jobs"
         echo "page-permissions-$a|studio:access:$a|" >> "$jobs"
         echo "page-about-$a|studio:about:$a:::available|" >> "$jobs"
-        for i in 0 1 2 3; do echo "setup$i-$a|studio:setup$i:$a|" >> "$jobs"; done
+        for i in 0 1 2 3 4 5; do echo "setup$i-$a|studio:setup$i:$a|" >> "$jobs"; done
         echo "sheet-$a|sheet:$a:key|" >> "$jobs"
     done
     for p in $palettes; do
