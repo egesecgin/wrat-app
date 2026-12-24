@@ -42,6 +42,7 @@
 //! A take during a meeting works: each has inputs of its own. What is
 //! dictated is then also in the meeting, as "You".
 
+mod hand;
 mod meetings;
 
 use crate::spoken;
@@ -592,8 +593,9 @@ struct Session {
     heard: Heard,
     /// The name of the app in `front`, once it has been looked up.
     front_name: Option<Receiver<String>>,
-    /// Presses Return in the app in front: the system's, except under test.
-    press_return: fn() -> Result<(), String>,
+    /// Presses Return in the app that was pasted into: the system's, except
+    /// under test.
+    press_return: fn(&str) -> Result<(), String>,
     /// What failed last and could be transcribed again.
     failed: Option<FileAsk>,
     open_meeting: meetings::OpenMeeting,
@@ -682,7 +684,7 @@ impl Session {
             copy_transient: clipboard::copy_transient,
             read_clipboard: clipboard::read,
             reduced: wrat_core::access::reduce_motion,
-            paste: paste_back,
+            paste: hand::paste,
             grab: grab_selection,
             selection: None,
             give_back: None,
@@ -692,7 +694,7 @@ impl Session {
             ear: None,
             heard: Heard::default(),
             front_name: None,
-            press_return,
+            press_return: hand::press_return,
             failed: None,
             open_meeting: Meeting::start,
             board: Default::default(),
@@ -708,7 +710,7 @@ impl Session {
                 eprintln!("keys: paste into {app}");
                 Ok(())
             };
-            self.press_return = || {
+            self.press_return = |_| {
                 eprintln!("keys: return");
                 Ok(())
             };
@@ -740,7 +742,7 @@ impl Session {
             writeln!(f, "{text}").map_err(|e| e.to_string())
         };
         self.paste = |_| Ok(());
-        self.press_return = || Ok(());
+        self.press_return = |_| Ok(());
         self.grab = || Ok(None);
         self
     }
@@ -1651,7 +1653,7 @@ impl Session {
         // "Press enter", said at the end: only into what was pasted.
         if pasted
             && done.press_enter
-            && let Err(e) = (self.press_return)()
+            && let Err(e) = (self.press_return)(self.front.as_deref().unwrap_or_default())
         {
             warning = warning.or(Some(e));
         }
@@ -2002,39 +2004,6 @@ fn name_of(id: String) -> Receiver<String> {
         }
     });
     rx
-}
-
-/// Press Return in the app in front, once the text is in it.
-fn press_return() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        paste::press_return_here()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        paste::press_return()
-    }
-}
-
-/// Put the clipboard into the app the take came from.
-fn paste_back(app: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        // The capsule never took focus, so that app is normally still in
-        // front and the key press goes straight to it. If you clicked away
-        // meanwhile, switch back first.
-        if paste::frontmost().as_deref() != Some(app) {
-            let _ = std::process::Command::new("open")
-                .args(["-b", app])
-                .status();
-            std::thread::sleep(Duration::from_millis(220));
-        }
-        paste::paste_here()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        paste::paste_into(app)
-    }
 }
 
 #[cfg(test)]
@@ -2679,7 +2648,8 @@ mod tests {
     #[test]
     fn return_is_pressed_only_after_a_paste() {
         let (mut s, _) = session();
-        s.press_return = || {
+        s.press_return = |app| {
+            assert_eq!(app, "com.apple.mail");
             *PRESSED.lock().unwrap() += 1;
             Ok(())
         };
@@ -2701,6 +2671,30 @@ mod tests {
         assert_eq!(*PRESSED.lock().unwrap(), 1);
     }
 
+    /// Another app is in front: the words stay on the clipboard as an
+    /// ordinary copy, "Copied" says why, and Return is not pressed.
+    #[test]
+    fn a_take_whose_app_stays_away_is_copied_and_says_so() {
+        let (mut s, _) = session();
+        s.press_return = |_| panic!("pressed in another app");
+        s.paste = |app| hand::aim(app, || Some("com.apple.Notes".into()), || {}, |_| {});
+        s.cfg.auto_paste = true;
+        s.cfg.keep_clipboard = true;
+        s.front = Some("com.apple.mail".into());
+        COPIED.lock().unwrap().clear();
+        s.finished(Ok(TakeDone {
+            text: "Dear all.".into(),
+            press_enter: true,
+            ..TakeDone::default()
+        }));
+        assert_eq!(s.status.phase, Phase::Done { pasted: false });
+        assert_eq!(s.status.warning.as_deref(), Some(hand::AWAY));
+        assert_eq!(
+            COPIED.lock().unwrap().last().map(String::as_str),
+            Some("Dear all.")
+        );
+    }
+
     /// A note goes to its file: nothing is pasted, the clipboard is left as
     /// it was, and the history has it. Without a file it can be written to,
     /// the clipboard has it.
@@ -2708,7 +2702,7 @@ mod tests {
     fn a_note_goes_to_the_notes_file() {
         let (mut s, _) = session();
         s.paste = |_| panic!("a note is not pasted");
-        s.press_return = || panic!("nor sent");
+        s.press_return = |_| panic!("nor sent");
         s.front = Some("com.apple.mail".into());
         s.cfg.auto_paste = true;
         let file = media("Ideas.md");
