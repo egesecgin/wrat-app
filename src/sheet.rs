@@ -38,13 +38,16 @@ impl Sheet {
 }
 
 /// The global shortcuts, as the Shortcuts page names them, in its order.
-pub const GLOBAL: [&str; 6] = [
+pub const GLOBAL: [&str; 9] = [
     "Dictate",
     "Dictate system audio",
     "Dictate mic + system",
     "Edit selection",
     "Search history",
     "Show shortcuts",
+    "Take a note",
+    "Paste the last take",
+    "Start or finish a meeting",
 ];
 
 fn combo(text: Option<&str>) -> Option<String> {
@@ -60,6 +63,9 @@ pub fn groups(cfg: &Config) -> Vec<Group> {
         &cfg.hotkey_command,
         &cfg.hotkey_search,
         &cfg.hotkey_sheet,
+        &cfg.hotkey_note,
+        &cfg.hotkey_paste_last,
+        &cfg.hotkey_meeting,
     ];
     let mut global = Vec::new();
     for (i, name) in GLOBAL.iter().enumerate() {
