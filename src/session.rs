@@ -43,6 +43,7 @@
 //! dictated is then also in the meeting, as "You".
 
 mod hand;
+mod lent;
 mod meetings;
 
 use crate::spoken;
@@ -63,6 +64,7 @@ use wrat_core::segments::{self, Format, Segment};
 use wrat_core::take::{self, FileJob, TakeDone, TakeJob, Timed};
 use wrat_core::{clipboard, history, notes, paste, polish};
 
+use lent::{Board, Lent, Pending};
 pub use meetings::{Ask, KEPT, METER, Meetings, Recording, SIDE, Waiting, WriteUp, demo_meeting};
 
 /// Our own bundle id: dictating into wrat's own window isn't a thing.
@@ -573,6 +575,7 @@ struct Session {
     /// `clipboard::copy_transient`), and the clipboard's text as it is.
     copy_transient: fn(&str) -> Result<(), String>,
     read_clipboard: fn() -> Option<String>,
+    count_copies: fn() -> Option<i64>,
     /// Is the system's "Reduce motion" on: the preview is then a still
     /// picture and no done effect plays. A stand-in under test.
     reduced: fn() -> bool,
@@ -583,7 +586,9 @@ struct Session {
     /// Edit selection: the selected text, and the clipboard's text from
     /// before it was copied, to put back once the edit is pasted.
     selection: Option<String>,
-    give_back: Option<String>,
+    give_back: Option<Lent>,
+    /// The same for a paste that has just been made: put back in a moment.
+    pending: Pending,
     /// The capsule's size when it was dragged to one, not a preset's.
     capsule_fit: Option<(f32, f32)>,
     run_take: RunTake,
@@ -683,11 +688,13 @@ impl Session {
             copy: clipboard::copy,
             copy_transient: clipboard::copy_transient,
             read_clipboard: clipboard::read,
+            count_copies: lent::count,
             reduced: wrat_core::access::reduce_motion,
             paste: hand::paste,
             grab: grab_selection,
             selection: None,
             give_back: None,
+            pending: Pending::default(),
             capsule_fit: None,
             run_take,
             listen,
@@ -875,6 +882,11 @@ impl Session {
             Cmd::SetAdjusting(on) => (self.out.adjusting_changed)(on),
             Cmd::Quit => {
                 self.capture = None;
+                self.give_back_clipboard();
+                let board = self.clipboard();
+                if let Some(before) = self.pending.recall(&board) {
+                    let _ = (self.copy)(&before);
+                }
                 // Closed, not deleted: it is among the unfinished next time.
                 self.board.meeting = None;
                 if let Some(work) = self.file.take() {
@@ -897,7 +909,7 @@ impl Session {
                 let _ = std::fs::remove_file(wav);
             }
             self.selection = None;
-            self.give_back_clipboard(Duration::ZERO);
+            self.give_back_clipboard();
             self.set_phase(Phase::Idle);
         }
     }
@@ -1280,13 +1292,29 @@ impl Session {
             if self.cfg.polish.backend.is_empty() {
                 return self.set_phase(Phase::Failed(EDIT_NEEDS_REWRITE.into()));
             }
+            // The words of a paste a moment ago may still be there: what comes
+            // back then is what was there before them.
+            let board = self.clipboard();
+            let held = self.pending.recall(&board);
             match (self.grab)() {
                 Ok(Some((selection, before))) => {
+                    self.give_back = held
+                        .or(before)
+                        .map(|text| Lent::new(&board, text, &selection));
                     self.selection = Some(selection);
-                    self.give_back = before;
                 }
-                Ok(None) => {}
-                Err(e) => return self.set_phase(Phase::Failed(e)),
+                Ok(None) => {
+                    self.give_back = held.map(|text| {
+                        let ours = (self.read_clipboard)().unwrap_or_default();
+                        Lent::new(&board, text, &ours)
+                    });
+                }
+                Err(e) => {
+                    if let Some(text) = held {
+                        let _ = (self.copy)(&text);
+                    }
+                    return self.set_phase(Phase::Failed(e));
+                }
             }
         }
 
@@ -1338,7 +1366,7 @@ impl Session {
                 self.publish();
             }
             Err(e) => {
-                self.give_back_clipboard(Duration::ZERO);
+                self.give_back_clipboard();
                 self.set_phase(Phase::Failed(e))
             }
         }
@@ -1352,19 +1380,18 @@ impl Session {
         }
     }
 
-    /// Put back the clipboard Edit selection borrowed, after `wait`.
-    fn give_back_clipboard(&mut self, wait: Duration) {
-        let Some(text) = self.give_back.take() else {
-            return;
-        };
-        let copy = self.copy;
-        if wait.is_zero() {
-            let _ = copy(&text);
-        } else {
-            std::thread::spawn(move || {
-                std::thread::sleep(wait);
-                let _ = copy(&text);
-            });
+    fn clipboard(&self) -> Board {
+        Board {
+            read: self.read_clipboard,
+            copy: self.copy,
+            count: self.count_copies,
+        }
+    }
+
+    /// Put back the clipboard Edit selection borrowed.
+    fn give_back_clipboard(&mut self) {
+        if let Some(lent) = self.give_back.take() {
+            lent.give_back(&self.clipboard());
         }
     }
 
@@ -1417,13 +1444,13 @@ impl Session {
                 if let Some(path) = path {
                     let _ = std::fs::remove_file(path);
                 }
-                self.give_back_clipboard(Duration::ZERO);
+                self.give_back_clipboard();
                 return self.set_phase(Phase::Failed(e));
             }
         };
         if seconds < take::MIN_RECORDING_SECS {
             let _ = std::fs::remove_file(&wav);
-            self.give_back_clipboard(Duration::ZERO);
+            self.give_back_clipboard();
             // A slipped finger, not a failed dictation: just go away.
             return self.set_phase(Phase::Idle);
         }
@@ -1617,12 +1644,12 @@ impl Session {
                 } else {
                     "No speech detected."
                 };
-                self.give_back_clipboard(Duration::ZERO);
+                self.give_back_clipboard();
                 return self.set_phase(Phase::Failed(why.into()));
             }
             Ok(done) => done,
             Err(e) => {
-                self.give_back_clipboard(Duration::ZERO);
+                self.give_back_clipboard();
                 if let Some((_, wav)) = e.rsplit_once("Your recording is safe: ") {
                     self.failed = Some(FileAsk {
                         path: wav.into(),
@@ -1645,7 +1672,7 @@ impl Session {
             Ok(how) => how,
             Err(e) => {
                 self.status.last = Some(done.text);
-                self.give_back_clipboard(Duration::ZERO);
+                self.give_back_clipboard();
                 return self.set_phase(Phase::Failed(e));
             }
         };
@@ -1700,7 +1727,7 @@ impl Session {
     /// "Scratch that", and nothing after it: what was said is kept, and goes
     /// nowhere else.
     fn scratched(&mut self, said: String) {
-        self.give_back_clipboard(Duration::ZERO);
+        self.give_back_clipboard();
         self.keep(&said, None);
         self.status.last = Some(said);
         self.status.raw = None;
@@ -1716,18 +1743,26 @@ impl Session {
     /// been; an error means it is not even on the clipboard.
     fn deliver(&mut self, text: &str, paste: bool) -> Result<(bool, Option<String>), String> {
         let will_paste = paste && self.front.is_some();
+        let board = self.clipboard();
         // Keep my clipboard: what was there comes back after the paste, as it
-        // does after Edit selection.
-        if will_paste && self.cfg.keep_clipboard && !self.command {
-            self.give_back = (self.read_clipboard)();
+        // does after Edit selection. The words of the last take do not count
+        // while they are only there for its paste.
+        let held = self.pending.recall(&board);
+        let before = match self.give_back.take() {
+            Some(lent) => lent.before(&board).or_else(self.read_clipboard),
+            None if self.command => held,
+            None if self.cfg.keep_clipboard => held.or_else(self.read_clipboard),
+            None => None,
         }
+        .filter(|_| will_paste);
         // On the clipboard only to be pasted: clipboard managers skip it.
-        let passing = will_paste && self.give_back.is_some();
+        let passing = before.is_some();
         if passing {
             (self.copy_transient)(text)?;
         } else {
             (self.copy)(text)?;
         }
+        let lent = before.map(|before| Lent::new(&board, before, text));
         let mut problem = None;
         let mut pasted = false;
         if will_paste {
@@ -1738,13 +1773,12 @@ impl Session {
         }
         // The edit is in place: what was on the clipboard comes back. Not
         // pasted, it stays there for you to paste yourself, as an ordinary copy.
-        if pasted {
-            self.give_back_clipboard(GIVE_BACK_AFTER);
-        } else {
-            if passing {
+        if let Some(lent) = lent {
+            if pasted {
+                self.pending.give_back(lent, board, GIVE_BACK_AFTER);
+            } else {
                 let _ = (self.copy)(text);
             }
-            self.give_back = None;
         }
         Ok((pasted, problem))
     }
@@ -2039,6 +2073,7 @@ mod tests {
             Ok(())
         };
         s.read_clipboard = || Some("what was on the clipboard".into());
+        s.count_copies = || Some(0);
         s.reduced = || false;
         (s, seen)
     }
@@ -2329,7 +2364,11 @@ mod tests {
         };
         s.command = true;
         s.front = Some("com.apple.mail".into());
-        s.give_back = Some("what was on the clipboard".into());
+        s.give_back = Some(Lent::new(
+            &s.clipboard(),
+            "what was on the clipboard".into(),
+            "the selected words",
+        ));
         COPIED.lock().unwrap().clear();
         s.finished(Ok(TakeDone {
             text: "The shorter words.".into(),
@@ -2608,6 +2647,75 @@ mod tests {
         if let Some(path) = history::file_path() {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// A clipboard with a memory of its own, and how often it changed.
+    static BOARD: Mutex<(String, i64)> = Mutex::new((String::new(), 0));
+
+    fn put(text: &str) -> Result<(), String> {
+        let mut board = BOARD.lock().unwrap();
+        *board = (text.to_string(), board.1 + 1);
+        Ok(())
+    }
+
+    /// Keep my clipboard, with a second paste before the clipboard was given
+    /// back, then with something copied by hand before it was.
+    #[test]
+    fn keep_my_clipboard_survives_quick_pastes_and_other_copies() {
+        let (mut s, _) = session();
+        s.copy = put;
+        s.copy_transient = put;
+        s.read_clipboard = || Some(BOARD.lock().unwrap().0.clone());
+        s.paste = |_| Ok(());
+        s.cfg.keep_clipboard = true;
+        let now = || BOARD.lock().unwrap().0.clone();
+        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+        // By the number of copies, and without one by the text itself.
+        let counts: [fn() -> Option<i64>; 2] = [|| Some(BOARD.lock().unwrap().1), || None];
+        for count in counts {
+            s.count_copies = count;
+            s.front = Some("com.apple.mail".into());
+            put("a link").unwrap();
+            s.deliver("The first take.", true).unwrap();
+            nap(300);
+            s.deliver("The second take.", true).unwrap();
+            // The first paste's turn has come by now, and it is not used.
+            nap(500);
+            assert_eq!(now(), "The second take.");
+            nap(500);
+            assert_eq!(now(), "a link");
+
+            s.deliver("The third take.", true).unwrap();
+            put("copied by hand").unwrap();
+            nap(1000);
+            assert_eq!(now(), "copied by hand");
+
+            // Switched off in between: the last transcript stays, as it does.
+            s.deliver("The fourth take.", true).unwrap();
+            s.cfg.keep_clipboard = false;
+            s.deliver("The fifth take.", true).unwrap();
+            nap(1000);
+            assert_eq!(now(), "The fifth take.");
+            s.cfg.keep_clipboard = true;
+
+            // Edit selection straight after a paste.
+            put("a link").unwrap();
+            s.deliver("The sixth take.", true).unwrap();
+            s.cfg.polish.backend = "ollama".into();
+            s.cfg.save();
+            s.grab = || {
+                let before = BOARD.lock().unwrap().0.clone();
+                put("the selected words").unwrap();
+                Ok(Some(("the selected words".into(), Some(before))))
+            };
+            s.handle(Cmd::Fired(Fired::Press(Some("command"))));
+            assert_eq!(now(), "a link", "it could not start");
+            s.command = false;
+            s.cfg.polish.backend.clear();
+            s.cfg.save();
+        }
+        s.cfg = Config::default();
+        s.cfg.save();
     }
 
     /// Reduce motion: the preview is drawn once, still, and a take ends

@@ -19,6 +19,7 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 - A shortcut and a menu-bar item paste the last take again.
 - The display's graph fills the card, with the last words large over it. The clock, the style and where the take goes are in one line at the top.
 - A take is pasted only into the app it was started in. If that app does not come back to the front, the text is copied and the capsule says why.
+- Keep my clipboard gives back what was there after two quick takes, and leaves alone anything copied right after a paste.
 - A failed take or file says what happened and has a "Try again" button.
 - An update check that gets no answer says "Could not check". It used to say "Up to date".
 - `⌘1` to `⌘9` follow the new order of the sidebar.
