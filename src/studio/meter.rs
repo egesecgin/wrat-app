@@ -1,6 +1,6 @@
 //! The setup's microphone check: opens the microphone for as long as the
 //! step is up and draws what it hears into the window's graph, in the view
-//! and colours chosen. Nothing it hears is kept.
+//! and colours chosen. Nothing it hears is kept, not even on disk.
 
 use crate::session::PREVIEW;
 use crate::viz::{self, Signal};
@@ -24,6 +24,10 @@ pub struct Meter {
 const VOICE: f32 = 0.06;
 const FRAMES: u32 = 12;
 
+fn file() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("wrat-meter-{}.wav", std::process::id()))
+}
+
 impl Meter {
     pub fn start(device: Option<String>, view: String, pal: Palette, px: Pixels, w: f32) -> Meter {
         let meter = Meter {
@@ -39,7 +43,7 @@ impl Meter {
             meter.width.clone(),
         );
         std::thread::spawn(move || {
-            let path = std::env::temp_dir().join(format!("wrat-meter-{}.wav", std::process::id()));
+            let path = file();
             let opened = if crate::session::stand_in_words().is_some() {
                 Capture::stand_in(&path, stand_in_voice())
             } else {
@@ -54,6 +58,10 @@ impl Meter {
                     return;
                 }
             };
+            // A capture writes to a file. This one has no name from here on, so
+            // it is gone however the app ends. Windows keeps an open file: it
+            // goes below, or at the next launch.
+            let _ = std::fs::remove_file(&path);
             let mut signal = Signal::new(cap.rates[0]);
             let mut loud = 0;
             let mut last = Instant::now();
@@ -175,4 +183,28 @@ fn stand_in_voice() -> Vec<f32> {
         all.extend(voice.iter().copied());
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The check hears a voice and leaves no recording of it, whatever
+    /// becomes of the app.
+    #[test]
+    #[cfg(unix)]
+    fn the_microphone_check_writes_no_voice_to_disk() {
+        crate::test_home();
+        // SAFETY: tests that read this run one at a time.
+        unsafe { std::env::set_var("WRAT_MIC_CMD", "cat /dev/urandom") };
+        let pal = wrat_core::palette::of(&wrat_core::config::Config::default());
+        let meter = Meter::start(None, "bars".into(), pal, Pixels::new(), 200.0);
+        let started = Instant::now();
+        while !meter.heard() {
+            assert_eq!(meter.trouble(), None);
+            assert!(started.elapsed() < Duration::from_secs(10), "not heard");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!file().exists(), "it is recording to {:?}", file());
+    }
 }
