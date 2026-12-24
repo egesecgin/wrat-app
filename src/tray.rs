@@ -10,6 +10,9 @@ pub enum Pick {
     Toggle,
     System,
     Both,
+    Note,
+    PasteLast,
+    Meeting,
     File,
     Open,
     Search,
@@ -21,10 +24,13 @@ pub enum Pick {
     Quit,
 }
 
-const ITEMS: [(&str, &str, Pick); 11] = [
+const ITEMS: [(&str, &str, Pick); 14] = [
     ("toggle", "Start or stop dictation", Pick::Toggle),
     ("system", "Dictate system audio", Pick::System),
     ("both", "Dictate mic + system", Pick::Both),
+    ("note", "Take a note", Pick::Note),
+    ("paste-last", "Paste the last take", Pick::PasteLast),
+    ("meeting", meeting_title(false), Pick::Meeting),
     ("file", "Transcribe a file…", Pick::File),
     ("open", "Open Wrat", Pick::Open),
     ("search", "Search history…", Pick::Search),
@@ -50,7 +56,7 @@ pub const STYLE_ITEMS: [(&str, &str, &str); 6] = [
 ];
 
 /// A line goes above these items.
-const SEPARATE: [usize; 3] = [3, 4, 9];
+const SEPARATE: [usize; 4] = [3, 6, 7, 12];
 
 /// The item at the very top while a newer version is out.
 const NEWER: &str = "newer";
@@ -122,11 +128,22 @@ pub fn inks(colors: Option<[[u8; 3]; 4]>) -> [[f32; 3]; 4] {
     }
 }
 
+/// The meeting item's title, by whether one is being recorded.
+const fn meeting_title(on: bool) -> &'static str {
+    if on {
+        "Finish the meeting"
+    } else {
+        "Start a meeting"
+    }
+}
+
 /// The menu-bar item, alive for as long as this is.
 pub struct Tray {
     _item: Box<dyn std::any::Any>,
     #[cfg(target_os = "macos")]
     toggle: tray_icon::menu::MenuItem,
+    #[cfg(target_os = "macos")]
+    meeting: tray_icon::menu::MenuItem,
     #[cfg(target_os = "macos")]
     item: tray_icon::TrayIcon,
     #[cfg(target_os = "macos")]
@@ -169,6 +186,14 @@ impl Tray {
         self.toggle.set_text(toggle_title(hint));
         #[cfg(not(target_os = "macos"))]
         let _ = hint;
+    }
+
+    /// A meeting began, or is over. Main thread only.
+    pub fn set_meeting(&self, on: bool) {
+        #[cfg(target_os = "macos")]
+        self.meeting.set_text(meeting_title(on));
+        #[cfg(not(target_os = "macos"))]
+        let _ = meeting_title(on);
     }
 
     /// A newer version is out (or not): an item at the top of the menu, and
@@ -244,6 +269,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
     use tray_icon::{Icon, TrayIconBuilder};
     let menu = Menu::new();
     let mut toggle = None;
+    let mut meeting = None;
     let mut styles = Vec::with_capacity(STYLE_ITEMS.len());
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
         if SEPARATE.contains(&i) {
@@ -259,6 +285,8 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
         menu.append(&item).map_err(|e| e.to_string())?;
         if i == 0 {
             toggle = Some(item);
+        } else if *id == "meeting" {
+            meeting = Some(item);
         } else if *id == "display" {
             let sub = Submenu::with_id("style", "Rewrite style", true);
             for &(sid, label, style_id) in &STYLE_ITEMS {
@@ -285,6 +313,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
     Ok(Tray {
         _item: Box::new(()),
         toggle: toggle.ok_or("the menu has no first item")?,
+        meeting: meeting.ok_or("the menu has no meeting item")?,
         menu,
         newer: Default::default(),
         colors: Default::default(),
@@ -349,6 +378,19 @@ mod tests {
             "the bars stay"
         );
         assert_eq!(pick(NEWER), Some(Pick::Update));
+    }
+
+    #[test]
+    fn notes_meetings_and_the_last_take_are_on_the_menu() {
+        assert_eq!(pick("note"), Some(Pick::Note));
+        assert_eq!(pick("paste-last"), Some(Pick::PasteLast));
+        assert_eq!(pick("meeting"), Some(Pick::Meeting));
+        assert_eq!(meeting_title(false), "Start a meeting");
+        assert_eq!(meeting_title(true), "Finish the meeting");
+        // A line goes above the first of a group.
+        for (at, id) in SEPARATE.iter().zip(["note", "file", "open", "update"]) {
+            assert_eq!(ITEMS[*at].0, id);
+        }
     }
 
     #[test]

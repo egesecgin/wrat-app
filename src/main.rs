@@ -855,6 +855,15 @@ fn run() {
                     tray::Pick::Toggle => drop(menu_tx.send(Cmd::Toggle(None))),
                     tray::Pick::System => drop(menu_tx.send(Cmd::Toggle(Some("desktop")))),
                     tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
+                    tray::Pick::Note | tray::Pick::Meeting => {
+                        let which = match pick {
+                            tray::Pick::Note => wrat_core::hotkeys::NOTE,
+                            _ => wrat_core::hotkeys::MEETING,
+                        };
+                        let press = wrat_core::hotkeys::Fired::Press(Some(which));
+                        drop(menu_tx.send(Cmd::Fired(press)));
+                    }
+                    tray::Pick::PasteLast => drop(menu_tx.send(Cmd::PasteLast)),
                     tray::Pick::Open => open_main(),
                     tray::Pick::Search => studio::search_from_anywhere(&files_main),
                     tray::Pick::Shortcuts => sheet(),
@@ -1503,7 +1512,7 @@ fn preview_studio() -> Studio {
         "about" => studio::Tab::About,
         _ => studio::Tab::Home,
     };
-    // `meetings`, `meeting`, `notes`, `file`: pages laid out ahead of core.
+    // `meetings`, `meeting`, `notes`: with something made up on them.
     studio::demo::dress(&mut s, &get(1, "home"));
     if s.tab == studio::Tab::About {
         s.update = update::demo(parts.get(5).copied().unwrap_or(""));
@@ -1514,7 +1523,9 @@ fn preview_studio() -> Studio {
         s.setup = Some(step.parse().unwrap_or(0));
     }
     if matches!(s.tab, studio::Tab::Engine | studio::Tab::Home)
-        && let Some(engine) = parts.get(5).filter(|e| !e.is_empty())
+        && let Some(engine) = parts
+            .get(5)
+            .filter(|e| !["", "file", "empty", "stage", "denied"].contains(e))
     {
         // "none": no engine chosen, as on a fresh install.
         s.cfg.engine = if *engine == "none" {
@@ -1633,6 +1644,7 @@ fn preview_studio() -> Studio {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let sample = |ago: u64, text: &str| wrat_core::history::Entry {
+        before: None,
         text: text.to_string(),
         timestamp: now - ago,
         engine: "parakeet".into(),
@@ -1640,7 +1652,7 @@ fn preview_studio() -> Studio {
         audio: None,
         raw: None,
     };
-    s.index = wrat_core::search::Index::build(vec![
+    let mut entries = vec![
         sample(
             7200,
             "Note to self: the capsule should follow the display the pointer is on.",
@@ -1653,12 +1665,22 @@ fn preview_studio() -> Studio {
             40,
             "The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.",
         ),
-    ]);
+    ];
+    if let Some(last) = entries.last_mut() {
+        last.raw = Some("um so the the meeting is on tuesday at two actually no at three and we need to uh bring the slides the budget and the contract".into());
+        // `studio:home:…:file`: it was a file.
+        if s.tab == studio::Tab::Home && parts.get(5) == Some(&"file") {
+            last.audio = Some("/tmp/Lecture 4.mp4".into());
+            last.raw = None;
+            s.status.timed = Some("/tmp/Lecture 4.mp4".into());
+        }
+        s.status.last = Some(last.text.clone());
+        s.status.raw = last.raw.clone();
+    }
+    s.index = wrat_core::search::Index::build(entries);
     s.research();
     s.usage = (523 << 20, 685);
-    s.status.last = s.index.newest().next().map(|e| e.text.clone());
-    s.status.raw = Some("um so the the meeting is on tuesday at two actually no at three and we need to uh bring the slides the budget and the contract".into());
-    studio::demo::finish(&mut s, parts.get(5).copied().unwrap_or(""));
+    studio::demo::finish(&mut s, &get(1, "home"), parts.get(5).copied().unwrap_or(""));
     s
 }
 
