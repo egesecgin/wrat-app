@@ -145,15 +145,22 @@ fn newer_card(s: &Studio, p: Ink, r: &wrat_core::update::Release) -> El {
 
 pub(super) fn about(s: &Studio, p: Ink) -> El {
     let u = &s.update;
-    let state = match u.stage {
-        Stage::Unchecked => "Not checked yet".to_string(),
-        Stage::UpToDate => "Up to date".to_string(),
+    let state = match (&u.stage, &u.missed) {
+        (Stage::Checking, _) => "Checking…".to_string(),
+        (_, Some(why)) => format!("Could not check. {why}"),
+        (Stage::Unchecked, _) => "Not checked yet".to_string(),
+        (Stage::UpToDate, _) => "Up to date".to_string(),
         _ => u.line(),
     };
-    let check = if u.busy() {
-        quiet_button(p, "update-busy", "Check now")
+    let again = if u.missed.is_some() {
+        "Try again"
     } else {
-        button(p, "check-now", "Check now", |s: &mut Studio| {
+        "Check now"
+    };
+    let check = if u.busy() {
+        quiet_button(p, "update-busy", again)
+    } else {
+        button(p, "check-now", again, |s: &mut Studio| {
             update::check_now(s, true)
         })
     };
@@ -289,18 +296,17 @@ pub(super) fn about(s: &Studio, p: Ink) -> El {
                             text(state)
                                 .key("update-state")
                                 .font(type_::BODY)
-                                .color(p.t.text_secondary)
+                                .color(if u.missed.is_some() {
+                                    amber(p)
+                                } else {
+                                    p.t.text_secondary
+                                })
                                 .truncate(),
                         ),
                 )
                 .child(check),
         )
         .children(u.release.as_ref().map(|r| newer_card(s, p, r)))
-        .children(
-            u.failure()
-                .filter(|_| u.release.is_none())
-                .map(|why| banner(p, "update-failure", why, amber(p))),
-        )
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(p, "updates", "Updates", rows))
         .child(section(p, "links", "Wrat", links))
