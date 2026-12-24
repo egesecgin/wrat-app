@@ -1,5 +1,6 @@
 #!/bin/sh
-# Cut a release: bump the version, date the changelog, commit and tag.
+# Cut a release: bump the version, date the changelog, take the newest
+# wrat-core, commit and tag.
 #
 #   scripts/release.sh 0.3.0          everything local; nothing leaves this machine
 #   scripts/release.sh 0.3.0 --push   then push the commit and the tag, which
@@ -31,8 +32,13 @@ sed -i.bak "s/^## Unreleased.*/## Unreleased\\
 \\
 ## $version - $today/" CHANGELOG.md && rm -f CHANGELOG.md.bak
 
-# Cargo.lock is kept out of commits here (see RELEASING.md).
-git add Cargo.toml CHANGELOG.md
+# The release is built with the wrat-core that is newest now, and the lock
+# file says which one that was.
+cargo update --quiet -p wrat-core || {
+  git checkout -q -- Cargo.toml CHANGELOG.md Cargo.lock
+  die "could not look up the newest wrat-core"
+}
+git add Cargo.toml CHANGELOG.md Cargo.lock
 git commit -q -m "release $version"
 git tag -a "$tag" -m "Wrat $version"
 echo "tagged $tag ($current -> $version)"
