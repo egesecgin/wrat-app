@@ -761,7 +761,7 @@ pub(super) const MLX_PICKS: [(&str, &str, &str); 4] = [
 ];
 
 /// What "Try it" cleans up.
-pub(super) const TRIAL: &str = "um so the the meeting is on tuesday at two actually no at three and we need to uh bring first the slides second the budget and third the contract";
+pub(super) const TRIAL: &str = "um so the the plumber is coming on tuesday at two actually no at three and we need to uh move first the boxes second the bike and third the piano";
 
 /// The menus' id for "Off".
 pub(super) const TRANSLATE_OFF: &str = "wrat:off";

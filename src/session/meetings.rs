@@ -499,19 +499,11 @@ fn demo_loudness(i: usize, voice: f32) -> f32 {
 fn demo_lines() -> Vec<LiveLine> {
     use Speaker::{Others, You};
     let said = [
-        (You, 1391.0, "Good. Then the printer is the last thing."),
-        (
-            Others,
-            1397.0,
-            "They can do matte paper, and it is ready in nine days.",
-        ),
-        (
-            Others,
-            1412.0,
-            "So we ship the small one first and see who asks for the rest.",
-        ),
-        (You, 1431.0, "Yes. I will write that up today."),
-        (Others, 1442.0, "And the trial ends on"),
+        (You, 1391.0, "Good. That leaves the coffee machine."),
+        (Others, 1397.0, "It is making a noise."),
+        (You, 1412.0, "It has made that noise since March."),
+        (Others, 1431.0, "I will call the repair people today."),
+        (Others, 1442.0, "And the kettle in the"),
     ];
     let last = said.len() - 1;
     said.iter()

@@ -358,9 +358,9 @@ pub fn count(text: &str) -> usize {
 }
 
 /// What the previews say.
-pub const SAMPLE: &str = "Can we move the review to Thursday morning? I want one more day \
-    with the numbers before we show them to anyone. If that works, I will send the slides \
-    tonight and book the small room for ten.";
+pub const SAMPLE: &str = "The tent is in the cellar, behind the paint. Please bring the \
+    ladder back up while you are down there. The second stove still works if you hit it once. \
+    Pack that too, and leave the kettle here.";
 
 /// Seconds. How fast the made-up voice talks, and when it starts.
 const WORD: f32 = 0.31;
@@ -371,11 +371,11 @@ const LEAD: f32 = 0.5;
 pub fn demo(said: &str, seconds: f32) -> Heard {
     // What some words of the sample are first taken for.
     const GUESSES: [(usize, &str); 5] = [
-        (6, "two"),
-        (7, "Thursday,"),
-        (16, "number"),
-        (22, "any"),
-        (32, "slide"),
+        (5, "seller,"),
+        (8, "pain."),
+        (12, "latter"),
+        (22, "stone"),
+        (36, "cattle"),
     ];
     let words: Vec<&str> = said.split_whitespace().collect();
     let heard = (((seconds - LEAD) / WORD).max(0.0) as usize).min(words.len());

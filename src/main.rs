@@ -1594,8 +1594,8 @@ fn preview_studio() -> Studio {
                 .map(|m| m.to_string())
                 .collect();
         }
-        s.trial = Some(Ok("The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.".into()));
-        s.cfg.polish.dictionary = ["Supabase", "Wren Halloway", "ratatui", "PostgreSQL"]
+        s.trial = Some(Ok("Hello,\n\nThe plumber is coming on Tuesday at three. We need to move the boxes, the bike and the piano.\n\nSam".into()));
+        s.cfg.polish.dictionary = ["Wren Halloway", "Worcestershire", "Ljubljana", "quokka"]
             .map(String::from)
             .to_vec();
         let say = |say: &str, text: &str| wrat_core::config::Replacement {
@@ -1618,8 +1618,8 @@ fn preview_studio() -> Studio {
         };
         s.cfg.polish.apps = vec![
             app("com.apple.mail", "Mail", "email", "", "Sign off as Sam."),
-            app("com.tinyspeck.slackmacgap", "Slack", "casual", "off", ""),
-            app("com.microsoft.VSCode", "Visual Studio Code", "code", "", ""),
+            app("com.apple.MobileSMS", "Messages", "casual", "off", ""),
+            app("com.apple.Terminal", "Terminal", "code", "", ""),
         ];
         s.list_apps = || {
             vec![
@@ -1666,26 +1666,34 @@ fn preview_studio() -> Studio {
         raw: None,
     };
     let mut entries = vec![
+        sample(4 * 86_400, "Ask the plumber why the tap sings."),
+        sample(
+            86_400,
+            "The plumber says the piano has to move first. He did not say where.",
+        ),
         sample(
             7200,
-            "Note to self: the capsule should follow the display the pointer is on.",
+            "Note to self: the tent is behind the paint, and the paint is behind the ladder.",
         ),
         sample(
             900,
-            "Can you push the release to Thursday? I want one more day on the audio tap before it goes out.",
+            "Can you feed the cat on Thursday? She will say she has not eaten. Do not believe her.",
         ),
         sample(
             40,
-            "The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.",
+            "The plumber is coming on Tuesday at three. We need to move the boxes, the bike and the piano.",
         ),
     ];
     if let Some(last) = entries.last_mut() {
-        last.raw = Some("um so the the meeting is on tuesday at two actually no at three and we need to uh bring the slides the budget and the contract".into());
+        last.raw = Some("um so the the plumber is coming on tuesday at two actually no at three and we need to uh move the boxes the bike and the piano".into());
         // `studio:home:…:file`: it was a file.
         if s.tab == studio::Tab::Home && parts.get(5) == Some(&"file") {
-            last.audio = Some("/tmp/Lecture 4.mp4".into());
+            last.text =
+                "Nobody has opened this door since the war. Then who is paying the electricity?"
+                    .into();
+            last.audio = Some("/tmp/The cellar.mp4".into());
             last.raw = None;
-            s.status.timed = Some("/tmp/Lecture 4.mp4".into());
+            s.status.timed = Some("/tmp/The cellar.mp4".into());
         }
         s.status.last = Some(last.text.clone());
         s.status.raw = last.raw.clone();
