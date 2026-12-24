@@ -341,7 +341,7 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
     let selected = row_at == s.selected;
     let copied = s.copied == Some(id);
     let expanded = s.expanded.contains(&id);
-    let has_raw = s.entry_raw(entry).is_some();
+    let has_raw = entry.raw.is_some();
     let body = s.entry_text(entry);
     let long = body.chars().count() > LONG || body.lines().count() > 3;
     let (_, clock) = day_and_clock(entry.timestamp, now);
@@ -366,6 +366,19 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
             |s: &mut Studio| s.toggle_raw(),
         ));
     }
+    let again = format!("again{id}");
+    let anchor = again.clone();
+    actions = actions.child(icon_button(
+        p,
+        &again,
+        &icons::PEN,
+        "Rewrite as…",
+        move |s: &mut Studio, tx: &mut Tx| {
+            if let Some(entry) = s.index.get(id).cloned() {
+                super::rewrite::open_menu(s, tx, entry, anchor.clone());
+            }
+        },
+    ));
     if let Some(audio) = entry.audio.clone() {
         actions = actions.child(icon_button(
             p,
@@ -375,7 +388,7 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
             move |s: &mut Studio, _: &mut Tx| {
                 let path = std::path::PathBuf::from(&audio);
                 if path.exists() {
-                    history::reveal(&path);
+                    super::meetings_page::reveal(&path);
                 } else {
                     s.note = format!("{} is no longer there", wrat_core::media::file_name(&path));
                 }
@@ -449,7 +462,7 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
         .key("text")
         .font(TextStyle::new(13.5, 400.0).lh(20.0))
         .color(t.text)
-        .wrap()
+        .wrap_anywhere()
         .spans(spans);
     if long && !expanded {
         words = words.max_lines(3);
@@ -492,7 +505,8 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
                 .gap(4.0)
                 .children(source)
                 .child(words)
-                .children(expand),
+                .children(expand)
+                .children(super::rewrite::under(s, p, entry)),
         )
         .child(actions)
 }

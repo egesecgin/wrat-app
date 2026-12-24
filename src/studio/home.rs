@@ -3,18 +3,9 @@
 use super::controls::*;
 use super::models::{fetch_trouble, nice_name};
 use super::*;
+use crate::session::Save;
 use wrat_core::engine::library;
-
-/// The last take written again in another style.
-#[derive(Clone, Debug)]
-pub struct Rewrite {
-    /// The style's id.
-    pub style: &'static str,
-    /// The take it was made from: another take puts it away.
-    pub of: String,
-    /// None while the backend writes.
-    pub text: Option<Result<String, String>>,
-}
+use wrat_core::segments::Format;
 
 pub(super) fn home(s: &Studio, p: Ink) -> El {
     let t = p.t;
@@ -45,12 +36,18 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
                 )),
         )
         .children((!s.note.is_empty()).then(|| note(p, &s.note)));
-    page = page.children(demo::file_done(s, p));
     if s.status.file.is_some() {
         page = page.child(file_card(s, p));
     }
+    // What failed can be tried again; the button sits with the reason while
+    // that shows.
+    let again = s.status.retry.is_some();
     if let Some(problem) = &s.status.file_problem {
-        page = page.child(banner(p, "file-problem", problem, amber(p)));
+        page = page.child(if again {
+            super::meetings_page::retry_card(p, problem)
+        } else {
+            banner(p, "file-problem", problem, amber(p))
+        });
     }
     // A hand edit that broke the settings file: what is in use is not what
     // the file says, and that is worth knowing before anything else.
@@ -72,7 +69,14 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
         ));
     }
     page = page.children(deaf_notice(s, p));
-    if let Phase::Failed(why) = &s.status.phase {
+    let said = again && s.status.file_problem.is_some();
+    if again && !said {
+        let words = match &s.status.phase {
+            Phase::Failed(why) => why.split(" Your recording is safe").next().unwrap_or(why),
+            _ => "The last take was not transcribed. Its recording is kept",
+        };
+        page = page.child(super::meetings_page::retry_card(p, words));
+    } else if let Phase::Failed(why) = &s.status.phase {
         page = page.child(banner(p, "error", why, amber(p)));
     } else if let Some(notice) = &s.status.notice {
         page = page.child(banner(p, "notice", notice, p.accent));
@@ -80,7 +84,7 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
     if let Some(warning) = &s.status.warning {
         page = page.child(banner(p, "warning", warning, amber(p)));
     }
-    page.child(match s.latest() {
+    page.child(match s.last_shown() {
         Some(_) => last_take(s, p),
         None => text("Your last take shows here. Drop an audio or video file anywhere on this window to transcribe it.")
             .key("intro")
@@ -173,16 +177,28 @@ fn hero(s: &Studio, p: Ink) -> El {
                 .h(26.0)
                 .gap(8.0)
                 .center_y()
-                .children(combo.map(|c| keycaps(on_dark, &c, Cap::Row, recording)))
-                .child(
+                .children((combo.is_none() && !recording).then(|| {
+                    small_button(
+                        on_dark,
+                        "set-shortcut",
+                        "Set a shortcut",
+                        |s: &mut Studio| s.go(Tab::Shortcuts),
+                    )
+                }))
+                .children(
+                    combo
+                        .as_ref()
+                        .map(|c| keycaps(on_dark, c, Cap::Row, recording)),
+                )
+                .children(combo.map(|_| {
                     text(match (recording, s.cfg.push_to_talk()) {
                         (true, _) => "to stop",
                         (_, true) => "tap, or hold to talk",
                         _ => "in any app",
                     })
                     .font(type_::LABEL)
-                    .color(on_dark.t.text_secondary),
-                ),
+                    .color(on_dark.t.text_secondary)
+                })),
         )
 }
 
@@ -432,16 +448,17 @@ fn open_style_menu(s: &mut Studio, tx: &mut Tx) {
 /// A sentence that needs doing something about, and the buttons that do it.
 pub(super) fn notice_card(p: Ink, key: &str, words: &str, actions: Vec<El>) -> El {
     let tint = amber(p);
-    row()
-        .key(key)
+    // Two buttons leave the words no room in a narrow window: they go below.
+    let (beside, below) = if p.w < 480.0 && actions.len() > 1 {
+        (Vec::new(), actions)
+    } else {
+        (actions, Vec::new())
+    };
+    let said = row()
+        .key("said")
         .w_full()
-        .px(14.0)
-        .py(10.0)
         .gap(space::S3)
         .center_y()
-        .radius(radius::LG)
-        .fill(tint.alpha(if p.dark { 0.12 } else { 0.14 }))
-        .border(p.hair, tint.alpha(0.4))
         .child(glyph(&icons::WARN, 17.0, tint))
         .child(
             text(words.to_string())
@@ -452,7 +469,24 @@ pub(super) fn notice_card(p: Ink, key: &str, words: &str, actions: Vec<El>) -> E
                 .min_w(0.0)
                 .wrap(),
         )
-        .children(actions)
+        .children(beside);
+    col()
+        .key(key)
+        .w_full()
+        .px(14.0)
+        .py(10.0)
+        .gap(10.0)
+        .radius(radius::LG)
+        .fill(tint.alpha(if p.dark { 0.12 } else { 0.14 }))
+        .border(p.hair, tint.alpha(0.4))
+        .child(said)
+        .children((!below.is_empty()).then(|| {
+            row()
+                .key("ways")
+                .gap(space::S2)
+                .justify_end()
+                .children(below)
+        }))
 }
 
 /// A take started now would not be understood: why, and a button that fixes
@@ -582,78 +616,60 @@ fn file_card(s: &Studio, p: Ink) -> El {
     } else {
         String::new()
     };
-    card(p, "file-work").padding(14.0).child(
-        row()
-            .key("file-row")
-            .gap(space::S3)
-            .center_y()
-            .child(glyph(&icons::FILE, 20.0, p.tint))
-            .child(
-                col()
-                    .key("file-words")
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(3.0)
-                    .child(
-                        text(f.name.clone())
-                            .key("file-name")
-                            .font(type_::TITLE)
-                            .color(p.t.text)
-                            .truncate(),
-                    )
-                    .child(
-                        text(format!("{stage}{place}"))
+    let done = s
+        .status
+        .file_percent
+        .filter(|_| f.stage != FileStage::Rewriting);
+    card(p, "file-work")
+        .padding(14.0)
+        .gap(10.0)
+        .child(
+            row()
+                .key("file-row")
+                .gap(space::S3)
+                .center_y()
+                .child(glyph(&icons::FILE, 20.0, p.tint))
+                .child(
+                    col()
+                        .key("file-words")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(
+                            text(f.name.clone())
+                                .key("file-name")
+                                .font(type_::TITLE)
+                                .color(p.t.text)
+                                .truncate(),
+                        )
+                        .child(
+                            text(match done {
+                                Some(done) => format!("{stage}{place}, {done}%"),
+                                None => format!("{stage}{place}"),
+                            })
                             .key("file-stage")
                             .font(type_::LABEL)
                             .color(p.t.text_secondary),
-                    ),
-            )
-            .child(button(p, "cancel-file", "Cancel", |s: &mut Studio| {
-                s.send(Cmd::CancelFiles)
-            })),
-    )
+                        ),
+                )
+                .child(button(p, "cancel-file", "Cancel", |s: &mut Studio| {
+                    s.send(Cmd::CancelFiles)
+                })),
+        )
+        .children(done.map(|done| progress(p, &f.name, done as f32 / 100.0)))
 }
 
 /// The last take: its words, its versions, and what can be done with it.
 fn last_take(s: &Studio, p: Ink) -> El {
     let t = p.t;
-    let again = s
-        .rewrite
-        .as_ref()
-        .filter(|r| Some(r.of.as_str()) == s.latest());
-    let working = again.is_some_and(|r| r.text.is_none());
-    let failed = again.and_then(|r| match &r.text {
-        Some(Err(why)) => Some(why.clone()),
-        _ => None,
-    });
-    // Its versions: as it was heard, clean, and in another style.
-    let name = again
-        .filter(|r| matches!(r.text, Some(Ok(_))))
-        .and_then(|r| polish::style_label(r.style))
-        .map(|l| l.name);
-    let mut versions: Vec<(&str, &str)> = Vec::new();
-    if s.status.raw.is_some() {
-        versions.push(("raw", "Raw"));
-    }
-    if s.status.raw.is_some() || name.is_some() {
-        versions.push((
-            "clean",
-            if s.status.raw.is_some() {
-                "Clean"
-            } else {
-                "As said"
-            },
-        ));
-    }
-    if let Some(name) = name {
-        versions.push(("again", name));
-    }
-    let now = if s.show_rewrite && name.is_some() {
-        "again"
-    } else if s.show_raw && s.status.raw.is_some() {
-        "raw"
-    } else {
-        "clean"
+    let entry = s.latest();
+    let working = entry.is_some_and(|e| s.rewriting(e));
+    let file = entry.and_then(|e| e.source_file());
+    let title = match (&file, &s.status.noted) {
+        (Some(name), _) => format!("From {name}"),
+        _ if s.status.scratched => "Last take, scratched".into(),
+        (None, Some(file)) => format!("Last take, added to {file}"),
+        _ => "Last take".to_string(),
     };
     let header = row()
         .key("last-head")
@@ -661,31 +677,32 @@ fn last_take(s: &Studio, p: Ink) -> El {
         .gap(space::S2)
         .center_y()
         .child(
-            text(match &s.status.last_file {
-                Some(name) => format!("From {name}"),
-                None => "Last take".to_string(),
-            })
-            .key("last-title")
-            .font(type_::SECTION)
-            .color(t.text_secondary)
-            .grow(1.0)
-            .min_w(0.0)
-            .truncate(),
+            text(title)
+                .key("last-title")
+                .font(type_::SECTION)
+                .color(t.text_secondary)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
         )
-        .children((!versions.is_empty()).then(|| {
-            segmented(p, "version", &versions, now, |s, v| {
-                s.show_raw = v == "raw";
-                s.show_rewrite = v == "again";
-            })
+        .children(entry.is_some_and(|e| e.raw.is_some()).then(|| {
+            segmented(
+                p,
+                "version",
+                &[("raw", "Raw"), ("clean", "Clean")],
+                if s.show_raw { "raw" } else { "clean" },
+                |s, v| s.show_raw = v == "raw",
+            )
         }));
-    let actions = row()
+    let mut actions = row()
         .key("last-actions")
         .gap(space::S2)
         .center_y()
         .child(primary_button(p, "copy-last", "Copy", |s: &mut Studio| {
             s.copy_latest()
-        }))
-        .child(
+        }));
+    if entry.is_some() {
+        actions = actions.child(
             row()
                 .key("rewrite-as")
                 .role("combobox")
@@ -701,7 +718,11 @@ fn last_take(s: &Studio, p: Ink) -> El {
                 .border(p.hair, t.card_border)
                 .hover(t.hover)
                 .press(t.press)
-                .on_press_tx(open_rewrite_menu)
+                .on_press_tx(|s: &mut Studio, tx: &mut Tx| {
+                    if let Some(entry) = s.latest().cloned() {
+                        super::rewrite::open_menu(s, tx, entry, "rewrite-as".into());
+                    }
+                })
                 .child(
                     text(if working {
                         "Rewriting…"
@@ -713,99 +734,159 @@ fn last_take(s: &Studio, p: Ink) -> El {
                 )
                 .child(glyph(&icons::DOWN, 13.0, t.text_secondary)),
         );
+    }
+    let words = s.last_shown().unwrap_or_default();
+    // A long file is read in its own file, or in the history.
+    let long = words.chars().count() > LONG_TAKE;
+    let body = text(words)
+        .key("last-text")
+        .font(TextStyle::new(16.0, 420.0).lh(24.0))
+        .color(t.text)
+        .wrap()
+        .selectable(true);
     card(p, "last")
         .px(18.0)
         .pt(12.0)
         .pb(16.0)
         .gap(12.0)
         .child(header)
-        .child(
-            text(s.last_shown().unwrap_or_default())
-                .key("last-text")
-                .font(TextStyle::new(16.0, 420.0).lh(24.0))
-                .color(t.text)
-                .wrap()
-                .selectable(true),
+        .child(if long { body.max_lines(12) } else { body })
+        .children(
+            entry
+                .filter(|_| !working)
+                .and_then(|e| super::rewrite::under(s, p, e)),
         )
-        .children(failed.map(|why| {
-            text(why)
-                .key("rewrite-failed")
-                .font(type_::LABEL)
-                .color(amber(p))
-                .wrap()
-        }))
         .child(actions)
+        .children(file.and(entry).map(|e| save_row(s, p, e)))
 }
 
-/// The styles to write the last take in; without a rewrite, the page that
-/// sets one up.
-fn open_rewrite_menu(s: &mut Studio, tx: &mut Tx) {
-    if s.cfg.polish.backend.is_empty() {
-        s.go(Tab::Cleanup);
-        s.note = "Pick where the rewrite runs first".into();
-        return;
-    }
-    let options: Vec<(String, String)> = polish::STYLE_LABELS
+/// Characters. A take longer than this shows its first lines only.
+const LONG_TAKE: usize = 1600;
+
+/// The ways to save a file's words: id, name, and what each is for.
+const SAVE_AS: [(&str, &str, &str); 4] = [
+    ("txt", "Text", "The words as they show"),
+    ("md", "Markdown", "Paragraphs with their times"),
+    ("srt", "SRT", "Subtitles, for most players"),
+    ("vtt", "VTT", "Subtitles, for the web"),
+];
+
+/// A transcribed file: what to save its words as, and where.
+fn save_row(s: &Studio, p: Ink, entry: &history::Entry) -> El {
+    let t = p.t;
+    let path = entry.audio.clone().map(std::path::PathBuf::from);
+    let timed = path.is_some() && s.status.timed == path;
+    let says = SAVE_AS
         .iter()
-        .map(|l| (l.id.to_string(), l.name.to_string()))
-        .collect();
-    let current = s
-        .rewrite
-        .as_ref()
-        .filter(|_| s.show_rewrite)
-        .map_or("", |r| r.style);
-    tx.popup_menu(
-        PopupMenu::picker(options, current),
-        "rewrite-as",
-        |s: &mut Studio, picked, _| {
-            if let Some(l) = picked.and_then(polish::style_label) {
-                s.rewrite_last(l.id);
-            }
-        },
-    );
+        .find(|(id, ..)| *id == s.save_as)
+        .map_or("", |(_, _, says)| says);
+    // An online engine gave the words without their times.
+    let says = if timed || s.save_as == "txt" {
+        says.to_string()
+    } else {
+        format!("{says}. Transcribes the file again")
+    };
+    let busy = s.status.file.is_some();
+    let options = SAVE_AS.map(|(id, name, _)| (id, name));
+    let buttons = row().key("save-buttons").gap(space::S2).center_y();
+    let buttons = if busy {
+        buttons.child(quiet_button(p, "save-busy", "Save beside it"))
+    } else {
+        buttons
+            .child(button(p, "save-beside", "Save beside it", |s| s.save(None)))
+            .child(button_tx(
+                p,
+                "save-as",
+                "Save as…",
+                |s: &mut Studio, tx: &mut Tx| {
+                    let name = s.latest().and_then(|e| e.source_file()).unwrap_or_default();
+                    let stem = std::path::Path::new(&name)
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let options = rune::FileDialogOptions {
+                        title: "Save the transcript".into(),
+                        file_name: Some(format!("{stem}.{}", s.save_as)),
+                        ..Default::default()
+                    };
+                    tx.save_file(options, |s: &mut Studio, picked, _| match picked {
+                        Ok(Some(to)) => s.save(Some(to)),
+                        Ok(None) => {}
+                        Err(e) => s.note = e.to_string(),
+                    });
+                },
+            ))
+    };
+    col()
+        .key("file-save")
+        .w_full()
+        .pt(12.0)
+        .gap(10.0)
+        .border_sides([p.hair, 0.0, 0.0, 0.0], t.separator)
+        .child(
+            row()
+                .key("save-row")
+                .w_full()
+                .flex_wrap()
+                .gaps(space::S3, space::S2)
+                .center_y()
+                .child(segmented(p, "file-as", &options, s.save_as, |s, v| {
+                    if let Some((id, ..)) = SAVE_AS.iter().find(|(id, ..)| *id == v) {
+                        s.save_as = id;
+                    }
+                }))
+                .child(buttons),
+        )
+        .child(match &s.status.saved {
+            Some(saved) => saved_line(p, saved),
+            None => text(says)
+                .key("file-as-says")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap(),
+        })
+}
+
+/// "Saved as talk.srt", and the way to it.
+fn saved_line(p: Ink, saved: &std::path::Path) -> El {
+    let path = saved.to_path_buf();
+    row()
+        .key("file-saved")
+        .gap(7.0)
+        .center_y()
+        .child(glyph(&icons::CHECK, 14.0, green(p)))
+        .child(
+            text(format!("Saved as {}", wrat_core::media::file_name(saved)))
+                .key("saved-as")
+                .font(type_::LABEL)
+                .color(p.t.text)
+                .single_line()
+                .truncate()
+                .shrink(),
+        )
+        .child(small_button(p, "show-saved", "Show in Finder", move |_| {
+            super::meetings_page::reveal(&path)
+        }))
 }
 
 impl Studio {
-    /// The last take in the other style, once it is written.
-    pub(super) fn rewritten(&self) -> Option<&str> {
-        let r = self.rewrite.as_ref()?;
-        match &r.text {
-            Some(Ok(text)) if Some(r.of.as_str()) == self.latest() => Some(text),
-            _ => None,
-        }
-    }
-
-    /// Write the last take again in this style, from what was heard.
-    pub(super) fn rewrite_last(&mut self, style: &'static str) {
-        let (Some(me), Some(last)) = (self.me.clone(), self.latest().map(str::to_string)) else {
+    /// Save the last file's words, beside it or there.
+    fn save(&mut self, to: Option<std::path::PathBuf>) {
+        let Some((path, text)) = self
+            .latest()
+            .and_then(|e| Some((e.audio.clone()?.into(), self.entry_text(e).to_string())))
+        else {
             return;
         };
-        let heard = self.status.raw.clone().unwrap_or_else(|| last.clone());
-        let mut setup = polish::Setup::from_cfg(&self.cfg, None);
-        setup.style = style.to_string();
-        self.rewrite = Some(Rewrite {
-            style,
-            of: last.clone(),
-            text: None,
-        });
-        std::thread::spawn(move || {
-            let (text, warning) = polish::run(&heard, &setup);
-            me.update(move |s: &mut Studio, _| {
-                // Another take, or another style, since.
-                let Some(r) = s
-                    .rewrite
-                    .as_mut()
-                    .filter(|r| r.of == last && r.style == style)
-                else {
-                    return;
-                };
-                s.show_rewrite = warning.is_none();
-                r.text = Some(match warning {
-                    Some(why) => Err(why),
-                    None => Ok(text),
-                });
-            });
-        });
+        let Some(format) = Format::from_ext(self.save_as) else {
+            return;
+        };
+        self.send(Cmd::SaveFile(Save {
+            path,
+            text,
+            format,
+            to,
+        }));
     }
 }
 
