@@ -738,6 +738,7 @@ fn folder_buttons_are_where_you_look() {
         engine: "mlx".into(),
         model: String::new(),
         audio: Some("/nowhere/at all/talk.m4a".into()),
+        raw: None,
     }]);
     rt.state.research();
     rt.invalidate();
@@ -782,6 +783,7 @@ fn with_history(texts: &[&str]) -> Runtime<Studio> {
                 engine: "parakeet".into(),
                 model: String::new(),
                 audio: None,
+                raw: None,
             })
             .collect(),
     );
