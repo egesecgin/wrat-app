@@ -53,7 +53,7 @@ use wrat_core::segments::Format;
 use wrat_core::take::{self, FileJob, TakeDone, TakeJob, Timed};
 use wrat_core::{clipboard, history, notes, paste, polish};
 
-pub use meetings::{Ask, METER, Meetings, demo_meeting};
+pub use meetings::{Ask, KEPT, METER, Meetings, demo_meeting};
 
 /// Our own bundle id: dictating into wrat's own window isn't a thing.
 pub const BUNDLE_ID: &str = "dev.wrat.desk";
@@ -2582,7 +2582,8 @@ mod tests {
         s.handle(Cmd::Fired(Fired::Press(Some(hotkeys::MEETING))));
         assert_eq!(s.status.meetings.recording, None);
         ticks(&mut s, &|m| m.last.is_some());
-        assert!(s.status.meetings.last.as_ref().unwrap().is_err());
+        let why = s.status.meetings.last.clone().unwrap().unwrap_err();
+        assert!(why.ends_with(KEPT), "{why}");
         assert!(
             s.status.meetings.shows(),
             "a failure is said even if hidden"

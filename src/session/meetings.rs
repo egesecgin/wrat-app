@@ -134,6 +134,8 @@ pub const METER: (f32, f32) = (46.0, 4.0);
 /// looked at.
 const METER_FRAME: Duration = Duration::from_millis(66);
 const UNSEEN: Duration = Duration::from_millis(500);
+/// How the error of a meeting that could not be written up ends.
+pub const KEPT: &str = "The audio is kept.";
 /// How long the overlay says how a meeting ended.
 const NEWS: Duration = Duration::from_secs(6);
 
@@ -336,7 +338,8 @@ impl Session {
         for (i, how) in over.into_iter().rev() {
             self.board.jobs.remove(i);
             self.status.meetings.writing.remove(i);
-            self.meeting_over(how);
+            // Whatever went wrong, it can be written up again.
+            self.meeting_over(how.map_err(|e| format!("{}. {KEPT}", e.trim_end_matches('.'))));
         }
         if self
             .board
