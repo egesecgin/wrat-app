@@ -1515,8 +1515,8 @@ pub fn preview_theme(spec: &str) -> (String, Vec<String>) {
 /// Files dropped on the capsule or the display are transcribed, as they are
 /// on the main window.
 fn droppable(root: El) -> El {
-    // A scripted run (`WRAT_STAND_IN`) says where on the desktop it is.
-    let root = if crate::session::stand_in_words().is_some() {
+    // A scripted run says where on the desktop it is.
+    let root = if crate::session::scripted() {
         root.on_screen_layout(|c: &mut Capsule, r| {
             eprintln!("capsule: on screen at {:?}, {}", r.map(f32::round), c.mode)
         })

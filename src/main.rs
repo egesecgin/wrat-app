@@ -5,6 +5,7 @@
 mod capsule;
 mod icon;
 mod place;
+mod script;
 mod session;
 mod sheet;
 mod spoken;
@@ -95,7 +96,7 @@ fn locate(
         place::displays(),
         place::pointer().map(|(x, y)| (x.round(), y.round()))
     );
-    if session::stand_in_words().is_some() {
+    if session::scripted() {
         eprintln!("{said}");
     }
     overlay.set_display(display);
@@ -434,7 +435,7 @@ fn run() {
         let (overlay, open) = (sheet_overlay.clone(), sheet_open.clone());
         Arc::new(move |on: bool| {
             use std::sync::atomic::Ordering;
-            let said = session::stand_in_words().is_some();
+            let said = session::scripted();
             if !on {
                 if open.swap(false, Ordering::SeqCst) {
                     overlay.fade_out(Duration::from_millis(120));
@@ -711,7 +712,7 @@ fn run() {
             publish: {
                 let (main, overlay, shown, sync) =
                     (main.clone(), overlay.clone(), shown.clone(), sync.clone());
-                let said = session::stand_in_words().is_some();
+                let said = session::scripted();
                 let turn = Arc::new(AtomicU64::new(0));
                 Box::new(move |status: Status| {
                     if said {
@@ -719,6 +720,9 @@ fn run() {
                             "stand-in: {:?}, style {:?}, marked {}, last {:?}",
                             status.phase, status.style, status.marked, status.last
                         );
+                        if status.meetings != Default::default() {
+                            eprintln!("stand-in: {:?}", status.meetings);
+                        }
                     }
                     let mut stays = true;
                     if let Ok(mut s) = shown.lock() {
@@ -829,7 +833,8 @@ fn run() {
             s.listen();
             // Something wrat needs is not allowed: say so now, with the way
             // to fix it in front, rather than when a take quietly fails.
-            if !first_run && !s.access_missing().is_empty() {
+            // A scripted run takes nothing from the app in front.
+            if !first_run && session::script().is_none() && !s.access_missing().is_empty() {
                 s.tab = studio::Tab::Access;
                 open_main();
             }
@@ -1038,6 +1043,9 @@ fn run() {
             let _ = tx.send(Cmd::Quit);
             main.quit();
         });
+    }
+    if let Some(plan) = session::script() {
+        script::play(plan, tx.clone(), main.clone());
     }
     app.run();
     // Not reached when the app quits by itself, see `leave`.
