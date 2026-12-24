@@ -850,9 +850,14 @@ impl Session {
             Cmd::FilesTimed(paths, format) => self.queue_files(paths, Some(format)),
             Cmd::SaveFile(save) => self.save_file(save),
             Cmd::Retry => {
-                self.status.retry = None;
-                if let Some(ask) = self.failed.take() {
-                    self.queue(vec![ask]);
+                // Offered until it is on its way: the file may be on a disk
+                // that is not there right now.
+                if let Some(ask) = self.failed.clone()
+                    && self.queue(vec![ask])
+                {
+                    self.failed = None;
+                    self.status.retry = None;
+                    self.publish();
                 }
             }
             Cmd::CancelFiles => {
@@ -995,7 +1000,8 @@ impl Session {
     }
 
     /// Queue the files wrat can read; say in one line why the others are not.
-    fn queue(&mut self, asks: Vec<FileAsk>) {
+    /// True when none was refused.
+    fn queue(&mut self, asks: Vec<FileAsk>) -> bool {
         let mut refused = Vec::new();
         for ask in asks {
             match wrat_core::media::check_file(&ask.path) {
@@ -1003,6 +1009,7 @@ impl Session {
                 Err(why) => refused.push(why),
             }
         }
+        let all = refused.is_empty();
         self.status.file_problem = match refused.len() {
             0 => None,
             1 => refused.pop(),
@@ -1016,6 +1023,7 @@ impl Session {
             self.next_file();
         }
         self.publish();
+        all
     }
 
     /// Start the next file waiting, if any.
@@ -2900,6 +2908,28 @@ mod tests {
         settle_files(&mut s);
         assert_eq!(s.status.saved, Some("/tmp/talk.srt".into()));
         assert_eq!(s.status.file_percent, None);
+    }
+
+    /// The file cannot be read right now: "Try again" stays, and works once
+    /// it can.
+    #[test]
+    fn trying_again_stays_until_the_file_is_taken() {
+        let (mut s, _) = session();
+        s.run_file = words_of;
+        let wav = media("away.wav");
+        s.finished(Err(format!(
+            "dns error. Your recording is safe: {}",
+            wav.display()
+        )));
+        std::fs::remove_file(&wav).unwrap();
+        s.handle(Cmd::Retry);
+        assert!(s.status.file_problem.is_some());
+        assert_eq!(s.status.retry.as_deref(), Some("the last take"));
+        media("away.wav");
+        s.handle(Cmd::Retry);
+        assert_eq!(s.status.retry, None);
+        settle_files(&mut s);
+        assert_eq!(s.status.last.as_deref(), Some("words of away.wav"));
     }
 
     /// A meeting that cannot be written up is kept, and offered again. A take
