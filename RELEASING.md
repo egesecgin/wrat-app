@@ -44,7 +44,8 @@ the newest one, whatever `Cargo.lock` says.
   M1 and the Intel half for the oldest Mac with macOS 12, and
   `scripts/ci/baseline.sh check` reads the machine code for anything newer.
   Both are built for macOS 12.0: Rust's own default for Intel is older, and
-  with it the current Xcode makes an app that does not start.
+  with it the current Xcode makes an app that does not start. The check also
+  fails when a part of whisper.cpp was built for a newer macOS than that.
 - **The app itself.** `scripts/ci/check-bundle.sh` checks the version, the
   signature, both halves, and that Whistle is there and can be run. Then it
   starts each half, and dictates one sentence to Whistle with no window, no

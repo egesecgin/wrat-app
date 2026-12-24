@@ -19,6 +19,8 @@ env:
   # Fetch git dependencies (wrat-core) with the system git, so the token
   # below is used.
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  # The oldest macOS, as in build-universal.sh.
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
 
 jobs:
   check:
@@ -51,7 +53,7 @@ jobs:
         run: scripts/ci/baseline.sh flags aarch64-apple-darwin >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
-          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST GGML"
+          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST GGML MACOSX"
       # The checks do not depend on each other: one failing still runs the
       # rest, so a run says everything that is wrong.
       - name: fmt

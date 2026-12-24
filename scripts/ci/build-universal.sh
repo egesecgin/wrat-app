@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The binary for other people's Macs: both halves, each built for the oldest
-# processor it is meant for (see baseline.sh) and checked, joined in one file.
+# processor and macOS it is meant for (see baseline.sh) and checked, joined in
+# one file.
 #
 #   scripts/ci/build-universal.sh [cargo build arguments]
 #
@@ -38,9 +39,11 @@ mkdir -p "$build"
 printf '%s\n' "$flags" > "$build/flags"
 
 for target in "${halves[@]}"; do
-  # shellcheck disable=SC2046 # One setting a line, none with spaces.
-  env $(scripts/ci/baseline.sh flags "$target") \
+  settings=$(scripts/ci/baseline.sh flags "$target")
+  (
+    while IFS= read -r setting; do export "${setting?}"; done <<< "$settings"
     cargo build --release --target "$target" --target-dir "$build" "$@"
+  )
   scripts/ci/baseline.sh check "$target" "$build/$target"
 done
 lipo -create -output "$out/wrat-app" \
