@@ -303,6 +303,26 @@ fn snap(at: f32, len: f32, span: [f32; 2], inset: f32) -> f32 {
         .unwrap_or(at)
 }
 
+/// Where something of `size` goes in the place of `r`: against the same edges
+/// of the display, or in the middle if that is where `r` is.
+pub fn instead_of(r: Rect, size: (f32, f32), displays: &[Rect]) -> Rect {
+    let d = display_of(r, displays).unwrap_or(r);
+    let along = |at: f32, long: f32, from: f32, room: f32, new: f32| {
+        let share = if room > long {
+            ((at - from) / (room - long)).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        (at + share * (long - new)).round()
+    };
+    [
+        along(r[0], r[2], d[0], d[2], size.0),
+        along(r[1], r[3], d[1], d[3], size.1),
+        size.0,
+        size.1,
+    ]
+}
+
 /// The display holding most of `r`, else the nearest one.
 pub fn display_of(r: Rect, displays: &[Rect]) -> Option<Rect> {
     let overlap = |d: &Rect| {
@@ -437,6 +457,19 @@ mod tests {
 
     const LAPTOP: Rect = [0.0, 0.0, 1512.0, 982.0];
     const MONITOR: Rect = [1512.0, -100.0, 1920.0, 1080.0];
+
+    #[test]
+    fn something_smaller_keeps_to_the_same_edges() {
+        let d = [[0.0, 0.0, 1500.0, 900.0]];
+        let small = (140.0, 34.0);
+        let at = |r| instead_of(r, small, &d);
+        assert_eq!(at([960.0, 0.0, 540.0, 380.0]), [1360.0, 0.0, 140.0, 34.0]);
+        assert_eq!(at([0.0, 520.0, 540.0, 380.0]), [0.0, 866.0, 140.0, 34.0]);
+        assert_eq!(
+            at([480.0, 260.0, 540.0, 380.0]),
+            [680.0, 433.0, 140.0, 34.0]
+        );
+    }
 
     #[test]
     fn a_press_near_an_edge_resizes_and_the_middle_moves() {

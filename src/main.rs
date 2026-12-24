@@ -59,10 +59,37 @@ fn whereabouts(desk: &Desk) -> (OverlayPlacement, DisplayTarget, (f32, f32)) {
 }
 
 /// Put what a take shows where `desk` says, at its size, and tell the
-/// capsule and the session how big it is now.
+/// capsule and the session how big it is now. For a meeting, `meeting` points
+/// big, it goes in the same place and the size of a take is left alone.
 /// Says where it went, for the log.
-fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk) -> String {
-    let (placement, display, size) = whereabouts(desk);
+fn locate(
+    overlay: &OverlayHandle<Capsule>,
+    tx: &mpsc::Sender<Cmd>,
+    desk: &Desk,
+    meeting: Option<(f32, f32)>,
+) -> String {
+    let (mut placement, display, mut size) = whereabouts(desk);
+    if let Some(small) = meeting {
+        size = small;
+        placement = match placement {
+            OverlayPlacement::Rect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let [x, y, width, height] =
+                    place::instead_of([x, y, width, height], small, &place::displays());
+                OverlayPlacement::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                }
+            }
+            edge => edge,
+        };
+    }
     let said = format!(
         "placed: {placement:?} on {display:?}; displays {:?}, pointer {:?}",
         place::displays(),
@@ -74,6 +101,9 @@ fn locate(overlay: &OverlayHandle<Capsule>, tx: &mpsc::Sender<Cmd>, desk: &Desk)
     overlay.set_display(display);
     overlay.resize(size);
     overlay.set_placement(Some(placement));
+    if meeting.is_some() {
+        return said;
+    }
     let stage = desk.mode == "stage";
     let fit = (!stage && size != capsule_size(&desk.size)).then_some(size);
     overlay.update(move |c: &mut Capsule, _| {
@@ -144,6 +174,10 @@ struct Shown {
     /// Unlocked for positioning/resizing (onboarding or user toggle): kept on
     /// screen until locked again.
     adjusting: bool,
+    /// Points. How big a meeting is shown, when there is one to show.
+    meeting: Option<(f32, f32)>,
+    /// What it was last put in place for, as `form` says it.
+    placed: Option<(f32, f32)>,
 }
 
 impl Shown {
@@ -165,8 +199,15 @@ impl Shown {
     fn wanted(&self, now: std::time::Instant) -> bool {
         self.active
             || self.adjusting
+            || self.meeting.is_some()
             || self.peek.is_some_and(|until| now < until)
             || (self.desk.mode != "stage" && self.desk.show == "always")
+    }
+
+    /// The size of the meeting it shows, if that is what it shows: a take
+    /// comes first.
+    fn form(&self) -> Option<(f32, f32)> {
+        self.meeting.filter(|_| !self.active && !self.adjusting)
     }
 
     /// A take is in some state other than idle, or not.
@@ -449,6 +490,8 @@ fn run() {
         started: false,
         peek: None,
         adjusting: false,
+        meeting: None,
+        placed: None,
     }));
     // One place decides whether the capsule is on screen: while a take is in
     // any state but idle, or always if you asked for the idle pill.
@@ -457,26 +500,34 @@ fn run() {
         move || {
             let Ok(mut s) = shown.lock() else { return };
             let started = s.started;
-            if let Some(want) = s.next(std::time::Instant::now()) {
-                if want {
-                    // The pointer may be on another display by now, or the
-                    // displays may have changed since it was dragged.
-                    let said = locate(&overlay, &tx, &s.desk);
-                    overlay.fade_in(Duration::from_millis(140));
-                    // Whether it made it: Rune knows a moment later.
-                    let overlay = overlay.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(400));
-                        capsule_log(&format!(
-                            "show{}: {said}; {:?} {}",
-                            if started { " for a take" } else { "" },
-                            overlay.availability(),
-                            overlay.failure().unwrap_or_default()
-                        ));
-                    });
-                } else {
-                    overlay.fade_out(FADE_OUT);
+            let form = s.form();
+            let Some(want) = s.next(std::time::Instant::now()) else {
+                // A take gives way to a meeting, or the other way round.
+                if s.visible && s.placed != form {
+                    s.placed = form;
+                    locate(&overlay, &tx, &s.desk, form);
                 }
+                return;
+            };
+            if want {
+                s.placed = form;
+                // The pointer may be on another display by now, or the
+                // displays may have changed since it was dragged.
+                let said = locate(&overlay, &tx, &s.desk, form);
+                overlay.fade_in(Duration::from_millis(140));
+                // Whether it made it: Rune knows a moment later.
+                let overlay = overlay.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    capsule_log(&format!(
+                        "show{}: {said}; {:?} {}",
+                        if started { " for a take" } else { "" },
+                        overlay.availability(),
+                        overlay.failure().unwrap_or_default()
+                    ));
+                });
+            } else {
+                overlay.fade_out(FADE_OUT);
             }
         }
     };
@@ -525,8 +576,10 @@ fn run() {
             main.clone(),
         );
         Arc::new(move |cfg: &Config| {
+            let mut form = None;
             let moved = match shown.lock() {
                 Ok(mut s) => {
+                    form = s.form();
                     let (a, b) = (&s.desk, &cfg.desk);
                     let moved = a.edge != b.edge
                         || a.align != b.align
@@ -543,7 +596,7 @@ fn run() {
                 }
                 Err(_) => false,
             };
-            locate(&overlay, &tx, &cfg.desk);
+            locate(&overlay, &tx, &cfg.desk, form);
             overlay.set_exclude_from_capture(cfg.desk.private);
             let (desk, theme, hint_text) = (cfg.desk.clone(), cfg.theme.clone(), hint(cfg));
             // The menu-bar item names the main shortcut too.
@@ -646,7 +699,7 @@ fn run() {
             Moved::Done(Some(r)) => main.update(move |s: &mut Studio, _| s.dragged_to(r)),
             Moved::Done(None) => {
                 if let Ok(s) = shown.lock() {
-                    locate(&overlay, &tx, &s.desk);
+                    locate(&overlay, &tx, &s.desk, None);
                 }
             }
         })
@@ -670,14 +723,22 @@ fn run() {
                     let mut stays = true;
                     if let Ok(mut s) = shown.lock() {
                         s.set_active(status.phase != Phase::Idle);
+                        s.meeting = status.meetings.size();
                         stays = s.wanted(std::time::Instant::now());
                     }
                     let for_capsule = status.clone();
                     let now = turn.fetch_add(1, Ordering::SeqCst) + 1;
                     if stays {
                         overlay.update(move |c: &mut Capsule, tx| {
+                            let before = c.meeting().is_some();
                             c.set_status(for_capsule);
-                            tx.animated();
+                            // The window changes its size with it: a take and
+                            // a meeting are never seen half and half.
+                            if c.meeting().is_some() == before {
+                                tx.animated();
+                            } else {
+                                tx.instant();
+                            }
                         });
                     } else {
                         // It is on its way out: it leaves as it was, and is
@@ -1246,7 +1307,8 @@ fn preview_at() -> Option<f32> {
 /// The parts of a preview the capsule and the display share: the style, and
 /// the flags `locked` (hands-free), `marked` (by the clean key), `words`
 /// (heard as you talk), `split` (mic and system audio), `warned` (it could
-/// not paste), `notice` and `named` (the pointer on where it goes).
+/// not paste), `notice`, `named` (the pointer on where it goes) and `note`.
+/// Those of a meeting, for an idle one: see `session::demo_meeting`.
 fn preview_take(c: &mut Capsule, view: &str, style: &str, flags: &[&str]) {
     let has = |flag: &str| flags.contains(&flag);
     c.status.style = (!style.is_empty()).then(|| style.to_string());
@@ -1258,6 +1320,10 @@ fn preview_take(c: &mut Capsule, view: &str, style: &str, flags: &[&str]) {
         .then(|| "Waiting for system audio. If macOS is asking, allow Wrat Audio.".into());
     c.named = has("named").then_some("destination");
     c.status.last = Some(spoken::SAMPLE.into());
+    c.status.note = has("note");
+    c.status.noted =
+        (has("note") && c.status.phase == Phase::Done { pasted: false }).then(|| "Notes.md".into());
+    session::demo_meeting(&mut c.status.meetings, flags);
     let status = c.status.clone();
     // As if it had just come to this state.
     c.status.phase = Phase::Idle;
@@ -1282,6 +1348,10 @@ fn preview_take(c: &mut Capsule, view: &str, style: &str, flags: &[&str]) {
     c.pointer = || None;
     c.screens = || vec![[0.0, 0.0, 1512.0, 982.0]];
     c.mover = Some(Arc::new(|m| eprintln!("capsule: {m:?}")));
+    // The same for what is picked from its menu.
+    let (tx, rx) = mpsc::channel::<Cmd>();
+    std::thread::spawn(move || rx.iter().for_each(|cmd| eprintln!("capsule: {cmd:?}")));
+    c.tx = Some(tx);
 }
 
 /// Seconds. When each part of a played take ends: talking, transcribing,
@@ -1674,6 +1744,8 @@ mod tests {
                 started: false,
                 peek: None,
                 adjusting: false,
+                meeting: None,
+                placed: None,
             };
             let always = show == "always";
             assert_eq!(

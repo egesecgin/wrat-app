@@ -7,7 +7,8 @@
 
 use crate::place::{self, Grip, Rect};
 use crate::session::{
-    Cmd, Phase, Status, capsule_graph, capsule_size, display_frame, display_size, graph_of,
+    Ask, Cmd, METER, Phase, Status, capsule_graph, capsule_size, display_frame, display_size,
+    graph_of,
 };
 use crate::spoken::{self, Setting, Spoken};
 use rune::tok::TextStyle;
@@ -114,13 +115,21 @@ impl Capsule {
             self.spoken = Spoken::default();
         }
         if matches!(status.phase, Phase::Done { .. }) {
-            if self.status.phase != status.phase {
+            if self.status.phase != status.phase || self.status.last != status.last {
                 self.finished = Spoken::of(status.last.as_deref().unwrap_or_default());
             }
         } else {
             self.finished = Spoken::default();
         }
         self.status = status;
+    }
+
+    /// Points. It shows a meeting rather than a take, and how big.
+    pub fn meeting(&self) -> Option<(f32, f32)> {
+        if self.status.phase != Phase::Idle || self.adjusting {
+            return None;
+        }
+        self.status.meetings.size()
     }
 
     /// The words of the take so far. Says whether that is news.
@@ -391,7 +400,9 @@ icon!(
 
 pub fn view(c: &Capsule, cx: &mut Cx<Capsule>) -> El {
     let look = Look::of(c, cx.is_reduced_motion());
-    let shape = if c.mode == "stage" {
+    let shape = if let Some(size) = c.meeting() {
+        meeting(c, &look, size)
+    } else if c.mode == "stage" {
         display(c, &look)
     } else {
         pill(c, &look)
@@ -417,12 +428,20 @@ fn spoken_label(c: &Capsule) -> String {
             let (what, todo) = explain(why);
             format!("{what} {todo}").trim().to_string()
         }
+        Phase::Idle if c.meeting().is_some() => match meeting_line(c) {
+            Some((_, said, more)) => format!("{said}. {more}").trim().to_string(),
+            None if paused(c) => "Meeting paused".into(),
+            None => "Recording a meeting".into(),
+        },
         Phase::Idle => "wrat".into(),
     }
 }
 
-/// Where the words went: "Pasted into Notes", "Copied".
+/// Where the words went: "Pasted into Notes", "Added to Notes.md", "Copied".
 fn went(s: &Status) -> String {
+    if let Some(file) = &s.noted {
+        return format!("Added to {file}");
+    }
     match (&s.phase, &s.into) {
         (Phase::Done { pasted: true }, Some(app)) => format!("Pasted into {app}"),
         (Phase::Done { pasted: true }, None) => "Pasted".into(),
@@ -901,7 +920,12 @@ fn settled(c: &Capsule, px: f32, room: f32, brief: bool) -> El {
                 text(if brief {
                     explain(why).0.trim_end_matches('.').to_string()
                 } else {
-                    "Nothing pasted".into()
+                    if s.note {
+                        "Nothing added"
+                    } else {
+                        "Nothing pasted"
+                    }
+                    .into()
                 })
                 .key("went")
                 .font(words)
@@ -1182,6 +1206,7 @@ fn status_line(c: &Capsule, look: &Look, w: f32, size: Sizes) -> El {
                 } else {
                     "Transcribing"
                 }),
+                Phase::Recording if s.note => Some("Note"),
                 _ => None,
             };
             let left = 7.0 + 8.0 + px * 2.6 + if label.is_some() { px * 7.0 } else { 0.0 };
@@ -1213,6 +1238,144 @@ fn status_line(c: &Capsule, look: &Look, w: f32, size: Sizes) -> El {
         .size(room, size.line)
 }
 
+// ── a meeting ───────────────────────────────────────────────────────────────
+
+fn paused(c: &Capsule) -> bool {
+    let recording = &c.status.meetings.recording;
+    recording.as_ref().is_some_and(|r| r.paused)
+}
+
+/// What the overlay says about meetings when it is more than the clock: an
+/// icon, a few words and a quieter rest.
+fn meeting_line(c: &Capsule) -> Option<(Glyph, String, String)> {
+    let m = &c.status.meetings;
+    if m.news {
+        return Some(match m.last.as_ref()? {
+            Ok(done) => {
+                let file = wrat_core::media::file_name(&done.path);
+                match &done.warning {
+                    Some(why) => (
+                        Some((&WARN, AMBER())),
+                        format!("Saved {file}"),
+                        explain(why).0,
+                    ),
+                    None => (Some((&TICK, GREEN())), "Meeting saved".into(), file),
+                }
+            }
+            Err(why) => {
+                let (what, todo) = explain(why);
+                (Some((&WARN, AMBER())), what, todo)
+            }
+        });
+    }
+    if let Some(r) = &m.recording {
+        let (what, todo) = explain(r.problem.as_ref()?);
+        return Some((Some((&WARN, AMBER())), what, todo));
+    }
+    let job = m.writing.first()?;
+    Some(if job.summarising {
+        (None, "Writing the summary".into(), String::new())
+    } else {
+        (None, "Writing it up".into(), format!("{}%", job.percent))
+    })
+}
+
+type Glyph = Option<(&'static Icon, Color)>;
+
+/// A meeting being recorded, small: the clock and how loud you and the others
+/// are. Then how far writing it up has come, and where it was saved.
+fn meeting(c: &Capsule, look: &Look, (w, h): (f32, f32)) -> El {
+    let m = &c.status.meetings;
+    let base = el()
+        .key("meeting")
+        .size(w, h)
+        .radius(h.min(38.0) / 2.0)
+        .fill(look.card.alpha(0.96))
+        .label(spoken_label(c));
+    let inner = match meeting_line(c) {
+        Some((glyph, said, more)) => {
+            let tall = h > 40.0;
+            let head = text(said)
+                .key("said")
+                .font(TextStyle::new(12.5, 550.0))
+                .color(INK.alpha(0.95))
+                .single_line()
+                .truncate();
+            let rest = (!more.is_empty()).then(|| {
+                text(more)
+                    .key("more")
+                    .font(TextStyle::new(12.0, 500.0).features("'tnum' 1"))
+                    .color(INK.alpha(QUIET))
+                    .single_line()
+                    .truncate()
+            });
+            let words = if tall {
+                col().gap(2.0).child(head).children(rest)
+            } else {
+                row()
+                    .center_y()
+                    .justify_between()
+                    .gap(8.0)
+                    .child(head)
+                    .children(rest)
+            };
+            row()
+                .key("line")
+                .center_y()
+                .gap(9.0)
+                .children(glyph.map(|(g, tint)| icon(g, 15.0).key("glyph").color(tint)))
+                .child(words.key("words").grow(1.0).min_w(0.0))
+        }
+        None => {
+            let still = paused(c);
+            let bars = m
+                .meters
+                .levels
+                .iter()
+                .enumerate()
+                .fold(col().key("levels").gap(4.0), |bars, (i, level)| {
+                    bars.child(
+                        el().key(["you", "others"][i])
+                            .size(METER.0, METER.1)
+                            .pixels(level),
+                    )
+                })
+                .opacity(if still { 0.4 } else { 1.0 });
+            row()
+                .key("line")
+                .center_y()
+                .justify_between()
+                .child(
+                    text("0:00")
+                        .key("clock")
+                        .live_text(&m.meters.clock)
+                        .w(56.0)
+                        .font(TextStyle::new(13.0, 550.0).features("'tnum' 1"))
+                        .color(INK.alpha(if still { 0.5 } else { 0.95 })),
+                )
+                .child(bars)
+        }
+    };
+    base.child(inner.absolute(16.0, 0.0).size(w - 32.0, h))
+        .child(rim(c, look, w, h, h.min(38.0) / 2.0))
+}
+
+/// The right-click menu while a meeting has the overlay.
+fn meeting_menu(c: &Capsule) -> PopupMenu {
+    let recording = c.status.meetings.recording.is_some();
+    let (id, name) = if paused(c) {
+        ("resume", "Resume recording")
+    } else {
+        ("pause", "Pause recording")
+    };
+    PopupMenu::new()
+        .item(PopupItem::new("finish", "Finish the meeting").enabled(recording))
+        .item(PopupItem::new(id, name).enabled(recording))
+        .separator()
+        .item(PopupItem::new("hide", "Hide until the next meeting"))
+        .item(PopupItem::new("open", "Open wrat"))
+}
+
 /// What a drag and a right-click do, the same on the capsule and the display.
 /// A drag moves it (or, from an edge or corner, resizes it) only when unlocked
 /// (`adjusting`). Clicking does not start or stop a take — transcription is
@@ -1234,6 +1397,24 @@ fn interactive(el: El) -> El {
         c.hover = place::grip_at(p.x, p.y, w, h);
     })
     .on_secondary_press(|c: &mut Capsule, press, tx: &mut Tx| {
+        if c.meeting().is_some() {
+            return tx.popup_menu(
+                meeting_menu(c),
+                press,
+                |c: &mut Capsule, picked, _| match picked {
+                    Some("finish") => c.send(Cmd::Meeting(Ask::Finish)),
+                    Some("pause") => c.send(Cmd::Meeting(Ask::Pause)),
+                    Some("resume") => c.send(Cmd::Meeting(Ask::Resume)),
+                    Some("hide") => c.send(Cmd::Meeting(Ask::Hide(true))),
+                    Some("open") => {
+                        if let Some(open) = &c.open_main {
+                            open();
+                        }
+                    }
+                    _ => {}
+                },
+            );
+        }
         let recording = c.status.phase == Phase::Recording;
         let display = c.mode == "stage";
         let menu = PopupMenu::new()
