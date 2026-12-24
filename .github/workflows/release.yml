@@ -59,15 +59,11 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup component add llvm-tools
+      # Each half for the oldest processor it is meant for, and checked.
+      # --locked: with the wrat-core that scripts/release.sh wrote down.
       - name: Build (Apple silicon and Intel, one universal binary)
-        run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
-          mkdir -p target/universal
-          lipo -create -output target/universal/wrat-app \
-            target/aarch64-apple-darwin/release/wrat-app \
-            target/x86_64-apple-darwin/release/wrat-app
-          lipo -info target/universal/wrat-app
+        run: scripts/ci/build-universal.sh --locked
       - name: Signing certificate
         id: cert
         env:

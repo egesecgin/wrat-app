@@ -10,8 +10,12 @@
 #   ./bundle.sh --install  build, then copy to ~/Applications/Wrat.app (the
 #                          terminal app's launcher, "Wrat Terminal.app", is
 #                          separate and stays)
-#   ./bundle.sh --dmg      build, then make target/bundle/Wrat.dmg: a window
+#   ./bundle.sh --dmg      build for other people's Macs, Apple silicon and
+#                          Intel, then make target/bundle/Wrat.dmg: a window
 #                          with the app and Applications to drag it onto
+#
+# Only --dmg makes an app to give away. The others build for the processor of
+# this Mac, and on an older one that app can stop with an illegal instruction.
 #
 # Signing: ad hoc unless you say otherwise.
 #   WRAT_SIGN_ID=<name or hash>  sign with that code-signing identity
@@ -31,6 +35,10 @@ cd "$(dirname "$0")"
 
 if [ -n "${WRAT_BINARY:-}" ]; then
     BINARY=$WRAT_BINARY
+elif [ "${1:-}" = "--dmg" ]; then
+    # shellcheck disable=SC2086 # WRAT_CARGO_ARGS is a list of arguments.
+    scripts/ci/build-universal.sh ${WRAT_CARGO_ARGS:-}
+    BINARY=target/universal/wrat-app
 else
     # shellcheck disable=SC2086 # WRAT_CARGO_ARGS is a list of arguments.
     cargo build --release ${WRAT_CARGO_ARGS:-}
