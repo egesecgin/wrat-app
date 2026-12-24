@@ -39,6 +39,10 @@
 //! * `status.note`: the take goes to the notes; `status.noted` is the file's
 //!   name once it is there.
 //!
+//! A press while the last take is being transcribed starts the next one. The
+//! phase is then `Recording` again, and the last take's words wait: they are
+//! pasted once this one stops, in the order the takes were spoken.
+//!
 //! A take during a meeting works: each has inputs of its own. What is
 //! dictated is then also in the meeting, as "You".
 
@@ -364,6 +368,13 @@ fn grab_selection() -> Result<Option<(String, Option<String>)>, String> {
 pub const EDIT_NEEDS_REWRITE: &str =
     "Edit selection needs an AI rewrite: choose one under Post-processing";
 
+/// What it says while the last take is still on its way.
+pub const EDIT_WAITS: &str =
+    "The last take is still being transcribed. Edit the selection once it is pasted";
+
+/// The longest between the two halves of a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+
 /// How long the edited text stays on the clipboard for the paste to land
 /// before what was there comes back.
 const GIVE_BACK_AFTER: Duration = Duration::from_millis(700);
@@ -499,6 +510,34 @@ fn segments_of(srt: &str) -> Vec<Segment> {
         .collect()
 }
 
+/// A take that has been recorded, on its way to its words and then to its turn
+/// to be pasted. What a take needs is kept with it: another may be recorded
+/// meanwhile.
+struct Sent {
+    /// Until it begins. One at a time, so two do not share the engine.
+    job: Option<TakeJob>,
+    rx: Option<Receiver<Result<TakeDone, String>>>,
+    /// How far the job has got (transcribing or polishing), set by the job.
+    progress: Arc<AtomicU8>,
+    words: Option<Result<TakeDone, String>>,
+    kept: Option<PathBuf>,
+    front: Option<String>,
+    front_name: Option<Receiver<String>>,
+    command: bool,
+    note: bool,
+    give_back: Option<Lent>,
+    /// The status while it was recorded: where it goes, its style and so on.
+    status: Status,
+}
+
+impl Sent {
+    fn phase(&self) -> Phase {
+        Phase::Transcribing {
+            polishing: self.progress.load(Ordering::Relaxed) == take::STAGE_POLISHING,
+        }
+    }
+}
+
 struct Session {
     out: Outputs,
     cfg: Config,
@@ -516,10 +555,13 @@ struct Session {
     command: bool,
     /// The take is added to the notes instead of being pasted.
     note: bool,
-    job: Option<Receiver<Result<TakeDone, String>>>,
-    /// How far the job has got (transcribing or polishing), set by the job.
-    progress: Arc<AtomicU8>,
     kept: Option<std::path::PathBuf>,
+    /// Takes that are recorded and not pasted yet, in the order they were
+    /// spoken.
+    sent: VecDeque<Sent>,
+    /// When the last one was pasted, and when the last one stopped.
+    pasted_at: Option<Instant>,
+    stopped_at: Option<Instant>,
     /// When the capsule should stop showing "copied" or an error.
     settle_at: Option<Instant>,
     take_started: Instant,
@@ -656,9 +698,10 @@ impl Session {
             front: None,
             command: false,
             note: false,
-            job: None,
-            progress: Arc::new(AtomicU8::new(0)),
             kept: None,
+            sent: VecDeque::new(),
+            pasted_at: None,
+            stopped_at: None,
             settle_at: None,
             take_started: Instant::now(),
             last_checkpoint: Instant::now(),
@@ -771,7 +814,7 @@ impl Session {
                 })
             } else if self.preview && !self.preview_still {
                 Some(PREVIEW_FRAME)
-            } else if self.job.is_some() || self.file.is_some() || self.settle_at.is_some() {
+            } else if !self.sent.is_empty() || self.file.is_some() || self.settle_at.is_some() {
                 Some(Duration::from_millis(50))
             } else {
                 None
@@ -910,7 +953,7 @@ impl Session {
             }
             self.selection = None;
             self.give_back_clipboard();
-            self.set_phase(Phase::Idle);
+            self.rest();
         }
     }
 
@@ -997,8 +1040,13 @@ impl Session {
                     self.stop();
                 }
             }
-            // Let it finish; a second take can wait two seconds.
-            Phase::Transcribing { .. } => {}
+            // The second half of a double click on Stop.
+            Phase::Transcribing { .. }
+                if !key
+                    && self
+                        .stopped_at
+                        .is_some_and(|at| at.elapsed() < DOUBLE_CLICK) => {}
+            // The last take may still be on its way: it waits its turn.
             _ => self.start(source),
         }
     }
@@ -1243,6 +1291,35 @@ impl Session {
         (self.out.publish)(self.status.clone());
     }
 
+    /// Nothing is being recorded or said: idle, or back to the take that is
+    /// still being transcribed.
+    fn rest(&mut self) {
+        let Some(sent) = self.sent.front() else {
+            return self.set_phase(Phase::Idle);
+        };
+        let phase = sent.phase();
+        self.status_of(&sent.status.clone());
+        self.set_phase(phase);
+    }
+
+    /// The status speaks of the take that had this one while it was recorded.
+    fn status_of(&mut self, take: &Status) {
+        self.status = Status {
+            source: take.source,
+            device: take.device.clone(),
+            seconds: take.seconds,
+            style: take.style.clone(),
+            destination: take.destination.clone(),
+            marked: take.marked,
+            note: take.note,
+            warning: take.warning.clone(),
+            into: None,
+            noted: None,
+            scratched: false,
+            ..std::mem::take(&mut self.status)
+        };
+    }
+
     fn set_phase(&mut self, phase: Phase) {
         self.settle_at = match &phase {
             Phase::Done { .. } => Some(Instant::now() + Duration::from_millis(1700)),
@@ -1273,6 +1350,11 @@ impl Session {
         }
         self.done_fx = None;
         self.latch.reset();
+        if pinned == Some("command") && !self.sent.is_empty() {
+            // The words on their way would be pasted over the selection.
+            self.cue("Basso");
+            return self.set_phase(Phase::Failed(EDIT_WAITS.into()));
+        }
         self.command = pinned == Some("command");
         self.note = pinned == Some(hotkeys::NOTE);
         let source = match pinned {
@@ -1422,7 +1504,7 @@ impl Session {
             // Nothing is recording after all: don't stay saying it is.
             if self.status.phase == Phase::Recording {
                 self.wav = None;
-                self.set_phase(Phase::Idle);
+                self.rest();
             }
             return;
         };
@@ -1452,7 +1534,7 @@ impl Session {
             let _ = std::fs::remove_file(&wav);
             self.give_back_clipboard();
             // A slipped finger, not a failed dictation: just go away.
-            return self.set_phase(Phase::Idle);
+            return self.rest();
         }
         self.status.seconds = seconds;
         self.settle_display = Some(Instant::now() + SETTLE);
@@ -1460,16 +1542,93 @@ impl Session {
         job.selection = self.selection.take();
         // Clean mode "On a key": cleaned when the key was pressed during it.
         job.clean = polish::cleans(&self.cfg, self.status.marked);
-        self.kept = job.archive.clone();
-        let progress = self.progress.clone();
-        progress.store(take::STAGE_TRANSCRIBING, Ordering::Relaxed);
+        self.stopped_at = Some(Instant::now());
+        self.sent.push_back(Sent {
+            kept: job.archive.clone(),
+            job: Some(job),
+            rx: None,
+            progress: Arc::new(AtomicU8::new(take::STAGE_TRANSCRIBING)),
+            words: None,
+            front: self.front.take(),
+            front_name: self.front_name.take(),
+            command: std::mem::take(&mut self.command),
+            note: self.note,
+            give_back: self.give_back.take(),
+            status: self.status.clone(),
+        });
+        self.begin_next();
+        self.rest();
+    }
+
+    /// Transcribe the next take, unless one is being transcribed.
+    fn begin_next(&mut self) {
+        if self.sent.iter().any(|s| s.rx.is_some()) {
+            return;
+        }
+        let Some(sent) = self.sent.iter_mut().find(|s| s.job.is_some()) else {
+            return;
+        };
+        let Some(job) = sent.job.take() else { return };
         let (tx, rx) = mpsc::channel();
-        let run = self.run_take;
+        let (run, progress) = (self.run_take, sent.progress.clone());
         std::thread::spawn(move || {
             let _ = tx.send(run(job, &progress));
         });
-        self.job = Some(rx);
-        self.set_phase(Phase::Transcribing { polishing: false });
+        sent.rx = Some(rx);
+    }
+
+    /// Follow the takes on their way: the words as they come, and the oldest
+    /// into its app.
+    fn tick_sent(&mut self) {
+        for sent in &mut self.sent {
+            let Some(rx) = &sent.rx else { continue };
+            sent.words = match rx.try_recv() {
+                Ok(words) => Some(words),
+                Err(mpsc::TryRecvError::Empty) => continue,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("the transcription stopped unexpectedly".into()))
+                }
+            };
+            sent.rx = None;
+        }
+        self.begin_next();
+        let Some(first) = self.sent.front() else {
+            return;
+        };
+        if first.words.is_none() {
+            let phase = first.phase();
+            if matches!(self.status.phase, Phase::Transcribing { .. }) && self.status.phase != phase
+            {
+                self.status.phase = phase;
+                self.publish();
+            }
+            return;
+        }
+        // Not in the middle of the next take: the shortcut may be held down,
+        // you may have moved on to another app, and it would come forward.
+        if self.status.phase == Phase::Recording {
+            return;
+        }
+        // Nor on the heels of the last paste, which may not have been taken in.
+        if self
+            .pasted_at
+            .is_some_and(|at| at.elapsed() < GIVE_BACK_AFTER)
+        {
+            return;
+        }
+        let Some(sent) = self.sent.pop_front() else {
+            return;
+        };
+        self.status_of(&sent.status);
+        self.front = sent.front;
+        self.front_name = sent.front_name;
+        self.command = sent.command;
+        self.note = sent.note;
+        self.give_back = sent.give_back;
+        self.kept = sent.kept;
+        if let Some(words) = sent.words {
+            self.finished(words);
+        }
     }
 
     fn tick(&mut self, dt: f32) {
@@ -1598,36 +1757,12 @@ impl Session {
             self.settle_display = None;
         }
 
-        if let Some(rx) = &self.job {
-            let polishing = self.progress.load(Ordering::Relaxed) == take::STAGE_POLISHING;
-            if self.status.phase
-                == (Phase::Transcribing {
-                    polishing: !polishing,
-                })
-            {
-                self.status.phase = Phase::Transcribing { polishing };
-                self.publish();
-            }
-            match rx.try_recv() {
-                Ok(result) => {
-                    self.job = None;
-                    self.finished(result);
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.job = None;
-                    self.set_phase(Phase::Failed(
-                        "the transcription stopped unexpectedly".into(),
-                    ));
-                }
-            }
-        }
-
+        self.tick_sent();
         self.tick_file();
         self.tick_meetings();
 
         if self.settle_at.is_some_and(|at| Instant::now() >= at) {
-            self.set_phase(Phase::Idle);
+            self.rest();
         }
     }
 
@@ -1773,6 +1908,9 @@ impl Session {
         }
         // The edit is in place: what was on the clipboard comes back. Not
         // pasted, it stays there for you to paste yourself, as an ordinary copy.
+        if pasted {
+            self.pasted_at = Some(Instant::now());
+        }
         if let Some(lent) = lent {
             if pasted {
                 self.pending.give_back(lent, board, GIVE_BACK_AFTER);
@@ -2252,14 +2390,105 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
-    #[test]
-    fn a_press_while_transcribing_waits() {
-        let (mut s, seen) = session();
-        s.status.phase = Phase::Transcribing { polishing: false };
+    /// The takes the slow stand-in engine may finish, and what was pasted.
+    static MAY_FINISH: Mutex<u32> = Mutex::new(0);
+    static INTO: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Record a take of the stand-in voice, up to its last press.
+    fn speak(s: &mut Session) {
         s.handle(Cmd::Fired(Fired::Press(None)));
+        assert_eq!(s.status.phase, Phase::Recording, "it starts at once");
+        while s
+            .capture
+            .as_ref()
+            .is_some_and(|c| c.seconds() < take::MIN_RECORDING_SECS + 0.1)
+        {
+            s.tick(0.0);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Tick until `done`, as the session's own loop does.
+    fn until(s: &mut Session, done: impl Fn(&Session) -> bool) {
+        for _ in 0..600 {
+            s.tick(0.0);
+            if done(s) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("still {:?}", s.status.phase);
+    }
+
+    /// A press while a take is transcribed starts the next one at once. The
+    /// first waits until that one stops, then both are pasted, each into the
+    /// app it was spoken for, in order and not on each other's heels.
+    #[test]
+    fn a_press_while_transcribing_starts_the_next_take() {
+        let (mut s, _) = session();
+        s.open = |_, path, _| Capture::stand_in(path, vec![0.2; 1600]);
+        s.paste = |app| {
+            let words = COPIED.lock().unwrap().last().cloned().unwrap_or_default();
+            INTO.lock().unwrap().push(format!("{words} into {app}"));
+            Ok(())
+        };
+        s.run_take = |job, _| {
+            while *MAY_FINISH.lock().unwrap() == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            *MAY_FINISH.lock().unwrap() -= 1;
+            let _ = std::fs::remove_file(&job.wav);
+            Ok(TakeDone {
+                text: format!("Words for {}", job.front.unwrap_or_default()),
+                ..TakeDone::default()
+            })
+        };
+        s.cfg.auto_paste = true;
+        s.cfg.save();
+        let transcribing = |s: &Session| matches!(s.status.phase, Phase::Transcribing { .. });
+        speak(&mut s);
+        s.front = Some("one".into());
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        assert!(transcribing(&s));
+        // A double click on Stop is one click.
         s.handle(Cmd::Toggle(None));
-        assert_eq!(s.status.phase, Phase::Transcribing { polishing: false });
-        assert!(seen.lock().unwrap().is_empty(), "nothing was started");
+        assert!(transcribing(&s));
+        // An edit would lose its selection to the words on their way.
+        s.cfg.polish.backend = "ollama".into();
+        s.grab = || panic!("copied");
+        s.handle(Cmd::Fired(Fired::Press(Some("command"))));
+        assert_eq!(s.status.phase, Phase::Failed(EDIT_WAITS.into()));
+        s.settle_at = Some(Instant::now());
+        s.tick(0.0);
+        assert!(transcribing(&s), "back to the take on its way");
+
+        speak(&mut s);
+        *MAY_FINISH.lock().unwrap() = 1;
+        until(&mut s, |s| s.sent[0].words.is_some());
+        s.tick(0.0);
+        assert_eq!(s.status.phase, Phase::Recording);
+        assert!(INTO.lock().unwrap().is_empty(), "not in the middle of one");
+        // A third that is thrown away changes nothing for the others.
+        s.front = Some("two".into());
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        s.tick(0.0);
+        assert_eq!(*INTO.lock().unwrap(), ["Words for one into one"]);
+        assert_eq!(s.status.phase, Phase::Done { pasted: true });
+        speak(&mut s);
+        s.handle(Cmd::Cancel);
+        assert!(transcribing(&s));
+        *MAY_FINISH.lock().unwrap() = 1;
+        until(&mut s, |s| s.sent.is_empty());
+        assert_eq!(
+            *INTO.lock().unwrap(),
+            ["Words for one into one", "Words for two into two"]
+        );
+        s.settle_at = Some(Instant::now());
+        s.tick(0.0);
+        assert_eq!(s.status.phase, Phase::Idle);
+        if let Some(path) = history::file_path() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]

@@ -145,7 +145,12 @@ fn hero(s: &Studio, p: Ink) -> El {
         .hover(Color::WHITE.alpha(0.1))
         .press(Color::BLACK.alpha(0.12))
         .motion(motion::SNAPPY)
-        .on_press(|s: &mut Studio| s.send(Cmd::Toggle(None)))
+        .on_press(move |s: &mut Studio| {
+            // Dimmed: the shortcut starts the next take, this waits.
+            if !busy {
+                s.send(Cmd::Toggle(None));
+            }
+        })
         .child(
             el().key("record-dot")
                 .size(11.0, 11.0)
