@@ -1,9 +1,10 @@
 name: ci
 
-# Pull requests and by hand only: pushes to a private repository would spend
-# Actions minutes on every commit.
+# Pull requests, every push to main, and any branch by hand.
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,9 +25,9 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      # wrat-core is a git dependency on egesecgin/wrat. While that repository
-      # is private, CORE_REPO_TOKEN (a fine-grained token with read access to
-      # its contents) lets git fetch it. Once it is public, nothing is needed.
+      # wrat-core is a git dependency on egesecgin/wrat. If that repository is
+      # private, CORE_REPO_TOKEN (a fine-grained token with read access to its
+      # contents) lets git fetch it. While it is public, nothing is needed.
       - name: Access to wrat-core
         env:
           CORE_REPO_TOKEN: ${{ secrets.CORE_REPO_TOKEN }}
@@ -38,17 +39,46 @@ jobs:
       - name: Toolchain
         run: |
           rustup show active-toolchain || rustup toolchain install
-          rustup component add clippy rustfmt
+          rustup component add clippy rustfmt llvm-tools
+      # Cargo.lock holds the wrat-core of the last release. The next release
+      # takes the newest, so that is the one to test.
+      - name: The newest wrat-core
+        run: cargo update -p wrat-core
+      # The same as in a release. The next run may be on an older processor
+      # than this one, with what this one built in the cache, so these are part
+      # of the cache's name.
+      - name: Build for more than this machine's processor
+        run: scripts/ci/baseline.sh flags aarch64-apple-darwin >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+        with:
+          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST GGML"
+      # The checks do not depend on each other: one failing still runs the
+      # rest, so a run says everything that is wrong.
       - name: fmt
         run: cargo fmt --check
       - name: clippy
-        run: cargo clippy --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: tests
+        if: ${{ !cancelled() }}
         run: |
-          # The UI tests write settings and refuse to run outside a scratch home.
-          HOME=$(mktemp -d) WRAT_TEST_HOME=1
-          export HOME WRAT_TEST_HOME
-          cargo test -- --test-threads=1
+          # The UI tests write settings and refuse to run outside a scratch
+          # home. rustup and cargo have to be told where they were.
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          HOME=$(mktemp -d)
+          export HOME WRAT_TEST_HOME=1
+          cargo test --locked --no-fail-fast -- --test-threads=1
+      - name: nothing built for a newer processor
+        if: ${{ !cancelled() }}
+        run: scripts/ci/baseline.sh check aarch64-apple-darwin target
       - name: scripts
-        run: sh -n bundle.sh && sh -n scripts/release.sh && plutil -lint packaging/macos/entitlements.plist
+        if: ${{ !cancelled() }}
+        run: |
+          for script in bundle.sh install.sh scripts/release.sh scripts/ci/import-certificate.sh; do sh -n "$script"; done
+          for script in scripts/ci/baseline.sh scripts/ci/build-universal.sh scripts/ci/check-bundle.sh; do bash -n "$script"; done
+          plutil -lint packaging/macos/entitlements.plist
+          ruby -c packaging/homebrew/wrat-app.rb
+      - name: installer
+        if: ${{ !cancelled() }}
+        run: scripts/ci/test-install.sh
