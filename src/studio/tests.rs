@@ -64,6 +64,17 @@ fn click(rt: &mut Runtime<Studio>, key: &str) {
     }
 }
 
+/// Open a section that is put away.
+fn unfold(rt: &mut Runtime<Studio>, key: &'static str) {
+    if !rt.state.unfolded.contains(&key) {
+        click(rt, &format!("{key}-fold"));
+        // The rows slide in.
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+}
+
 fn press(rt: &mut Runtime<Studio>, key: Key, mods: Mods) {
     rt.key(KeyEvent { key, mods });
     rt.frame(1.0 / 60.0);
@@ -75,7 +86,7 @@ fn the_sidebar_and_the_look_controls_do_what_they_say() {
     click(&mut rt, "look");
     assert_eq!(rt.state.tab, Tab::Look);
     for (id, _) in viz::VIEWS {
-        click(&mut rt, &format!("views/{id}"));
+        click(&mut rt, id);
         assert_eq!(rt.state.cfg.desk.viz, id);
     }
     click(&mut rt, "swatches/ice");
@@ -83,7 +94,7 @@ fn the_sidebar_and_the_look_controls_do_what_they_say() {
     click(&mut rt, "surprise");
     assert!(rt.state.cfg.randomize);
     // Picking a view by hand is a decision: surprise steps aside.
-    click(&mut rt, "views/bars");
+    click(&mut rt, "bars");
     assert!(!rt.state.cfg.randomize);
     click(&mut rt, "mode-control/segments/stage");
     assert_eq!(rt.state.cfg.desk.mode, "stage");
@@ -127,7 +138,11 @@ fn the_pages_fit_the_window() {
                 page[0] + page[2] <= size.0 + 0.5,
                 "{tab} at {size:?}: {page:?}"
             );
-            if matches!(tab, "home" | "look") {
+            if tab == "look" {
+                let (shape, _) = rt.presented("shape").expect("overlay");
+                assert!(shape[0] >= page[0] && shape[0] + shape[2] <= page[0] + page[2]);
+            }
+            if tab == "home" {
                 let (graph, _) = rt.presented("preview-graph").expect("graph");
                 assert!(
                     graph[0] + graph[2] <= page[0] + page[2] - 20.0,
@@ -185,6 +200,19 @@ fn the_recorder_takes_any_key() {
     press(&mut rt, Key::Function(18), Mods::default());
     assert_eq!(rt.state.cfg.hotkey_command.as_deref(), Some("f18"));
     assert_eq!(rt.state.cfg.hotkey_both, None, "one combo, one job");
+    // The row that lost its keys says where they went.
+    assert!(rt.find("clash2/why").is_some());
+    assert_eq!(
+        super::shortcuts::slot_trouble(&rt.state, 2).as_deref(),
+        Some("F18 now belongs to Edit selection")
+    );
+    // Two with the same keys, from a settings file edited by hand.
+    rt.state.cfg.hotkey_both = Some("F18".into());
+    assert_eq!(
+        super::shortcuts::slot_trouble(&rt.state, 2).as_deref(),
+        Some("Same keys as Edit selection")
+    );
+    rt.state.cfg.hotkey_both = None;
     // Every saved shortcut is one the listener can parse back.
     for slot in [
         &rt.state.cfg.hotkey,
@@ -194,7 +222,10 @@ fn the_recorder_takes_any_key() {
         assert!(slot.as_deref().and_then(Combo::parse).is_some(), "{slot:?}");
     }
     // The boxes line up whether or not a row has a remove button.
-    let x = |rt: &Runtime<Studio>, key: &str| rt.presented(key).expect(key).0[0];
+    let x = |rt: &Runtime<Studio>, key: &str| {
+        let (r, _) = rt.presented(key).expect(key);
+        (r[0] + r[2]).round()
+    };
     assert_eq!(x(&rt, "recorder0"), x(&rt, "recorder3"));
     assert_eq!(x(&rt, "recorder2"), x(&rt, "recorder3"));
     // The others can be removed; the main one has no button for it.
@@ -234,7 +265,7 @@ fn instructions_work_at_the_real_window_size() {
         click(&mut rt, "cleanup");
         // Scroll until the whole field and its buttons are in the window.
         for _ in 0..40 {
-            let (r, _) = rt.presented("save-instructions").expect("save button");
+            let (r, _) = rt.presented("try").expect("try button");
             if r[1] + r[3] < size.1 - 8.0 {
                 break;
             }
@@ -244,7 +275,7 @@ fn instructions_work_at_the_real_window_size() {
         }
         let (field, _) = rt.presented("instructions-field").unwrap();
         let (input, _) = rt.presented("instructions").unwrap();
-        let (save, _) = rt.presented("save-instructions").unwrap();
+        let (save, _) = rt.presented("try").unwrap();
         let (block, _) = rt.presented("instructions-block").unwrap();
         // As wide as its card, with room for a few lines.
         assert!(field[2] > block[2] - 40.0, "field {field:?} in {block:?}");
@@ -252,11 +283,11 @@ fn instructions_work_at_the_real_window_size() {
             input[2] > field[2] - 30.0,
             "text {input:?} in field {field:?}"
         );
-        assert!(field[3] >= 60.0, "field {field:?}");
+        assert!(field[3] >= 48.0, "field {field:?}");
         // The buttons sit below it, not on it.
         assert!(
             save[1] >= field[1] + field[3] + 4.0,
-            "save {save:?} under field {field:?}"
+            "try {save:?} under field {field:?}"
         );
         // A click near the field's corner, away from any text, still focuses it.
         let (x, y) = (field[0] + field[2] - 6.0, field[1] + field[3] - 6.0);
@@ -321,7 +352,9 @@ fn free_providers_take_a_key_and_list_free_models() {
         "a saved key can be replaced"
     );
     // Only OpenRouter has the filter.
-    click(&mut rt, "run-on-groq");
+    click(&mut rt, "run-on-pick");
+    opened(&rt, "run-on-pick");
+    pick(&mut rt, "groq");
     assert!(rt.find("free-only").is_none());
 }
 
@@ -397,7 +430,7 @@ fn speech_settings_show_what_applies() {
     assert!(rt.popup_menu().is_none());
     click(&mut rt, "source-control/segments/mic");
     assert!(rt.find("mic-pick").is_some());
-    assert_eq!(language_name(rt.state.cfg.language_label()), "Automatic");
+    assert_eq!(language_name(rt.state.cfg.language_label()), "Any language");
 }
 
 #[test]
@@ -405,6 +438,7 @@ fn history_keeps_whatever_number_of_days_is_set() {
     let mut rt = window();
     rt.state.cfg.keep_days = 14;
     click(&mut rt, "history");
+    click(&mut rt, "recordings-toggle");
     assert!(
         rt.find("keep-for-control/segments/14").is_some(),
         "14 days shows as 14 days"
@@ -421,18 +455,19 @@ fn clean_up_shows_what_its_backend_needs() {
         "off: nothing to choose"
     );
     assert!(
-        rt.find("voice/header/tag").is_some(),
+        rt.find("voice-off").is_some(),
         "off says so on how it writes"
     );
     // Every provider is in sight; a click turns the rewrite on.
     click(&mut rt, "run-on-ollama");
     assert_eq!(rt.state.cfg.polish.backend, "ollama");
-    assert!(rt.find("voice/header/tag").is_none());
+    assert!(rt.find("voice-off").is_none());
     assert!(rt.find("style-email").is_some());
     assert!(rt.find("translate-pick").is_some());
     click(&mut rt, "style-email");
     assert_eq!(rt.state.cfg.polish.style, "email");
-    click(&mut rt, "run-on-off");
+    click(&mut rt, "run-on-pick");
+    pick(&mut rt, super::cleanup::TRANSLATE_OFF);
     assert!(rt.state.cfg.polish.backend.is_empty());
     rt.state.cfg.polish.backend = "custom".into();
     click(&mut rt, "cleanup"); // re-run the view on the changed state
@@ -473,42 +508,53 @@ fn no_engine_chosen_means_the_one_wrat_picks() {
         "a take makes the same pick"
     );
     click(&mut rt, "engine");
+    unfold(&mut rt, "engines");
     assert!(rt.find("engine-pick").is_some());
     // One this version doesn't know is treated the same way.
     rt.state.cfg.engine = "gone".into();
     assert!(engine::ENGINES.contains(&rt.state.engine_id().as_str()));
 }
 
-/// What an engine lacks is a sentence, its fix a command on one line, and
-/// a key page a button; at the smallest window too.
+/// What is missing is a sentence with a button that fixes it, at the
+/// smallest window too.
 #[test]
-fn a_missing_engine_says_what_to_run() {
+fn a_missing_engine_has_a_button_that_fixes_it() {
     let mut rt = window_sized(SMALLEST);
     rt.state.cfg.engine = "groq".into();
     rt.state.cfg.api_keys.remove("groq");
     if std::env::var("GROQ_API_KEY").is_err() {
-        click(&mut rt, "engine");
+        click(&mut rt, "home");
+        click(&mut rt, "engine-missing/fix-key");
+        assert_eq!(rt.state.tab, Tab::Engine);
+        assert!(rt.find("key-row").is_some(), "the key's field is in sight");
         assert!(
             rt.find("get-key").is_some(),
             "a cloud engine links to its key page"
         );
-        assert!(rt.find("key-row").is_some());
-        click(&mut rt, "home");
-        assert!(rt.find("engine-missing/fix/open-link").is_some());
     }
-    // A local engine that isn't installed: its command, whole, on one line.
-    for local in ["parakeet", "mlx", "whispercpp", "whistle"] {
-        let Err(m) = engine::check(local, None) else {
+    // An engine that is here, without its model: a download.
+    rt.state.cfg.engine = "whispercpp".into();
+    rt.state
+        .cfg
+        .models
+        .insert("whispercpp".into(), "tiny".into());
+    let _ = std::fs::remove_file(library::whisper_cpp_path("tiny"));
+    if engine::check("whispercpp", None).is_ok() {
+        click(&mut rt, "home");
+        let (card, _) = rt.presented("engine-missing").expect("a notice");
+        assert!(card[0] + card[2] <= SMALLEST.0, "{card:?}");
+        assert!(rt.find("engine-missing/fix-model").is_some());
+    }
+    // One wrat can install: a button for that.
+    for local in ["parakeet", "mlx"] {
+        if engine::check(local, None).is_ok()
+            || wrat_core::onboard::install_command(local).is_none()
+        {
             continue;
-        };
-        let Some(command) = m.command else { continue };
+        }
         rt.state.cfg.engine = local.into();
         click(&mut rt, "home");
-        let (chip, _) = rt
-            .presented("command-text")
-            .unwrap_or_else(|| panic!("{local}: no command for {command:?}"));
-        assert!(chip[3] < 20.0, "{local}: {command:?} wraps: {chip:?}");
-        assert!(chip[0] + chip[2] <= SMALLEST.0, "{local}: {chip:?}");
+        assert!(rt.find("engine-missing/fix-install").is_some(), "{local}");
     }
 }
 
@@ -611,6 +657,12 @@ fn every_menu_opens() {
     let mut rt = window();
     rt.state.cfg.polish.backend = "ollama".into();
     for (tab, key) in [
+        ("home", "use-speech"),
+        ("home", "use-sound"),
+        ("home", "use-style"),
+        ("cleanup", "run-on-pick"),
+        ("cleanup", "polish-model-pick"),
+        ("cleanup", "add-example"),
         ("engine", "engine-pick"),
         ("engine", "model-pick"),
         ("engine", "lang-pick"),
@@ -625,6 +677,9 @@ fn every_menu_opens() {
             String::new()
         };
         click(&mut rt, tab);
+        if key == "engine-pick" || key == "model-pick" {
+            unfold(&mut rt, "engines");
+        }
         click(&mut rt, key);
         opened(&rt, key);
         rt.resolve_popup(None).unwrap();
@@ -743,13 +798,15 @@ fn folder_buttons_are_where_you_look() {
     rt.state.research();
     rt.invalidate();
     rt.frame(1.0 / 60.0);
-    for key in ["open-folder", "open-settings", "entry0/meta/actions/reveal"] {
-        assert!(rt.find(key).is_some(), "{key}");
-    }
+    assert!(rt.find("open-folder").is_none(), "put away until asked for");
+    click(&mut rt, "recordings-toggle");
+    assert!(rt.find("open-folder").is_some());
     // Its own button, not the entry's copy; a file that has gone says so.
-    click(&mut rt, "entry0/meta/actions/reveal");
+    click(&mut rt, "entry0/actions/reveal");
     assert_eq!(rt.state.copied, None);
     assert_eq!(rt.state.note, "talk.m4a is no longer there");
+    click(&mut rt, "about");
+    assert!(rt.find("open-settings").is_some());
     // The menu-bar menu has them too.
     assert!(crate::tray::has_item("recordings") && crate::tray::has_item("file"));
 }
@@ -847,7 +904,7 @@ fn history_is_searched_as_you_type_from_any_page() {
     );
     type_text(&mut rt, "get thursday");
     assert_eq!(texts_shown(&rt), ["The budget meeting moved to Thursday"]);
-    assert!(rt.find("entry0/text").is_some() && rt.find("entry1").is_none());
+    assert!(rt.find("entry0/body/text").is_some() && rt.find("entry1").is_none());
     // Accents and case don't matter; nothing found says so plainly.
     rt.state.find = TextEdit::new("CAFE zoe");
     rt.state.research();
@@ -890,10 +947,10 @@ fn edit_selection_says_when_it_needs_a_rewrite() {
     let about = |rt: &Runtime<Studio>| super::shortcuts::slot_about(&rt.state, 3, SLOTS[3].1);
     assert_eq!(SLOTS[3].0, "Edit selection");
     assert!(rt.find("slot3/words/about").is_some());
-    assert_eq!(about(&rt), "needs an AI rewrite, under Post-processing");
+    assert_eq!(about(&rt), "Needs a rewrite, set up under Post-processing");
     rt.state.cfg.polish.backend = "ollama".into();
     click(&mut rt, "shortcuts");
-    assert_eq!(about(&rt), "say how to change the selected text");
+    assert_eq!(about(&rt), "Say how to change the selected text");
     assert_eq!(
         super::shortcuts::slot_about(&rt.state, 0, SLOTS[0].1),
         SLOTS[0].1
@@ -956,6 +1013,12 @@ fn about_shows_the_version_and_the_update_controls() {
             rt.state.cfg.updates.check && rt.state.cfg.updates.install,
             "both on by default"
         );
+        assert!(
+            rt.find("auto-install-off").is_some(),
+            "a test binary can't put an update in place: said, not switched"
+        );
+        rt.state.update = crate::update::demo("available");
+        click(&mut rt, "about"); // re-run the view on the changed state
         click(&mut rt, "auto-install");
         assert!(!rt.state.cfg.updates.install);
         click(&mut rt, "auto-check");
@@ -972,7 +1035,7 @@ fn an_update_offers_what_this_copy_can_do_with_it() {
     // A copy that can install it: one button that does.
     rt.state.update = crate::update::demo("available");
     click(&mut rt, "about"); // re-run the view on the changed state
-    assert_eq!(rt.state.update.line(), "0.3.1 available");
+    assert_eq!(rt.state.update.line(), "9.9.0 is out");
     assert!(rt.find("install-update").is_some());
     assert!(rt.find("release-notes").is_some());
     // One that can't (ad hoc, say): the download page instead.
@@ -980,6 +1043,10 @@ fn an_update_offers_what_this_copy_can_do_with_it() {
     click(&mut rt, "about"); // re-run the view on the changed state
     assert!(rt.find("install-update").is_none());
     assert!(rt.find("download-page").is_some());
+    // From Homebrew: that does it, and the command is there to copy.
+    rt.state.update = crate::update::demo("brew");
+    click(&mut rt, "about"); // re-run the view on the changed state
+    assert!(rt.find("brew-update").is_some() && rt.find("copy-brew").is_some());
     // Refused: why, in one line, inside the window, and the page.
     rt.state.update = crate::update::demo("failed");
     click(&mut rt, "about"); // re-run the view on the changed state
@@ -989,7 +1056,7 @@ fn an_update_offers_what_this_copy_can_do_with_it() {
     // Downloading: progress, and nothing to press twice.
     rt.state.update = crate::update::demo("downloading");
     click(&mut rt, "about"); // re-run the view on the changed state
-    assert_eq!(rt.state.update.line(), "Downloading 0.3.1 · 43%");
+    assert_eq!(rt.state.update.line(), "Downloading 9.9.0 · 43%");
     assert!(rt.find("install-update").is_none() && rt.find("check-now").is_none());
 }
 
@@ -1024,20 +1091,6 @@ fn a_custom_palette_is_built_saved_and_painted() {
     }
     let yellow = srgb([0xff, 0xe0, 0x66]);
     let els = rt.elements();
-    let chip = els
-        .iter()
-        .find(|e| e.role == "radio" && e.label.as_deref() == Some("Wave"))
-        .expect("the chosen view's chip");
-    assert_eq!(chip.fill, yellow, "the selected chip is in the accent");
-    let words = els
-        .iter()
-        .find(|e| e.text.as_deref() == Some("Wave"))
-        .expect("the chip's words");
-    assert_eq!(
-        words.text_color,
-        Some(srgb([0, 0, 0])),
-        "dark text on a pale accent"
-    );
     let pal = palette::of(&rt.state.cfg);
     let bar = els
         .iter()
@@ -1052,14 +1105,26 @@ fn a_custom_palette_is_built_saved_and_painted() {
         "the logo follows the palette"
     );
 
-    // The record button on the Dictate page, too.
+    // The record button on the Dictate page takes it.
     click(&mut rt, "home");
     let els = rt.elements();
-    let label = els
+    let button = els
         .iter()
-        .find(|e| e.key.as_deref() == Some("record-label"))
-        .expect("the record button's words");
-    assert_eq!(label.text_color, Some(srgb([0, 0, 0])));
+        .find(|e| e.key.as_deref() == Some("record"))
+        .expect("the record button");
+    assert_eq!(button.fill, yellow, "the button is in the accent");
+    let words = |rt: &Runtime<Studio>| {
+        rt.elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some("record-label"))
+            .expect("the record button's words")
+            .text_color
+    };
+    assert_eq!(
+        words(&rt),
+        Some(srgb([0, 0, 0])),
+        "dark text on a pale accent"
+    );
     click(&mut rt, "look");
 
     // A deep colour flips the text to white.
@@ -1068,12 +1133,9 @@ fn a_custom_palette_is_built_saved_and_painted() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let els = rt.elements();
-    let words = els
-        .iter()
-        .find(|e| e.text.as_deref() == Some("Wave"))
-        .expect("the chip's words");
-    assert_eq!(words.text_color, Some(srgb([255, 255, 255])));
+    click(&mut rt, "home");
+    assert_eq!(words(&rt), Some(srgb([255, 255, 255])));
+    click(&mut rt, "look");
 
     // Fewer colours, then one more again.
     click(&mut rt, "remove-paint");
@@ -1208,6 +1270,7 @@ fn speech_page(engine: &str) -> Runtime<Studio> {
     rt.poll = Some(poll);
     rt.state.cfg.engine = engine.into();
     click(&mut rt, "engine");
+    unfold(&mut rt, "engines");
     rt
 }
 
@@ -1336,99 +1399,142 @@ fn a_cloud_engine_takes_a_key_with_a_way_to_get_one() {
     assert!(rt.find("key-set").is_some() && rt.find("change-key").is_some());
 }
 
-#[test]
-fn the_first_run_setup_walks_four_steps_and_can_be_skipped() {
+/// A made-up model file for this engine and id; what to clean up after.
+fn put_model(engine: &str, id: &str) -> Vec<std::path::PathBuf> {
+    let mut made = Vec::new();
+    for f in library::files(engine, id).unwrap_or_default() {
+        if !f.dest.exists() {
+            std::fs::create_dir_all(f.dest.parent().unwrap()).unwrap();
+            std::fs::write(&f.dest, b"stand-in").unwrap();
+            made.push(f.dest.clone());
+        }
+    }
+    made
+}
+
+/// A window on its first run, with nothing chosen and English spoken.
+fn first_run() -> Runtime<Studio> {
     let mut rt = window();
     rt.poll = Some(poll);
     rt.state.cfg.engine = String::new();
     rt.state.cfg.hotkey = None;
+    rt.state.cfg.setup_done = false;
+    rt.state.cfg.language = Some("en".into());
+    rt.state.set_want(None);
     rt.update(|s, _| s.open_setup());
     rt.frame(1.0 / 60.0);
-    assert!(
-        rt.find("setup-step0").is_some()
-            && rt.find("mic").is_some()
-            && rt.find("sidebar").is_none()
-    );
-    click(&mut rt, "next");
-    assert_eq!(rt.state.setup, Some(1));
-    // The recommended model is first, and nothing to continue with yet.
-    let engine = rt.state.setup_engine();
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        assert_eq!(engine, "mlx", "Apple Silicon defaults to MLX");
-    }
+    rt
+}
+
+#[test]
+fn the_first_run_setup_never_waits_for_a_download() {
+    use super::setup::*;
+    let made = put_model("whispercpp", "base");
+    let mut rt = first_run();
+    assert!(rt.find("setup-step0").is_some() && rt.find("sidebar").is_none());
     assert_eq!(
         rt.state.cfg.hotkey.as_deref(),
         Some("ctrl+x"),
         "onboarding sets ctrl+x as default shortcut"
     );
-    let recommended = library::recommended(&engine);
-    assert!(rt.find("model0").is_some() && rt.find("recommended").is_some());
-    let files = library::files(&engine, recommended).unwrap_or_default();
-    for f in &files {
-        let _ = std::fs::remove_file(&f.dest);
-    }
     click(&mut rt, "next");
-    assert_eq!(rt.state.setup, Some(1), "Continue waits for a model");
-    // A model arrives (made up here; the download itself is tested above).
-    for f in &files {
-        std::fs::create_dir_all(f.dest.parent().unwrap()).unwrap();
-        std::fs::write(&f.dest, b"stand-in").unwrap();
-    }
-    rt.update(|s, _| s.use_model(&engine, recommended));
-    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.setup, Some(super::setup::MODEL));
+    // Something here hears already: the best one is what is offered.
+    let best = library::recommended("whispercpp");
+    assert_eq!(rt.state.setup_choice().1, best);
+    assert!(rt.find("offer-best").is_some() && rt.find("offer-small").is_some());
+    // The one that is here, so that nothing is fetched: on it goes.
+    rt.state.setup_pick = Some(("whispercpp".into(), "base".into()));
     click(&mut rt, "next");
-    assert_eq!(rt.state.setup, Some(2));
+    assert_eq!(rt.state.setup, Some(KEYS));
+    assert_eq!(rt.state.cfg.engine, "whispercpp");
+    assert_eq!(rt.state.cfg.model_for("whispercpp"), "base");
     assert!(rt.find("recorder0").is_some());
-    click(&mut rt, "back");
-    assert_eq!(rt.state.setup, Some(1));
-    click(&mut rt, "next");
-    click(&mut rt, "next");
-    assert_eq!(rt.state.setup, Some(3));
-    assert!(rt.find("try-record").is_some() && rt.find("transcript").is_some());
-    rt.update(|s, _| s.status.last = Some("Hello from the try-out.".into()));
+    // Quitting here picks up here.
+    assert_eq!(left_at(), Some(KEYS));
+    // Pressing the shortcut answers on the screen and starts no take.
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(route(hotkeys::Fired::Press(None), &tx, None));
+    assert!(rx.try_recv().is_err());
+    rt.update(|s, tx| s.practise(tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.find("transcript").is_some());
+    assert!(rt.state.practised && rt.state.pressed.is_some());
+    click(&mut rt, "back");
+    assert_eq!(rt.state.setup, Some(super::setup::MODEL));
+    click(&mut rt, "next");
+    click(&mut rt, "next");
+    assert_eq!(rt.state.setup, Some(TRY));
+    assert!(route(hotkeys::Fired::Press(None), &tx, None));
+    assert!(rx.try_recv().is_ok(), "here it is a real take");
+    assert!(rt.find("try-record").is_some() && rt.find("transcript").is_some());
+    click(&mut rt, "next");
+    click(&mut rt, "next");
+    assert_eq!(rt.state.setup, Some(READY));
     click(&mut rt, "finish");
     assert_eq!(rt.state.setup, None);
-    assert_eq!(
-        rt.state.cfg.engine, engine,
-        "the engine of the model is the one in use"
-    );
+    assert_eq!(left_at(), None);
     assert!(Config::load().setup_done);
-    for f in &files {
-        let _ = std::fs::remove_file(&f.dest);
-    }
 
-    // Back from the Speech page, and skipped.
+    // Back from the Speech page: what was chosen stays, and skipping
+    // changes nothing.
+    rt.state.cfg.hotkey = Some("ctrl+shift".into());
     click(&mut rt, "engine");
     click(&mut rt, "setup-guide");
-    assert_eq!(rt.state.setup, Some(0));
+    assert_eq!(rt.state.setup, Some(MIC));
+    assert_eq!(rt.state.cfg.hotkey.as_deref(), Some("ctrl+shift"));
+    assert_eq!(rt.state.setup_choice().1, "base");
     click(&mut rt, "skip-setup");
     assert_eq!(rt.state.setup, None);
+    assert_eq!(rt.state.cfg.model_for("whispercpp"), "base");
+    for p in made {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
+/// The better model lands while something else is in use: Wrat switches to
+/// it once no take is going on, and forgets it was waiting.
 #[test]
-fn the_try_out_runs_the_engine_the_model_step_listed() {
+fn a_better_model_is_switched_to_when_it_lands() {
+    let made = put_model("whispercpp", "base");
     let mut rt = window();
-    rt.state.cfg.engine = String::new();
-    rt.update(|s, _| s.open_setup());
-    rt.update(|s, _| s.setup_step(1));
-    let engine = rt.state.setup_engine();
-    let recommended = library::recommended(&engine);
-    let files = library::files(&engine, recommended).unwrap_or_default();
-    let mut created = Vec::new();
-    for f in &files {
-        if !f.dest.exists() {
-            std::fs::create_dir_all(f.dest.parent().unwrap()).unwrap();
-            std::fs::write(&f.dest, b"stand-in").unwrap();
-            created.push(f.dest.clone());
-        }
-    }
-    // A model already here, never picked by hand: still the one in use.
-    rt.update(|s, _| s.setup_step(2));
-    assert_eq!(rt.state.cfg.engine, engine);
-    assert_eq!(rt.state.engine_id(), engine);
-    for p in created {
+    rt.poll = Some(poll);
+    rt.state.cfg.engine = "whispercpp".into();
+    rt.state.use_model("whispercpp", "base");
+    let dest = library::whisper_cpp_path(MODEL);
+    let _ = std::fs::remove_file(&dest);
+    let (body, sha) = fake_model(300_000);
+    let file = File {
+        url: stand_in(body.clone(), true),
+        sha256: sha,
+        bytes: body.len() as u64,
+        dest: dest.clone(),
+        executable: false,
+    };
+    rt.update(|s, _| {
+        s.set_want(Some(("whispercpp".into(), MODEL.into())));
+        s.download = Some(engine::Download::spawn("whispercpp", MODEL, vec![file]));
+        s.status.phase = Phase::Recording;
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("sidebar/fetching").is_some(),
+        "quietly, at the foot"
+    );
+    assert_eq!(rt.state.cfg.model_for("whispercpp"), "base");
+    until_downloaded(&mut rt);
+    assert_eq!(
+        rt.state.cfg.model_for("whispercpp"),
+        "base",
+        "not under a take"
+    );
+    rt.update(|s, _| {
+        s.status.phase = Phase::Idle;
+        s.tend_models();
+    });
+    assert_eq!(rt.state.cfg.model_for("whispercpp"), MODEL);
+    assert!(rt.state.lib.want.is_none());
+    let _ = std::fs::remove_file(dest);
+    for p in made {
         let _ = std::fs::remove_file(p);
     }
 }
@@ -1463,6 +1569,7 @@ fn the_dictionary_is_a_list_to_add_to_import_and_export() {
     let mut rt = window();
     rt.state.cfg.polish.dictionary.clear();
     click(&mut rt, "cleanup");
+    unfold(&mut rt, "dictionary");
     click(&mut rt, "word-input");
     type_text(&mut rt, "Supabase");
     press(&mut rt, Key::Enter, Mods::default());
@@ -1488,7 +1595,7 @@ fn the_dictionary_is_a_list_to_add_to_import_and_export() {
     let dir = std::env::temp_dir().join(format!("wrat-words-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mine = dir.join("mine.txt");
-    std::fs::write(&mine, "# names\nEge Seçgin\nratatui\nKubernetes\n").unwrap();
+    std::fs::write(&mine, "# names\nZoë Halloway\nratatui\nKubernetes\n").unwrap();
     click(&mut rt, "import-words");
     assert_eq!(
         rt.file_dialog().map(|(kind, _)| kind),
@@ -1498,7 +1605,7 @@ fn the_dictionary_is_a_list_to_add_to_import_and_export() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.cfg.polish.dictionary,
-        ["ratatui", "Ege Seçgin", "Kubernetes"]
+        ["ratatui", "Zoë Halloway", "Kubernetes"]
     );
     assert_eq!(rt.state.note, "2 words added");
     let out = dir.join("out.txt");
@@ -1511,7 +1618,7 @@ fn the_dictionary_is_a_list_to_add_to_import_and_export() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         std::fs::read_to_string(&out).unwrap(),
-        "ratatui\nEge Seçgin\nKubernetes\n"
+        "ratatui\nZoë Halloway\nKubernetes\n"
     );
     let _ = std::fs::remove_dir_all(dir);
     rt.state.cfg.polish.dictionary.clear();
@@ -1525,10 +1632,11 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
     let mut rt = window();
     rt.state.cfg.polish.replacements.clear();
     click(&mut rt, "cleanup");
+    unfold(&mut rt, "replacements");
     click(&mut rt, "say-input");
     type_text(&mut rt, "my email");
     click(&mut rt, "says-input");
-    type_text(&mut rt, "ege@example.com");
+    type_text(&mut rt, "sam@example.com");
     click(&mut rt, "add-replacement");
     let saved = |rt: &Runtime<Studio>| {
         rt.state
@@ -1541,24 +1649,21 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
     };
     assert_eq!(
         saved(&rt),
-        [("my email".to_string(), "ege@example.com".to_string())]
+        [("my email".to_string(), "sam@example.com".to_string())]
     );
     assert!(rt.state.say.text.is_empty() && rt.state.says.text.is_empty());
     // Several lines.
     click(&mut rt, "say-input");
     type_text(&mut rt, "sign off");
     click(&mut rt, "says-input");
-    rt.paste("Thanks,\nEge");
+    rt.paste("Thanks,\nSam");
     rt.frame(1.0 / 60.0);
     click(&mut rt, "add-replacement");
     assert_eq!(
         saved(&rt)[1],
-        ("sign off".to_string(), "Thanks,\nEge".to_string())
+        ("sign off".to_string(), "Thanks,\nSam".to_string())
     );
-    assert!(
-        rt.find("replacements/card/replacements-block/list/rep1/text")
-            .is_some()
-    );
+    assert!(rt.find("replacements-block/list/rep1/text").is_some());
     // A click brings one back to change it; the button says Save.
     click(&mut rt, "rep0");
     assert_eq!(rt.state.say.text, "my email");
@@ -1568,7 +1673,7 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
     click(&mut rt, "add-replacement");
     assert_eq!(
         saved(&rt)[0],
-        ("my email".to_string(), "ege@example.com!".to_string())
+        ("my email".to_string(), "sam@example.com!".to_string())
     );
     assert_eq!(saved(&rt).len(), 2);
     assert_eq!(
@@ -1587,11 +1692,11 @@ fn replacements_are_a_list_to_add_to_change_and_share() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         std::fs::read_to_string(&out).unwrap(),
-        "sign off => Thanks,\\nEge\n"
+        "sign off => Thanks,\\nSam\n"
     );
     std::fs::write(
         &out,
-        "my link => https://cal.com/ege\nsign off => Thanks,\\nEge\n",
+        "my link => https://example.com/sam\nsign off => Thanks,\\nSam\n",
     )
     .unwrap();
     click(&mut rt, "import-replacements");
@@ -1617,6 +1722,7 @@ fn apps_get_a_style_language_and_instructions_of_their_own() {
         ]
     };
     click(&mut rt, "cleanup");
+    unfold(&mut rt, "app-styles");
     click(&mut rt, "add-app");
     let menu = opened(&rt, "add-app");
     assert!(menu.find("com.apple.mail").is_some());
@@ -1645,9 +1751,9 @@ fn apps_get_a_style_language_and_instructions_of_their_own() {
         ("email", "off")
     );
     click(&mut rt, "app0/bottom/notes-box");
-    type_text(&mut rt, "Sign as Ege.");
+    type_text(&mut rt, "Sign as Sam.");
     click(&mut rt, "app0/bottom/save-notes");
-    assert_eq!(rule(&rt).instructions, "Sign as Ege.");
+    assert_eq!(rule(&rt).instructions, "Sign as Sam.");
     assert_eq!(
         Config::load().polish.apps,
         rt.state.cfg.polish.apps,
@@ -1659,7 +1765,7 @@ fn apps_get_a_style_language_and_instructions_of_their_own() {
         (setup.style.as_str(), setup.translate.as_str()),
         ("email", "")
     );
-    assert!(setup.instructions.ends_with("Sign as Ege."));
+    assert!(setup.instructions.ends_with("Sign as Sam."));
     // Back to the default style from the menu; every open app has a rule now.
     click(&mut rt, "app0/top/style-pick");
     pick(&mut rt, super::apps::DEFAULT);
@@ -1681,6 +1787,7 @@ fn the_sidebar_and_the_busiest_pages_fit_together() {
     for size in [REAL, SMALLEST] {
         let mut rt = window_sized(size);
         rt.state.cfg.engine = "whispercpp".into();
+        rt.state.unfolded = vec!["engines", "dictionary", "replacements", "app-styles"];
         click(&mut rt, "home");
         let (nav, _) = rt.presented("nav").expect("nav");
         let (about, _) = rt.presented("about").expect("about");
@@ -1694,17 +1801,10 @@ fn the_sidebar_and_the_busiest_pages_fit_together() {
             "About and the state at {size:?}: {about:?} {state:?}"
         );
         for (tab, cards) in [
-            ("engine", &["speech-top", "library", "input"][..]),
+            ("engine", &["speech-top", "offers", "library", "input"][..]),
             (
                 "cleanup",
-                &[
-                    "rewrite",
-                    "voice",
-                    "apps",
-                    "words",
-                    "dictionary",
-                    "replacements",
-                ][..],
+                &["rewrite", "voice", "apps", "dictionary", "replacements"][..],
             ),
             ("about", &["updates", "links"][..]),
         ] {
@@ -1766,6 +1866,13 @@ fn every_control_on_every_page_has_a_name() {
     }
     let mut rt = window();
     let mut bad = Vec::new();
+    rt.state.unfolded = vec![
+        "engines",
+        "dictionary",
+        "replacements",
+        "app-styles",
+        "recordings",
+    ];
     let tabs = [
         Tab::Home,
         Tab::History,
@@ -1867,7 +1974,7 @@ fn during_a_take_shortcuts_are_set_like_the_others() {
     assert_eq!(rt.state.cfg.take_keys.clean, None);
     assert!(
         super::shortcuts::take_about(&rt.state, hotkeys::TakeKey::Clean)
-            .contains("needs an AI rewrite")
+            .contains("Needs a rewrite")
     );
     rt.state.cfg.polish.backend = "ollama".into();
     assert!(super::shortcuts::take_about(&rt.state, hotkeys::TakeKey::Clean).contains("On a key"));
@@ -1979,17 +2086,20 @@ fn clean_mode_is_set_at_the_top_of_the_rewrite_card() {
             .unwrap_or_default()
     };
     assert!(
-        about(&rt).contains("only takes you press"),
+        about(&rt).contains("Only takes you press"),
         "{}",
         about(&rt)
     );
     click(&mut rt, "clean-control/segments/off");
     assert_eq!(Config::load().polish.clean, CleanMode::Off);
-    assert_eq!(about(&rt), "takes are pasted as said");
+    assert_eq!(about(&rt), "Takes are pasted as said");
     rt.state.cfg.polish.backend.clear();
     rt.invalidate();
     rt.frame(1.0 / 60.0);
-    assert_eq!(about(&rt), "no backend chosen below");
+    assert!(
+        rt.find("clean-mode").is_none() && rt.find("run-on-ollama").is_some(),
+        "off: the places it can run instead"
+    );
 }
 
 /// Position: the presets one click each, Custom once it was dragged, and
@@ -2062,6 +2172,7 @@ fn the_shortcuts_and_look_cards_fit_the_page() {
     for size in [REAL, SMALLEST] {
         let mut rt = window_sized(size);
         rt.state.cfg.desk.custom = true;
+        rt.state.cfg.polish.backend = "ollama".into();
         for (tab, cards) in [
             (
                 "shortcuts",
@@ -2190,17 +2301,13 @@ fn dictation_stats_and_raw_toggle_work_on_home_and_history() {
     assert_eq!(st.takes, 2);
     assert_eq!(st.words, 14);
     assert!(st.saved_secs > 0);
-    assert!(st.live_wpm);
-    assert_eq!(st.wpm, 150);
-    assert_eq!(home::format_saved(0), "0 min");
-    assert_eq!(home::format_saved(45), "45 sec");
-    assert_eq!(home::format_saved(180), "3 min");
-    assert_eq!(home::format_saved(5400), "1.5 hr");
+    assert_eq!(home::format_saved(61), "a minute");
+    assert_eq!(home::format_saved(180), "3 minutes");
+    assert_eq!(home::format_saved(7300), "2 hours");
 
-    // Stats card and raw toggle button render on Home
+    // The stats and the Raw and Clean switch are on Dictate.
     assert!(rt.find("stats").is_some());
-    assert!(rt.find("raw").is_some());
-    click(&mut rt, "raw");
+    click(&mut rt, "version-control/segments/raw");
     assert!(rt.state.show_raw);
     click(&mut rt, "copy-last");
     assert_eq!(
@@ -2210,13 +2317,13 @@ fn dictation_stats_and_raw_toggle_work_on_home_and_history() {
 
     // History also reflects Raw/Cleaned toggle and copies the active view
     click(&mut rt, "history");
-    assert!(rt.find("toggle-raw").is_some());
+    assert!(rt.find("entry0/actions/raw").is_some());
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(
         COPIED.lock().unwrap().last().map(String::as_str),
         Some("um this is a second dictation take with ten total words")
     );
-    click(&mut rt, "toggle-raw");
+    click(&mut rt, "entry0/actions/raw");
     assert!(!rt.state.show_raw);
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(
@@ -2226,11 +2333,11 @@ fn dictation_stats_and_raw_toggle_work_on_home_and_history() {
 }
 
 #[test]
-fn smart_app_presets_and_mlx_fast_picks_work_on_cleanup() {
+fn the_usual_apps_and_the_small_mlx_models_are_a_click_away() {
     COPIED.lock().unwrap().clear();
     let mut rt = window();
     rt.state.copy = fake_copy;
-    // Seed a custom Slack rule to verify presets never overwrite user rules.
+    // Seed a custom Slack rule to verify they never overwrite user rules.
     rt.state.cfg.polish.apps.push(wrat_core::config::AppStyle {
         app: "com.tinyspeck.slackmacgap".into(),
         name: "Slack".into(),
@@ -2239,9 +2346,10 @@ fn smart_app_presets_and_mlx_fast_picks_work_on_cleanup() {
         instructions: "Keep my custom rule".into(),
     });
     click(&mut rt, "cleanup");
-    click(&mut rt, "add-smart-presets");
+    unfold(&mut rt, "app-styles");
+    click(&mut rt, "add-usual-apps");
 
-    assert_eq!(rt.state.cfg.polish.apps.len(), apps::SMART_APP_PRESETS.len());
+    assert_eq!(rt.state.cfg.polish.apps.len(), apps::USUAL_APPS.len());
     let slack = rt
         .state
         .cfg
@@ -2273,21 +2381,17 @@ fn smart_app_presets_and_mlx_fast_picks_work_on_cleanup() {
 
     // Clicking again is idempotent.
     let count = rt.state.cfg.polish.apps.len();
-    click(&mut rt, "add-smart-presets");
+    click(&mut rt, "add-usual-apps");
     assert_eq!(rt.state.cfg.polish.apps.len(), count);
 
-    // Selecting MLX shows curated ultra-fast picks with 1-click Use and Copy install.
-    click(&mut rt, "on-mac/group-chips/run-on-chips/run-on-mlx");
-    assert!(rt.find("mlx-picks").is_some());
-    click(&mut rt, "mlx-pick-1/use");
+    // MLX has small models to pick from before any is on this Mac.
+    click(&mut rt, "run-on-mlx");
+    click(&mut rt, "polish-model-pick");
+    opened(&rt, "polish-model-pick");
+    pick(&mut rt, cleanup::MLX_PICKS[1].0);
     assert_eq!(
         rt.state.cfg.polish.models.get("mlx").map(String::as_str),
-        Some(cleanup::MLX_FAST_PICKS[1].0)
-    );
-    click(&mut rt, "copy-mlx-install");
-    assert_eq!(
-        COPIED.lock().unwrap().last().map(String::as_str),
-        Some("uv tool install mlx-lm")
+        Some(cleanup::MLX_PICKS[1].0)
     );
 }
 
@@ -2317,10 +2421,10 @@ fn all_pages_fit_compact_600x460_window() {
 }
 
 #[test]
-fn setup_step_4_quick_look_chips_and_adjusting_toggle_work() {
+fn the_setups_look_step_changes_the_look_and_frees_the_overlay() {
     let (mut rt, rx) = listening();
     rt.state.open_setup();
-    rt.state.setup_step(3);
+    rt.state.setup_step(super::setup::LOOK);
     rt.invalidate();
     rt.frame(1.0 / 60.0);
 
@@ -2328,12 +2432,12 @@ fn setup_step_4_quick_look_chips_and_adjusting_toggle_work() {
     let cmds: Vec<Cmd> = rx.try_iter().collect();
     assert!(cmds.iter().any(|c| matches!(c, Cmd::SetAdjusting(true))));
 
-    // Quick visualizer and palette chips on Step 4 update config live.
+    // The swatches change the look at once.
     assert!(rt.find("setup-look").is_some());
     assert!(rt.find("setup-overlay-hint").is_some());
-    click(&mut rt, "setup-viz-chips/setup-viz-warp");
+    click(&mut rt, "warp");
     assert_eq!(rt.state.cfg.desk.viz, "warp");
-    click(&mut rt, "setup-palette-chips/setup-palette-synthwave");
+    click(&mut rt, "palettes/palette-synthwave");
     assert_eq!(rt.state.cfg.theme, "synthwave");
 
     // Finishing setup locks floating overlay adjustment again.
@@ -2342,7 +2446,7 @@ fn setup_step_4_quick_look_chips_and_adjusting_toggle_work() {
     let cmds: Vec<Cmd> = rx.try_iter().collect();
     assert!(cmds.iter().any(|c| matches!(c, Cmd::SetAdjusting(false))));
 
-    // Look page "Adjust floating position" toggle controls SetAdjusting.
+    // The Look page's switch controls SetAdjusting.
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     click(&mut rt, "look");
@@ -2357,16 +2461,20 @@ fn setup_step_4_quick_look_chips_and_adjusting_toggle_work() {
 }
 
 #[test]
-fn starter_snippets_and_home_quick_style_selector_work() {
+fn the_style_changes_on_dictate_and_examples_never_overwrite() {
     let mut rt = window();
-    // Home quick style selector switches rewrite style in 1 click.
-    assert!(rt.find("home-style").is_some());
-    click(&mut rt, "home-style-chips/home-style-code");
+    // Without a rewrite, the style's menu leads to where one is set up.
+    click(&mut rt, "use-style");
+    pick(&mut rt, "wrat:more");
+    assert_eq!(rt.state.tab, Tab::Cleanup);
+    rt.state.cfg.polish.backend = "ollama".into();
+    click(&mut rt, "home");
+    click(&mut rt, "use-style");
+    opened(&rt, "use-style");
+    pick(&mut rt, "code");
     assert_eq!(rt.state.cfg.polish.style, "code");
-    click(&mut rt, "home-style-chips/home-style-casual");
-    assert_eq!(rt.state.cfg.polish.style, "casual");
 
-    // Starter snippets on Post-processing -> Replacements are non-overwriting & idempotent.
+    // The example replacements go in once, around what is there.
     rt.state
         .cfg
         .polish
@@ -2376,6 +2484,7 @@ fn starter_snippets_and_home_quick_style_selector_work() {
             text: "custom-shrug".into(),
         });
     click(&mut rt, "cleanup");
+    unfold(&mut rt, "replacements");
     click(&mut rt, "add-starter-snippets");
     assert_eq!(
         rt.state.cfg.polish.replacements.len(),
@@ -2406,37 +2515,45 @@ fn starter_snippets_and_home_quick_style_selector_work() {
     assert_eq!(rt.state.cfg.polish.replacements.len(), count);
 }
 
+/// An example goes under what is already written, once, and is saved.
 #[test]
-fn prompt_presets_fill_style_and_instructions_and_fit_windows() {
-    for size in [REAL, (600.0, 460.0)] {
-        let mut rt = window_sized(size);
-        click(&mut rt, "cleanup");
-        let (page, _) = rt
-            .presented(&format!("content-{:?}", rt.state.tab))
-            .expect("page");
-        let (presets_rect, _) = reveal_rect(&mut rt, "prompt-presets");
-        assert!(
-            presets_rect[0] >= page[0] - 0.5
-                && presets_rect[0] + presets_rect[2] <= page[0] + page[2] + 0.5,
-            "prompt-presets at {size:?}: {presets_rect:?} in {page:?}"
-        );
-        // Clicking a preset sets both style and custom instructions.
-        let email = &cleanup::PROMPT_PRESETS[0];
-        click(&mut rt, "preset-chips/preset-email");
-        assert_eq!(rt.state.cfg.polish.style, email.style);
-        assert_eq!(rt.state.cfg.polish.instructions, email.prompt);
-        assert_eq!(rt.state.instructions.text, email.prompt);
-
-        let code = &cleanup::PROMPT_PRESETS[3];
-        click(&mut rt, "preset-chips/preset-code");
-        assert_eq!(rt.state.cfg.polish.style, code.style);
-        assert_eq!(rt.state.cfg.polish.instructions, code.prompt);
-        assert_eq!(rt.state.instructions.text, code.prompt);
-
-        // 1-click Clear empties custom instructions.
-        click(&mut rt, "clear-instructions");
-        assert!(rt.state.cfg.polish.instructions.is_empty());
-        assert!(rt.state.instructions.text.is_empty());
-        assert!(rt.find("clear-instructions").is_none());
+fn examples_add_to_the_instructions() {
+    let mut rt = window();
+    rt.state.cfg.polish.instructions = "Sign off as Sam.".into();
+    click(&mut rt, "cleanup");
+    for _ in 0..2 {
+        click(&mut rt, "add-example");
+        opened(&rt, "add-example");
+        pick(&mut rt, "british");
     }
+    assert_eq!(
+        rt.state.cfg.polish.instructions,
+        "Sign off as Sam.\nUse British spelling."
+    );
+    assert_eq!(rt.state.instructions.text, rt.state.cfg.polish.instructions);
+}
+
+/// "Rewrite as" shows its version beside the others, copies it, and is put
+/// away by the next take.
+#[test]
+fn a_take_rewritten_is_a_version_of_it() {
+    COPIED.lock().unwrap().clear();
+    let mut rt = with_history(&["one"]);
+    rt.state.status.last = Some("One.".into());
+    rt.state.rewrite = Some(home::Rewrite {
+        style: "email",
+        of: "One.".into(),
+        text: Some(Ok("Hello, one.".into())),
+    });
+    rt.state.show_rewrite = true;
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("version-control/segments/again").is_some());
+    click(&mut rt, "copy-last");
+    click(&mut rt, "version-control/segments/clean");
+    click(&mut rt, "copy-last");
+    assert_eq!(*COPIED.lock().unwrap(), ["Hello, one.", "One."]);
+    rt.state.status.last = Some("Two.".into());
+    rt.state.show_rewrite = true;
+    assert_eq!(rt.state.last_shown().as_deref(), Some("Two."));
 }

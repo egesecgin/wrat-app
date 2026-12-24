@@ -1,121 +1,298 @@
-//! Look: the graph, what a take shows and where, and the window itself.
+//! Look: the overlay as it will be, the views and colours to pick from, what
+//! a take shows and where, and the window itself.
 
 use super::controls::*;
 use super::*;
 
-pub(super) fn look(s: &Studio, p: Ink) -> El {
-    let d = &s.cfg.desk;
-    // Twelve views don't fit a segmented control: a block of chips instead.
-    let mut views = row()
-        .key("views")
-        .role("radiogroup")
-        .flex_wrap()
-        .gaps(6.0, 6.0);
-    for (id, title) in viz::VIEWS {
-        views = views.child(chip(p, id, title, d.viz == id, false).on_press(
-            move |s: &mut Studio| {
-                s.cfg.desk.viz = id.to_string();
-                s.cfg.randomize = false;
-                s.changed();
-            },
-        ));
+/// Points. The stage the overlay is shown on.
+const STAGE_H: f32 = 184.0;
+
+/// The desktop the overlay sits on, made up: soft light and dark ground, so
+/// the overlay reads as something that floats.
+fn stage(p: Ink) -> El {
+    let (a, b) = if p.dark {
+        (
+            rune::oklch(0.33, 0.035, 265.0),
+            rune::oklch(0.24, 0.03, 300.0),
+        )
+    } else {
+        (
+            rune::oklch(0.88, 0.035, 250.0),
+            rune::oklch(0.8, 0.05, 300.0),
+        )
+    };
+    col()
+        .w_full()
+        .h(STAGE_H)
+        .radius(16.0)
+        .linear_gradient(2.4, [(0.0, a), (1.0, b)])
+        .border(p.hair, p.t.card_border)
+        .center()
+}
+
+/// How much the overlay is made smaller to fit the stage, for this look.
+fn shrink(d: &wrat_core::config::Desk) -> f32 {
+    if d.mode != "stage" {
+        return 1.0;
     }
-    let done_title = match d.done.as_str() {
-        "off" => "Off".to_string(),
+    let (w, h) = crate::session::display_size(d.stage);
+    ((STAGE_H - 24.0) / h).min(300.0 / w).min(1.0)
+}
+
+/// Points. The graph inside the overlay, as drawn on the stage.
+fn graph_size(d: &wrat_core::config::Desk) -> (f32, f32) {
+    if d.mode == "stage" {
+        let k = shrink(d);
+        let (w, h) = crate::session::display_graph(d.stage);
+        (w * k, h * k)
+    } else {
+        crate::session::capsule_graph(&d.size)
+    }
+}
+
+/// What a take will look like: the capsule or the display, in the view,
+/// colours and size chosen, with a made-up voice moving in it.
+pub(super) fn overlay(s: &Studio, p: Ink, key: &str) -> El {
+    let d = &s.cfg.desk;
+    let (gw, gh) = graph_size(d);
+    let ground = rune::oklch(0.16, 0.012, 285.0);
+    let graph = el()
+        .key("sample")
+        .size(gw, gh)
+        .pixels_fit(&s.sample, rune::SurfaceFit::Fill)
+        .a11y_hidden();
+    let dot = el()
+        .key("dot")
+        .size(8.0, 8.0)
+        .radius(4.0)
+        .fill(rune::oklch(0.66, 0.22, 25.0));
+    let clock = text("0:07")
+        .font(TextStyle::new(12.0, 550.0).features("'tnum' 1"))
+        .color(Color::WHITE.alpha(0.92));
+    let shape = if d.mode == "stage" {
+        let k = shrink(d);
+        let (w, h) = crate::session::display_size(d.stage);
+        let pad = crate::session::DISPLAY_PAD * k;
+        col()
+            .key("shape")
+            .size(w * k, h * k)
+            .px(pad)
+            .pt(pad)
+            .radius(16.0)
+            .fill(ground)
+            .border(1.0, Color::WHITE.alpha(0.13))
+            .shadow(10.0, 30.0, Color::BLACK.alpha(0.35))
+            .child(graph)
+            .child(
+                row()
+                    .key("bar")
+                    .grow(1.0)
+                    .px(4.0)
+                    .center_y()
+                    .justify_between()
+                    .child(dot)
+                    .child(clock),
+            )
+    } else {
+        let (w, h) = crate::session::capsule_size(&d.size);
+        row()
+            .key("shape")
+            .size(w, h)
+            .px(14.0)
+            .gap(9.0)
+            .center_y()
+            .radius(h / 2.0)
+            .fill(ground)
+            .border(1.0, Color::WHITE.alpha(0.13))
+            .shadow(6.0, 18.0, Color::BLACK.alpha(0.35))
+            .child(dot)
+            .child(graph)
+            .child(clock)
+    };
+    stage(p)
+        .key(key)
+        .label(if d.mode == "stage" {
+            "Preview of the display"
+        } else {
+            "Preview of the capsule"
+        })
+        .child(shape)
+}
+
+/// Views to pick from, each drawn small in the palette in use. `ids` in
+/// the order given.
+pub(super) fn view_thumbs(s: &Studio, p: Ink, ids: &[&str]) -> El {
+    let across = match (ids.len(), p.w) {
+        (n, _) if n <= 6 => n,
+        (_, w) if w >= 640.0 => 6,
+        (_, w) if w >= 440.0 => 4,
+        _ => 3,
+    };
+    let mut grid = col().key("views").role("radiogroup").w_full().gap(10.0);
+    for (i, line) in ids.chunks(across).enumerate() {
+        let mut cells = el()
+            .key(format!("line{i}"))
+            .w_full()
+            .equal_columns(across)
+            .gap(10.0);
+        for id in line {
+            let Some(&(id, name)) = viz::VIEWS.iter().find(|(v, _)| v == id) else {
+                continue;
+            };
+            let on = s.cfg.desk.viz == id && !s.cfg.randomize;
+            let mut face = el()
+                .key("face")
+                .w_full()
+                .h(46.0)
+                .radius(9.0)
+                .fill(rune::oklch(0.16, 0.012, 285.0))
+                .outline(if on { 2.0 } else { 0.0 }, 2.0, p.accent)
+                .a11y_hidden();
+            if let Some((_, px)) = s.thumbs.iter().find(|(v, _)| *v == id) {
+                face = face.pixels_fit(px, rune::SurfaceFit::Fill);
+            }
+            cells = cells.child(
+                col()
+                    .key(id)
+                    .role("radio")
+                    .label(name)
+                    .checked(on)
+                    .focusable(true)
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(9.0)
+                    .on_press(move |s: &mut Studio| {
+                        s.cfg.desk.viz = id.to_string();
+                        s.cfg.randomize = false;
+                        s.changed();
+                    })
+                    .child(face)
+                    .child(
+                        text(name)
+                            .key("name")
+                            .font(TextStyle::new(11.5, if on { 620.0 } else { 450.0 }))
+                            .color(if on { p.t.text } else { p.t.text_secondary })
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+        grid = grid.child(cells);
+    }
+    grid
+}
+
+/// Turn "Open at login" over.
+pub(super) fn flip_login(s: &mut Studio) {
+    match login::set(!s.at_login) {
+        Ok(()) => s.at_login = !s.at_login,
+        Err(why) => s.note = why,
+    }
+}
+
+/// Points. A view's small picture.
+const THUMB: (usize, usize) = (112, 46);
+
+impl Studio {
+    /// Draw every view small in the palette in use, if it isn't already.
+    pub(super) fn draw_thumbs(&mut self) {
+        let want = format!("{} {:?}", self.cfg.theme, self.cfg.desk.colors);
+        if self.thumbs_in == want {
+            return;
+        }
+        self.thumbs_in = want;
+        if self.thumbs.is_empty() {
+            self.thumbs = viz::VIEWS
+                .iter()
+                .map(|(id, _)| (*id, Pixels::new()))
+                .collect();
+        }
+        let (thumbs, pal) = (self.thumbs.clone(), wrat_core::palette::of(&self.cfg));
+        let draw = move || {
+            // The same moment of the same voice in each, worked out once.
+            static VOICE: std::sync::OnceLock<viz::Signal> = std::sync::OnceLock::new();
+            let voice = VOICE.get_or_init(|| viz::demo_signal(2.6));
+            let (w, h) = (THUMB.0 * 2, THUMB.1 * 2);
+            for (id, px) in thumbs {
+                px.set(w as u32, h as u32, viz::render(id, voice, &pal, w, h, 2.0));
+            }
+        };
+        // Off the window's thread where there is one to come back to.
+        if self.me.is_some() {
+            std::thread::spawn(draw);
+        } else {
+            draw();
+        }
+    }
+
+    /// The overlay's graph follows the look, and moves for a while after
+    /// each change to it while someone is looking.
+    pub(super) fn sync_sample(&mut self) {
+        let on_page = self.setup == Some(super::setup::LOOK)
+            || (self.setup.is_none() && self.tab == Tab::Look);
+        let seen = on_page && self.open && self.shown;
+        if !seen {
+            self.sampler = None;
+            self.sampled.clear();
+            return;
+        }
+        let d = &self.cfg.desk;
+        let (w, h) = graph_size(d);
+        let want = format!("{} {} {:?} {w} {h}", d.viz, self.cfg.theme, d.colors);
+        if self.sampled == want {
+            return;
+        }
+        self.sampled = want;
+        let size = ((w * 2.0) as usize, (h * 2.0) as usize);
+        self.sampler = if self.me.is_some() && !access::reduce_motion() {
+            Some(meter::Sample::start(
+                d.viz.clone(),
+                wrat_core::palette::of(&self.cfg),
+                self.sample.clone(),
+                size,
+            ))
+        } else {
+            self.still_sample();
+            None
+        };
+    }
+
+    /// The overlay's graph, drawn once: with reduced motion, and in made-up
+    /// windows.
+    pub fn still_sample(&self) {
+        let (w, h) = graph_size(&self.cfg.desk);
+        let (w, h) = ((w * 2.0) as usize, (h * 2.0) as usize);
+        self.sample.set(
+            w as u32,
+            h as u32,
+            viz::render(
+                &self.cfg.desk.viz,
+                &viz::demo_signal(2.6),
+                &wrat_core::palette::of(&self.cfg),
+                w,
+                h,
+                2.0,
+            ),
+        );
+    }
+}
+
+fn done_name(id: &str) -> String {
+    match id {
+        "off" => "Nothing".to_string(),
         id => viz::DONE_FX
             .iter()
             .find(|(fx, _)| *fx == id)
             .map(|(_, name)| name.to_string())
-            .unwrap_or_else(|| "Random".into()),
-    };
-    let mut rows = vec![
-        col()
-            .key("view")
-            .px(space::S3)
-            .py(10.0)
-            .gap(8.0)
-            .child(text("View").font(type_::BODY).color(p.t.text))
-            .child(views),
-        col()
-            .key("colors")
-            .px(space::S3)
-            .py(10.0)
-            .gap(10.0)
-            .child(text("Colors").font(type_::BODY).color(p.t.text))
-            .child(super::colors::swatches(s, p)),
-    ];
-    if s.cfg.theme == wrat_core::palette::CUSTOM {
-        rows.extend(super::colors::editor(s, p));
+            .unwrap_or_else(|| "A different one each time".into()),
     }
-    rows.extend([
-        setting(
-            p,
-            "split",
-            "Mic and system audio",
-            "when both are recorded",
-            segmented(
-                p,
-                "split",
-                &[("one", "One graph"), ("two", "Side by side")],
-                if s.cfg.desk.split { "two" } else { "one" },
-                |s, v| {
-                    s.cfg.desk.split = v == "two";
-                    s.changed();
-                },
-            ),
-            None,
-        ),
-        setting(
-            p,
-            "surprise",
-            "Surprise me",
-            "a different view and colors for every take",
-            toggle(p, s.cfg.randomize),
-            Some(|s: &mut Studio| {
-                s.cfg.randomize = !s.cfg.randomize;
-                s.changed();
-            }),
-        ),
-        setting(
-            p,
-            "done",
-            "When a take lands",
-            "",
-            picker(
-                p,
-                "done-pick",
-                &done_title,
-                |s: &mut Studio, tx: &mut Tx| {
-                    let mut options = vec![
-                        ("random".to_string(), "Random".to_string()),
-                        ("off".to_string(), "Off".to_string()),
-                    ];
-                    options.extend(
-                        viz::DONE_FX
-                            .iter()
-                            .map(|(id, name)| (id.to_string(), name.to_string())),
-                    );
-                    let current = s.cfg.desk.done.clone();
-                    tx.popup_menu(
-                        PopupMenu::picker(options, &current),
-                        "done-pick",
-                        |s: &mut Studio, picked, _| {
-                            if let Some(id) = picked {
-                                s.cfg.desk.done = id.to_string();
-                                s.changed();
-                            }
-                        },
-                    );
-                },
-            ),
-            None,
-        ),
-    ]);
-    let graph = section(p, "graph", "Graph", rows);
+}
 
-    // What a take shows, and where: one card, whichever shape it is.
-    let display = d.mode == "stage";
-    let mut place = vec![setting(
+/// The shape and its size, under the stage.
+fn shape_rows(s: &Studio, p: Ink) -> Vec<El> {
+    let d = &s.cfg.desk;
+    let sizes = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
+    let mode = setting(
         p,
         "mode",
         "Shown as",
@@ -131,28 +308,22 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
             },
         ),
         None,
-    )];
-    place.push(if display {
+    );
+    let size = if d.mode == "stage" {
         setting(
             p,
             "display-size",
             "Size",
             "",
-            segmented(
-                p,
-                "display-size",
-                &[("small", "Small"), ("medium", "Medium"), ("large", "Large")],
-                display_id(d.stage),
-                |s, v| {
-                    s.cfg.desk.stage = DISPLAYS
-                        .iter()
-                        .find(|(id, _)| *id == v)
-                        .map(|(_, size)| *size)
-                        .unwrap_or(DISPLAYS[1].1);
-                    s.resize_spot(s.cfg.desk.stage);
-                    s.changed();
-                },
-            ),
+            segmented(p, "display-size", &sizes, display_id(d.stage), |s, v| {
+                s.cfg.desk.stage = DISPLAYS
+                    .iter()
+                    .find(|(id, _)| *id == v)
+                    .map(|(_, size)| *size)
+                    .unwrap_or(DISPLAYS[1].1);
+                s.resize_spot(s.cfg.desk.stage);
+                s.changed();
+            }),
             None,
         )
     } else {
@@ -161,38 +332,26 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
             "size",
             "Size",
             "",
-            segmented(
-                p,
-                "size",
-                &[("small", "Small"), ("medium", "Medium"), ("large", "Large")],
-                &d.size,
-                |s, v| {
-                    s.cfg.desk.size = v.to_string();
-                    s.resize_spot(crate::session::capsule_size(v));
-                    s.changed();
-                },
-            ),
+            segmented(p, "size", &sizes, &d.size, |s, v| {
+                s.cfg.desk.size = v.to_string();
+                s.resize_spot(crate::session::capsule_size(v));
+                s.changed();
+            }),
             None,
         )
-    });
-    place.push(setting(
-        p,
-        "adjust-overlay",
-        "Adjust floating position",
-        "unlock dragging and resizing on the floating overlay",
-        toggle(p, s.adjusting),
-        Some(|s: &mut Studio| {
-            let next = !s.adjusting;
-            s.set_adjusting(next);
-        }),
-    ));
+    };
+    vec![mode, size]
+}
+
+fn position_row(s: &Studio, p: Ink) -> El {
+    let d = &s.cfg.desk;
     let current = if d.custom {
         "custom"
     } else {
         crate::place::preset_id(d)
     };
-    let current_name = if current == "custom" {
-        "Custom"
+    let name = if current == "custom" {
+        "Where you put it"
     } else {
         crate::place::PRESETS
             .iter()
@@ -200,7 +359,7 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
             .map(|(_, name, ..)| *name)
             .unwrap_or("Top center")
     };
-    place.push(setting(
+    setting(
         p,
         "position",
         "Position",
@@ -212,7 +371,7 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
             .child(picker(
                 p,
                 "place-pick",
-                current_name,
+                name,
                 |s: &mut Studio, tx: &mut Tx| {
                     let d = &s.cfg.desk;
                     let mut options: Vec<(String, String)> = crate::place::PRESETS
@@ -220,7 +379,7 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
                         .map(|(id, name, ..)| (id.to_string(), name.to_string()))
                         .collect();
                     if d.custom || !d.spots.is_empty() {
-                        options.push(("custom".into(), "Custom".into()));
+                        options.push(("custom".into(), "Where you put it".into()));
                     }
                     let current = if d.custom {
                         "custom"
@@ -250,9 +409,50 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
                 s.reset_place()
             })),
         None,
+    )
+}
+
+pub(super) fn look(s: &Studio, p: Ink) -> El {
+    let d = &s.cfg.desk;
+    let ids: Vec<&str> = viz::VIEWS.iter().map(|(id, _)| *id).collect();
+    let mut colors = vec![
+        col()
+            .key("colors")
+            .px(space::S3)
+            .py(12.0)
+            .child(super::colors::swatches(s, p)),
+    ];
+    if s.cfg.theme == wrat_core::palette::CUSTOM {
+        colors.extend(super::colors::editor(s, p));
+    }
+    colors.push(setting(
+        p,
+        "surprise",
+        "Surprise me",
+        "Another view and other colors for every take",
+        toggle(p, s.cfg.randomize),
+        Some(|s: &mut Studio| {
+            s.cfg.randomize = !s.cfg.randomize;
+            s.changed();
+        }),
     ));
-    if !display {
-        place.push(setting(
+
+    let mut during = vec![
+        position_row(s, p),
+        setting(
+            p,
+            "adjust-overlay",
+            "Move it by hand",
+            "Shows it now, to drag and resize",
+            toggle(p, s.adjusting),
+            Some(|s: &mut Studio| {
+                let next = !s.adjusting;
+                s.set_adjusting(next);
+            }),
+        ),
+    ];
+    if d.mode != "stage" {
+        during.push(setting(
             p,
             "show",
             "Visible",
@@ -260,7 +460,7 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
             segmented(
                 p,
                 "show",
-                &[("recording", "While recording"), ("always", "Always")],
+                &[("recording", "During a take"), ("always", "Always")],
                 &d.show,
                 |s, v| {
                     s.cfg.desk.show = v.to_string();
@@ -270,11 +470,72 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
             None,
         ));
     }
+    during.push(setting(
+        p,
+        "split",
+        "Mic and system audio",
+        "When both are recorded",
+        segmented(
+            p,
+            "split",
+            &[("one", "One graph"), ("two", "Side by side")],
+            if d.split { "two" } else { "one" },
+            |s, v| {
+                s.cfg.desk.split = v == "two";
+                s.changed();
+            },
+        ),
+        None,
+    ));
+    during.push(setting(
+        p,
+        "done",
+        "When the words land",
+        "",
+        picker(
+            p,
+            "done-pick",
+            &done_name(&d.done),
+            |s: &mut Studio, tx: &mut Tx| {
+                let mut options: Vec<(String, String)> = ["random", "off"]
+                    .map(|id| (id.to_string(), done_name(id)))
+                    .to_vec();
+                options.extend(
+                    viz::DONE_FX
+                        .iter()
+                        .map(|(id, name)| (id.to_string(), name.to_string())),
+                );
+                let current = s.cfg.desk.done.clone();
+                tx.popup_menu(
+                    PopupMenu::picker(options, &current),
+                    "done-pick",
+                    |s: &mut Studio, picked, _| {
+                        if let Some(id) = picked {
+                            s.cfg.desk.done = id.to_string();
+                            s.changed();
+                        }
+                    },
+                );
+            },
+        ),
+        None,
+    ));
+    during.push(setting(
+        p,
+        "private",
+        "Hide from screen sharing",
+        "Others on a call do not see it",
+        toggle(p, d.private),
+        Some(|s: &mut Studio| {
+            s.cfg.desk.private = !s.cfg.desk.private;
+            s.changed();
+        }),
+    ));
 
     let mut app = vec![setting(
         p,
         "appearance",
-        "Window theme",
+        "Window",
         "",
         segmented(
             p,
@@ -291,19 +552,6 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
     if cfg!(target_os = "macos") {
         app.push(setting(
             p,
-            "login",
-            "Open at login",
-            "",
-            toggle(p, s.at_login),
-            Some(|s: &mut Studio| match login::set(!s.at_login) {
-                Ok(()) => s.at_login = !s.at_login,
-                Err(why) => s.note = why,
-            }),
-        ));
-    }
-    if cfg!(target_os = "macos") {
-        app.push(setting(
-            p,
             "tray-color",
             "Menu-bar icon in color",
             "",
@@ -313,28 +561,42 @@ pub(super) fn look(s: &Studio, p: Ink) -> El {
                 s.changed();
             }),
         ));
+        app.push(setting(
+            p,
+            "login",
+            "Open at login",
+            "",
+            toggle(p, s.at_login),
+            Some(flip_login),
+        ));
     }
-    app.push(setting(
-        p,
-        "private",
-        "Hide from screen sharing",
-        "keeps it out of recordings and shared screens",
-        toggle(p, d.private),
-        Some(|s: &mut Studio| {
-            s.cfg.desk.private = !s.cfg.desk.private;
-            s.changed();
-        }),
-    ));
 
     col()
         .key("look")
-        .gap(16.0)
+        .gap(20.0)
         .child(heading(p, "Look", ""))
-        .child(preview_panel(s, p, "look-preview").py(14.0))
-        .child(graph)
-        .child(section(p, "on-screen", "During a take", place))
-        .child(section(p, "app", "App", app))
+        .child(
+            col()
+                .key("overlay-block")
+                .gap(space::S2)
+                .child(overlay(s, p, "look-preview"))
+                .child(section_bare(p, "shape-card", shape_rows(s, p))),
+        )
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
+        .child(section(
+            p,
+            "graph",
+            "View",
+            vec![
+                el().key("view")
+                    .px(space::S3)
+                    .py(14.0)
+                    .child(view_thumbs(s, p, &ids)),
+            ],
+        ))
+        .child(section(p, "palette", "Colors", colors))
+        .child(section(p, "on-screen", "During a take", during))
+        .child(section(p, "app", "Window and menu bar", app))
 }
 
 impl Studio {

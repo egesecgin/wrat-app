@@ -273,8 +273,9 @@ fn save_window_size(size: (f32, f32)) {
 
 fn run() {
     let cfg = Config::load();
-    let first_run =
-        Config::path().map(|p| !p.exists()).unwrap_or(false) || cfg.hotkeys().is_empty();
+    let first_run = Config::path().map(|p| !p.exists()).unwrap_or(false)
+        || cfg.hotkeys().is_empty()
+        || studio::setup::left_at().is_some();
     let (tx, rx) = mpsc::channel::<Cmd>();
     let (preview, graph, display_pixels, clock) = (
         Pixels::new(),
@@ -822,7 +823,6 @@ fn run() {
         });
         let (first_look, me, files_main) = (cfg.clone(), main.clone(), main.clone());
         let sheet = toggle_sheet.clone();
-        let setup_adjusting = set_adjusting.clone();
         main.update(move |s: &mut Studio, _| {
             s.tx = Some(tx.clone());
             s.me = Some(me);
@@ -831,6 +831,7 @@ fn run() {
             s.apply = Some(apply);
             s.open_main = Some(open_main.clone());
             s.listen();
+            s.resume_models();
             // Something wrat needs is not allowed: say so now, with the way
             // to fix it in front, rather than when a take quietly fails.
             // A scripted run takes nothing from the app in front.
@@ -898,7 +899,6 @@ fn run() {
                 s.open = true;
                 if !s.cfg.setup_done {
                     s.open_setup();
-                    setup_adjusting(true);
                 }
                 s.sync_preview();
             }
@@ -1479,7 +1479,7 @@ fn preview_studio() -> Studio {
         (session::PREVIEW.0 * 2.0) as usize,
         (session::PREVIEW.1 * 2.0) as usize,
     );
-    let signal = viz::demo_signal(2.6);
+    let signal = viz::demo_signal(6.6);
     preview.set(
         w as u32,
         h as u32,
@@ -1503,6 +1503,8 @@ fn preview_studio() -> Studio {
         "about" => studio::Tab::About,
         _ => studio::Tab::Home,
     };
+    // `meetings`, `meeting`, `notes`, `file`: pages laid out ahead of core.
+    studio::demo::dress(&mut s, &get(1, "home"));
     if s.tab == studio::Tab::About {
         s.update = update::demo(parts.get(5).copied().unwrap_or(""));
     }
@@ -1656,6 +1658,7 @@ fn preview_studio() -> Studio {
     s.usage = (523 << 20, 685);
     s.status.last = s.index.newest().next().map(|e| e.text.clone());
     s.status.raw = Some("um so the the meeting is on tuesday at two actually no at three and we need to uh bring the slides the budget and the contract".into());
+    studio::demo::finish(&mut s, parts.get(5).copied().unwrap_or(""));
     s
 }
 

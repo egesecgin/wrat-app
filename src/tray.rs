@@ -23,16 +23,20 @@ pub enum Pick {
 
 const ITEMS: [(&str, &str, Pick); 11] = [
     ("toggle", "Start or stop dictation", Pick::Toggle),
-    ("system", "Record system audio", Pick::System),
-    ("both", "Record mic + system audio", Pick::Both),
+    ("system", "Dictate system audio", Pick::System),
+    ("both", "Dictate mic + system", Pick::Both),
     ("file", "Transcribe a file…", Pick::File),
-    ("open", "Open wrat", Pick::Open),
+    ("open", "Open Wrat", Pick::Open),
     ("search", "Search history…", Pick::Search),
     ("shortcuts", "Show shortcuts", Pick::Shortcuts),
-    ("recordings", "Open recordings folder", Pick::Recordings),
-    ("display", "Switch capsule / display", Pick::Display),
+    ("recordings", "Show recordings in Finder", Pick::Recordings),
+    (
+        "display",
+        "Switch between capsule and display",
+        Pick::Display,
+    ),
     ("update", "Check for updates…", Pick::Update),
-    ("quit", "Quit wrat", Pick::Quit),
+    ("quit", "Quit Wrat", Pick::Quit),
 ];
 
 /// Rewrite styles offered in the menu-bar submenu: (menu id, label, config id).
@@ -48,7 +52,13 @@ pub const STYLE_ITEMS: [(&str, &str, &str); 6] = [
 /// A line goes above these items.
 const SEPARATE: [usize; 3] = [3, 4, 9];
 
+/// The item at the very top while a newer version is out.
+const NEWER: &str = "newer";
+
 fn pick(id: &str) -> Option<Pick> {
+    if id == NEWER {
+        return Some(Pick::Update);
+    }
     if let Some((.., p)) = ITEMS.iter().find(|(i, ..)| *i == id) {
         return Some(*p);
     }
@@ -69,7 +79,9 @@ pub fn has_item(id: &str) -> bool {
 /// lands on a pixel: bars 5 wide, 4 apart. `inks` colours each bar; one ink
 /// in black with alpha makes a template image, which macOS tints itself for
 /// light and dark menu bars.
-pub fn icon(px: usize, inks: [[f32; 3]; 4]) -> Vec<u8> {
+///
+/// `dot`: a newer version is out, and a dot in the corner says so.
+pub fn icon(px: usize, inks: [[f32; 3]; 4], dot: bool) -> Vec<u8> {
     let mut c = Canvas::new(px, px);
     let u = px as f32 / 36.0;
     for (i, share) in crate::icon::BARS.into_iter().enumerate() {
@@ -78,7 +90,27 @@ pub fn icon(px: usize, inks: [[f32; 3]; 4]) -> Vec<u8> {
         let y = (36.0 - tall) / 2.0 * u;
         c.bar(x, y, x + 5.0 * u, y + tall * u, 2.5 * u, 1.0, |_| inks[i]);
     }
-    c.into_rgba()
+    let mut rgba = c.into_rgba();
+    if dot {
+        // Cut a gap around it first, or it runs into the last bar.
+        let (cx, cy) = (30.0 * u, 6.0 * u);
+        for y in 0..px {
+            for x in 0..px {
+                let away = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+                let cover = |r: f32| (r * u - away + 0.5).clamp(0.0, 1.0);
+                let at = (y * px + x) * 4;
+                let left = rgba[at + 3] as f32 * (1.0 - cover(8.5));
+                let full = 255.0 * cover(5.5);
+                if full > left {
+                    for (k, ink) in inks[3].iter().enumerate() {
+                        rgba[at + k] = (ink * 255.0) as u8;
+                    }
+                }
+                rgba[at + 3] = left.max(full) as u8;
+            }
+        }
+    }
+    rgba
 }
 
 /// The menu-bar icon's inks: the palette's four marks, or black for the
@@ -98,17 +130,26 @@ pub struct Tray {
     #[cfg(target_os = "macos")]
     item: tray_icon::TrayIcon,
     #[cfg(target_os = "macos")]
-    update: Option<tray_icon::menu::MenuItem>,
+    menu: tray_icon::menu::Menu,
+    /// The item and the line under it at the top of the menu while a newer
+    /// version is out.
+    #[cfg(target_os = "macos")]
+    newer: std::cell::RefCell<
+        Option<(
+            tray_icon::menu::MenuItem,
+            tray_icon::menu::PredefinedMenuItem,
+        )>,
+    >,
+    /// The icon's colours as last set.
+    #[cfg(target_os = "macos")]
+    colors: std::cell::Cell<Option<[[u8; 3]; 4]>>,
     #[cfg(target_os = "macos")]
     styles: Vec<(&'static str, tray_icon::menu::CheckMenuItem)>,
 }
 
-/// The updates item's title: the newer version, once there is one.
-fn update_title(newer: Option<&str>) -> String {
-    match newer {
-        Some(v) => format!("Update to {v}…"),
-        None => "Check for updates…".to_string(),
-    }
+/// The top item's title while a newer version is out.
+fn newer_title(version: &str) -> String {
+    format!("Wrat {version} is out…")
 }
 
 /// The first item's title, with the main shortcut beside it.
@@ -130,27 +171,57 @@ impl Tray {
         let _ = hint;
     }
 
-    /// A newer version was found (or not): the updates item says so.
+    /// A newer version is out (or not): an item at the top of the menu, and
+    /// a dot on the icon. Main thread only.
     pub fn set_update(&self, newer: Option<&str>) {
         #[cfg(target_os = "macos")]
-        if let Some(item) = &self.update {
-            item.set_text(update_title(newer));
+        {
+            use tray_icon::menu::{MenuItem, PredefinedMenuItem};
+            let mut have = self.newer.borrow_mut();
+            match (newer, have.as_ref()) {
+                (Some(v), Some((item, _))) => item.set_text(newer_title(v)),
+                (Some(v), None) => {
+                    let item = MenuItem::with_id(NEWER, newer_title(v), true, None);
+                    let line = PredefinedMenuItem::separator();
+                    if self.menu.insert_items(&[&item, &line], 0).is_ok() {
+                        *have = Some((item, line));
+                    }
+                }
+                (None, Some((item, line))) => {
+                    let _ = self.menu.remove(item);
+                    let _ = self.menu.remove(line);
+                    *have = None;
+                }
+                (None, None) => return,
+            }
+            drop(have);
+            self.draw();
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = update_title(newer);
+        let _ = newer.map(newer_title);
     }
 
     /// The icon in the palette's colours (`Some`), or the plain template
     /// macOS tints (`None`). Main thread only.
     pub fn set_colors(&self, colors: Option<[[u8; 3]; 4]>) {
         #[cfg(target_os = "macos")]
-        if let Ok(icon) = tray_icon::Icon::from_rgba(icon(36, inks(colors)), 36, 36) {
+        {
+            self.colors.set(colors);
+            self.draw();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = colors;
+    }
+
+    #[cfg(target_os = "macos")]
+    fn draw(&self) {
+        let colors = self.colors.get();
+        let rgba = icon(36, inks(colors), self.newer.borrow().is_some());
+        if let Ok(icon) = tray_icon::Icon::from_rgba(rgba, 36, 36) {
             let _ = self
                 .item
                 .set_icon_with_as_template(Some(icon), colors.is_none());
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = colors;
     }
 
     /// Mark the active rewrite style in the submenu. Main thread only.
@@ -172,7 +243,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use tray_icon::{Icon, TrayIconBuilder};
     let menu = Menu::new();
-    let (mut toggle, mut update) = (None, None);
+    let mut toggle = None;
     let mut styles = Vec::with_capacity(STYLE_ITEMS.len());
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
         if SEPARATE.contains(&i) {
@@ -196,8 +267,6 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
                 styles.push((style_id, check));
             }
             menu.append(&sub).map_err(|e| e.to_string())?;
-        } else if *id == "update" {
-            update = Some(item);
         }
     }
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -205,10 +274,10 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
             on(p);
         }
     }));
-    let icon = Icon::from_rgba(icon(36, inks(None)), 36, 36).map_err(|e| e.to_string())?;
+    let icon = Icon::from_rgba(icon(36, inks(None), false), 36, 36).map_err(|e| e.to_string())?;
     let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip("wrat")
+        .with_menu(Box::new(menu.clone()))
+        .with_tooltip("Wrat")
         .with_icon(icon)
         .with_icon_as_template(true)
         .build()
@@ -216,7 +285,9 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
     Ok(Tray {
         _item: Box::new(()),
         toggle: toggle.ok_or("the menu has no first item")?,
-        update,
+        menu,
+        newer: Default::default(),
+        colors: Default::default(),
         styles,
         item: tray,
     })
@@ -243,7 +314,7 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
     let spec = TraySpec::new(
         "dev.wrat.desk",
         "wrat",
-        TrayIcon::rgba(32, 32, icon(32, [[1.0; 3]; 4])),
+        TrayIcon::rgba(32, 32, icon(32, [[1.0; 3]; 4], false)),
     )
     .tooltip("wrat")
     .menu(menu);
@@ -265,6 +336,20 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_version_puts_a_dot_on_the_icon() {
+        let (plain, marked) = (icon(36, inks(None), false), icon(36, inks(None), true));
+        let alpha = |rgba: &[u8], x: usize, y: usize| rgba[(y * 36 + x) * 4 + 3];
+        assert_eq!(alpha(&marked, 30, 6), 255, "the dot");
+        assert_eq!(alpha(&marked, 23, 6), 0, "and room around it");
+        assert_eq!(
+            alpha(&plain, 13, 18),
+            alpha(&marked, 13, 18),
+            "the bars stay"
+        );
+        assert_eq!(pick(NEWER), Some(Pick::Update));
+    }
 
     #[test]
     fn style_menu_items_map_to_rewrite_styles() {

@@ -20,19 +20,101 @@ pub(super) fn model_line(m: &engine::ModelInfo) -> String {
     }
 }
 
+/// The language takes are in.
+pub(super) fn language_picker(s: &Studio, p: Ink) -> El {
+    let shown = match s.cfg.language_label() {
+        "auto" => "Any language".to_string(),
+        code => language_name(code).to_string(),
+    };
+    picker(p, "lang-pick", &shown, |s: &mut Studio, tx: &mut Tx| {
+        let options: Vec<(String, String)> = wrat_core::config::LANGS
+            .iter()
+            .map(|l| {
+                let name = match *l {
+                    "auto" => "Any language",
+                    code => language_name(code),
+                };
+                (l.to_string(), name.to_string())
+            })
+            .collect();
+        let current = s.cfg.language_label().to_string();
+        tx.popup_menu(
+            PopupMenu::picker(options, &current),
+            "lang-pick",
+            |s: &mut Studio, picked, _| {
+                if let Some(id) = picked {
+                    s.cfg.language = (id != "auto").then(|| id.to_string());
+                    s.changed();
+                }
+            },
+        );
+    })
+}
+
 pub(super) fn speech(s: &Studio, p: Ink) -> El {
     let id = s.engine_id();
     let cloud = engine::is_cloud(&id);
     let ready = engine::check(&id, s.cfg.api_key_for(&id).as_deref());
     let model = model_label(s);
-    // None chosen (or one this version doesn't know): say it was picked.
-    let chosen = engine::ENGINES.contains(&s.cfg.engine.as_str());
-    let about = match (cloud, chosen) {
-        (true, true) => "cloud",
-        (false, true) if id == "whispercpp" && engine::WHISPER_LINKED => "on this device, built in",
-        (false, true) => "on this device",
-        (true, false) => "cloud, picked for you",
-        (false, false) => "on this device, picked for you",
+    let used = (id.clone(), s.cfg.model_for(&id));
+
+    // The few choices most people need, and the one in use when it is none
+    // of them.
+    let mut offers = s.offers();
+    if !offers
+        .iter()
+        .any(|o| (&o.engine, &o.id) == (&used.0, &used.1))
+        && s.can_hear().is_some()
+    {
+        offers.push(Offer {
+            key: "now",
+            title: if cloud {
+                engine::label(&id)
+            } else {
+                "Your pick"
+            },
+            engine: used.0.clone(),
+            id: used.1.clone(),
+        });
+    }
+    let mut choices = col().key("offers").role("radiogroup").gap(8.0);
+    for o in &offers {
+        let on = (&o.engine, &o.id) == (&used.0, &used.1);
+        let pick = (o.engine.clone(), o.id.clone());
+        choices = choices.child(offer_card(s, p, o, on, move |s: &mut Studio| {
+            if engine::is_cloud(&pick.0) {
+                return;
+            }
+            s.choose(&pick.0, &pick.1);
+        }));
+    }
+    let coming = s.lib.want.is_some().then(|| {
+        let trouble = fetch_trouble(s).map(|(why, _)| why);
+        row()
+            .key("coming")
+            .px(space::S1)
+            .gap(space::S3)
+            .center_y()
+            .child(
+                text(trouble.unwrap_or_else(|| {
+                    "Wrat switches to it when it is here. Until then it uses what it has.".into()
+                }))
+                .key("coming-says")
+                .font(TextStyle::new(12.0, 400.0).lh(17.0))
+                .color(p.t.text_secondary)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+            )
+            .child(button(p, "stop-fetching", "Cancel", |s: &mut Studio| {
+                s.stop_fetching()
+            }))
+    });
+
+    let about = match (cloud, id == "whispercpp" && engine::WHISPER_LINKED) {
+        (true, _) => "Online. Recordings are sent to it",
+        (_, true) => "On this Mac, built in",
+        _ => "On this Mac",
     };
     let mut engine_rows = vec![setting(
         p,
@@ -47,18 +129,12 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
                 let options: Vec<(String, String)> = engine::ENGINES
                     .iter()
                     .map(|id| {
-                        (
-                            id.to_string(),
-                            format!(
-                                "{}  ·  {}",
-                                engine::label(id),
-                                if engine::is_cloud(id) {
-                                    "cloud"
-                                } else {
-                                    "on device"
-                                }
-                            ),
-                        )
+                        let place = if engine::is_cloud(id) {
+                            "online"
+                        } else {
+                            "on this Mac"
+                        };
+                        (id.to_string(), format!("{}, {place}", engine::label(id)))
                     })
                     .collect();
                 tx.popup_menu(
@@ -66,6 +142,9 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
                     "engine-pick",
                     |s: &mut Studio, picked, _| {
                         if let Some(id) = picked {
+                            // Picked by hand: nothing that lands later
+                            // changes it.
+                            s.set_want(None);
                             s.cfg.engine = id.to_string();
                             s.models = engine::models(&s.engine_id());
                             s.api_key = TextEdit::new("");
@@ -118,40 +197,52 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
             "Getting the model ready. The first time takes a few minutes.",
         ));
     }
-    engine_rows.push(setting(
+    if !cloud {
+        let used = wrat_core::engine::library::disk_use();
+        let words = if used > 0 {
+            format!("Models take {}", wrat_core::engine::library::size(used))
+        } else {
+            "No models downloaded".to_string()
+        };
+        let mut list = col().key("library").child(
+            text(words)
+                .key("disk-use")
+                .font(type_::SECTION)
+                .color(p.t.text_secondary)
+                .px(space::S3)
+                .pt(12.0)
+                .pb(4.0),
+        );
+        for r in library_rows(s, p, &id) {
+            list = list.child(r);
+        }
+        engine_rows.push(list);
+    }
+    let mismatch = !cloud
+        && wrat_core::engine::library::list(&id)
+            .iter()
+            .any(|m| m.id == used.1 && m.ready() && !speaks(&id, m, s.spoken()));
+    let language = section_bare(
         p,
-        "language",
-        "Language",
-        "",
-        picker(
+        "language-card",
+        vec![setting(
             p,
-            "lang-pick",
-            language_name(s.cfg.language_label()),
-            |s: &mut Studio, tx: &mut Tx| {
-                let options: Vec<(String, String)> = wrat_core::config::LANGS
-                    .iter()
-                    .map(|l| (l.to_string(), language_name(l).to_string()))
-                    .collect();
-                let current = s.cfg.language_label().to_string();
-                tx.popup_menu(
-                    PopupMenu::picker(options, &current),
-                    "lang-pick",
-                    |s: &mut Studio, picked, _| {
-                        if let Some(id) = picked {
-                            s.cfg.language = (id != "auto").then(|| id.to_string());
-                            s.changed();
-                        }
-                    },
-                );
+            "language",
+            "Language",
+            if mismatch {
+                "The model in use does not know it"
+            } else {
+                "What you speak. A set language is a little more accurate"
             },
-        ),
-        None,
-    ));
+            language_picker(s, p),
+            None,
+        )],
+    );
 
     let mut audio = vec![setting(
         p,
         "source",
-        "Source",
+        "Listens to",
         "",
         segmented(
             p,
@@ -177,7 +268,7 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
             p,
             "mic",
             "Microphone",
-            "Not used while Source is System audio",
+            "Not used while only system audio is recorded",
             picker_off(p, "mic-pick", shown),
             None,
         ));
@@ -214,7 +305,7 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
     audio.push(setting(
         p,
         "paste",
-        "Paste into the active app",
+        "Paste where I am typing",
         &paste_state(),
         toggle(p, s.cfg.auto_paste),
         Some(|s: &mut Studio| {
@@ -231,7 +322,7 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
         p,
         "keep-clipboard",
         "Keep my clipboard",
-        "what was copied before comes back after a paste",
+        "What was copied before comes back after a paste",
         toggle(p, s.cfg.keep_clipboard),
         Some(|s: &mut Studio| {
             s.cfg.keep_clipboard = !s.cfg.keep_clipboard;
@@ -239,20 +330,10 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
         }),
     ));
 
-    let library = (!cloud).then(|| {
-        let used = wrat_core::engine::library::disk_use();
-        let tag = (used > 0).then(|| format!("{} on disk", wrat_core::engine::library::size(used)));
-        section_tagged(
-            p,
-            "library",
-            "Models",
-            tag.as_deref(),
-            library_rows(s, p, &id),
-        )
-    });
+    let says = format!("{}, {}", engine::label(&id), nice_name(&used.1));
     col()
         .key("speech")
-        .gap(16.0)
+        .gap(20.0)
         .child(
             row()
                 .key("speech-top")
@@ -267,10 +348,24 @@ pub(super) fn speech(s: &Studio, p: Ink) -> El {
                     s.open_setup()
                 })),
         )
-        .child(section(p, "engine", "Recognition", engine_rows))
+        .child(
+            col()
+                .key("choices")
+                .gap(10.0)
+                .child(choices)
+                .children(coming),
+        )
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
-        .children(library)
-        .child(section(p, "input", "Input and output", audio))
+        .child(language)
+        .child(fold(
+            s,
+            p,
+            "engines",
+            "Every engine and model",
+            &says,
+            engine_rows,
+        ))
+        .child(section(p, "input", "Sound in, words out", audio))
 }
 
 /// The microphone menu's id for "whatever macOS uses": a menu item can't
@@ -292,7 +387,7 @@ pub(super) fn mic_options(devices: &[String]) -> Vec<(String, String)> {
 /// A language code as people say it.
 pub(super) fn language_name(code: &str) -> &str {
     match code {
-        "auto" => "Automatic",
+        "auto" => "Any language",
         "en" => "English",
         "de" => "German",
         "fr" => "French",
@@ -302,6 +397,12 @@ pub(super) fn language_name(code: &str) -> &str {
         "nl" => "Dutch",
         "ja" => "Japanese",
         "zh" => "Chinese",
+        "pl" => "Polish",
+        "tr" => "Turkish",
+        "sv" => "Swedish",
+        "da" => "Danish",
+        "ko" => "Korean",
+        "ru" => "Russian",
         other => other,
     }
 }
@@ -312,7 +413,7 @@ pub(super) fn paste_state() -> String {
         if wrat_core::paste::can_post_keys() {
             String::new()
         } else {
-            "needs Accessibility permission".to_string()
+            "Needs Accessibility, under Permissions".to_string()
         }
     }
     #[cfg(not(target_os = "macos"))]

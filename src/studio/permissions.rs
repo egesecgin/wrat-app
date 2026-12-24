@@ -3,14 +3,22 @@
 use super::controls::*;
 use super::*;
 
+/// Ask macOS for Accessibility.
+pub(super) fn ask_accessibility(s: &mut Studio) {
+    // Not allowed, so nothing is lost by clearing what an older build may
+    // have left behind. Then macOS puts Wrat in the list, switched off, and
+    // the page opens on it.
+    let _ = access::reset_one("Accessibility", crate::session::BUNDLE_ID);
+    if !access::ask_accessibility() {
+        access::open_pane(Pane::Accessibility);
+    }
+    s.refresh_access();
+}
+
 /// The microphone and Accessibility rows: here, and in the first-run setup.
 pub(super) fn needs_rows(s: &Studio, p: Ink) -> Vec<El> {
     let (mic, ax) = s.access;
-    let (good, warn, quiet) = (
-        rune::oklch(0.72, 0.17, 150.0),
-        rune::oklch(0.78, 0.15, 75.0),
-        p.t.text_secondary,
-    );
+    let (good, warn, quiet) = (green(p), amber(p), p.t.text_secondary);
     let stand = |key: &str, state: State| match state {
         State::Allowed => pill(key, "Allowed", good),
         State::Denied => pill(key, "Turned off", warn),
@@ -49,24 +57,13 @@ pub(super) fn needs_rows(s: &Studio, p: Ink) -> Vec<El> {
             },
         )),
     };
-    let ax_act = (!ax).then(|| {
-        button(p, "allow-ax", "Allow", |s: &mut Studio| {
-            // Not allowed, so nothing is lost by clearing what an older build
-            // may have left behind. Then macOS puts wrat in the list, switched
-            // off, and the page opens on it.
-            let _ = access::reset_one("Accessibility", crate::session::BUNDLE_ID);
-            if !access::ask_accessibility() {
-                access::open_pane(Pane::Accessibility);
-            }
-            s.refresh_access();
-        })
-    });
+    let ax_act = (!ax).then(|| button(p, "allow-ax", "Allow", ask_accessibility));
     vec![
         setting(
             p,
             "mic",
             "Microphone",
-            "hears what you say",
+            "Hears what you say",
             side("mic-side", stand("mic-state", mic), mic_act),
             None,
         ),
@@ -74,7 +71,7 @@ pub(super) fn needs_rows(s: &Studio, p: Ink) -> Vec<El> {
             p,
             "ax",
             "Accessibility",
-            "pastes the text where you were typing",
+            "Pastes where you are typing, and copies a selection to edit",
             side(
                 "ax-side",
                 stand("ax-state", if ax { State::Allowed } else { State::Denied }),
@@ -92,13 +89,13 @@ pub(super) fn access_page(s: &Studio, p: Ink) -> El {
         p,
         "sys",
         "System audio",
-        "records what the computer plays",
+        "Records what the computer plays",
         row()
             .key("sys-side")
             .gap(space::S2)
             .center_y()
             // macOS doesn't say whether this one is allowed.
-            .child(pill("sys-state", "Unknown", quiet))
+            .children((p.w >= 420.0).then(|| pill("sys-state", "Not known", quiet)))
             .child(button(p, "allow-sys", "Ask", |_: &mut Studio| {
                 access::ask_system_audio()
             }))
@@ -113,7 +110,7 @@ pub(super) fn access_page(s: &Studio, p: Ink) -> El {
         let tile = row()
             .key("app-tile")
             .role("button")
-            .label("Drag wrat into a list in System Settings")
+            .label("Drag Wrat into a list in System Settings")
             .h(40.0)
             .px(12.0)
             .gap(9.0)
@@ -131,8 +128,8 @@ pub(super) fn access_page(s: &Studio, p: Ink) -> El {
         by_hand.push(setting(
             p,
             "drag",
-            "Drag into a list",
-            "drop it on the list in System Settings",
+            "Add Wrat to a list",
+            "Drag it into the list in System Settings",
             row()
                 .key("drag-side")
                 .gap(space::S2)
@@ -155,7 +152,7 @@ pub(super) fn access_page(s: &Studio, p: Ink) -> El {
         p,
         "reset",
         "Start over",
-        "forgets every answer so each one is asked again",
+        "macOS forgets every answer and asks again",
         danger_button(p, "reset-access", "Reset", |s: &mut Studio| {
             s.note = match access::reset(crate::session::BUNDLE_ID) {
                 Ok(()) => "Permissions reset".to_string(),
@@ -168,9 +165,53 @@ pub(super) fn access_page(s: &Studio, p: Ink) -> El {
 
     col()
         .key("access")
-        .gap(16.0)
+        .gap(20.0)
         .child(heading(p, "Permissions", ""))
-        .child(section(p, "needs", "What wrat needs", rows))
-        .child(section(p, "by-hand", "By hand", by_hand))
+        .child(permission_state(s, p))
+        .child(section(p, "needs", "What macOS asks about", rows))
+        .child(section(
+            p,
+            "by-hand",
+            "When a switch in System Settings does not stick",
+            by_hand,
+        ))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
+}
+
+/// The page's answer, first: all allowed, or what is not and what that
+/// takes away.
+fn permission_state(s: &Studio, p: Ink) -> El {
+    let missing = s.access_missing();
+    let (icon, tint, words) = match missing[..] {
+        [] => (&icons::CHECK, green(p), "Wrat has what it needs"),
+        ["Accessibility"] => (
+            &icons::WARN,
+            amber(p),
+            "Wrat can hear you, but not paste. Words go to the clipboard",
+        ),
+        _ => (
+            &icons::WARN,
+            amber(p),
+            "Wrat cannot hear you until the microphone is allowed",
+        ),
+    };
+    row()
+        .key("permission-state")
+        .w_full()
+        .px(16.0)
+        .py(14.0)
+        .gap(12.0)
+        .center_y()
+        .radius(radius::LG)
+        .fill(tint.alpha(0.12))
+        .border(p.hair, tint.alpha(0.4))
+        .child(glyph(icon, 20.0, tint))
+        .child(
+            text(words)
+                .font(TextStyle::new(14.0, 550.0).lh(20.0))
+                .color(p.t.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
 }

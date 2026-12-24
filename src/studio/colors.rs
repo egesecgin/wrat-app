@@ -85,6 +85,43 @@ pub(super) fn swatches(s: &Studio, p: Ink) -> El {
     )
 }
 
+/// The built-in palettes as round dots, for the setup.
+pub(super) fn dots(s: &Studio, p: Ink) -> El {
+    let mut line = row()
+        .key("palettes")
+        .role("radiogroup")
+        .flex_wrap()
+        .justify_center()
+        .gaps(16.0, 12.0);
+    for pal in PALETTES.iter() {
+        let name = pal.name;
+        let on = s.cfg.theme == name;
+        let m = pal.marks().map(srgb);
+        line = line.child(
+            el().key(format!("palette-{name}"))
+                .role("radio")
+                .label(title(name))
+                .help(title(name))
+                .checked(on)
+                .focusable(true)
+                .size(30.0, 30.0)
+                .radius(15.0)
+                .linear_gradient(
+                    FRAC_PI_2,
+                    [(0.0, m[0]), (0.36, m[1]), (0.66, m[2]), (1.0, m[3])],
+                )
+                .outline(if on { 2.0 } else { 0.0 }, 3.0, p.t.text)
+                .motion(motion::SNAPPY)
+                .on_press(move |s: &mut Studio| {
+                    s.cfg.theme = name.to_string();
+                    s.cfg.randomize = false;
+                    s.changed();
+                }),
+        );
+    }
+    line
+}
+
 /// The colour being edited as hue, saturation and brightness: the kept
 /// ones while they still make that colour (a grey has no hue of its own).
 fn shown_hsv(s: &Studio) -> (f32, f32, f32) {

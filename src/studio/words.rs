@@ -49,7 +49,7 @@ pub(super) fn keyed_field(
         .child(input)
 }
 
-/// The small ✕ that takes one entry out of a list.
+/// The small cross that takes one entry out of a list.
 pub(super) fn remove_button(
     p: Ink,
     key: &str,
@@ -67,12 +67,7 @@ pub(super) fn remove_button(
         .hover(p.t.hover)
         .press(p.t.press)
         .on_press(f)
-        .child(
-            text("✕")
-                .font(TextStyle::new(10.0, 600.0))
-                .color(p.t.text_secondary)
-                .a11y_hidden(),
-        )
+        .child(glyph(&icons::CROSS, 11.0, p.t.text_secondary))
 }
 
 /// The block's title, a line under it, and its buttons on the right.
@@ -87,16 +82,16 @@ pub(super) fn block_head(p: Ink, title: &str, about: &str, actions: Vec<El>) -> 
                 .gap(1.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .child(
+                .children((!title.is_empty()).then(|| {
                     text(title.to_string())
                         .key("label")
                         .font(type_::BODY)
-                        .color(p.t.text),
-                )
+                        .color(p.t.text)
+                }))
                 .child(
                     text(about.to_string())
                         .key("about")
-                        .font(TextStyle::new(11.5, 400.0))
+                        .font(TextStyle::new(12.0, 400.0))
                         .color(p.t.text_secondary)
                         .truncate(),
                 ),
@@ -189,8 +184,8 @@ pub(super) fn dictionary_block(s: &Studio, p: Ink) -> El {
         .gap(10.0)
         .child(block_head(
             p,
-            "Dictionary",
-            "names and terms, spelled exactly",
+            "",
+            "Spelled the way you put them here",
             actions,
         ))
         .children((!words.is_empty()).then_some(list))
@@ -249,7 +244,7 @@ impl Studio {
 }
 
 /// One replacement in the list: what you say, the start of what it becomes,
-/// and its ✕. A click puts it back in the fields to change it.
+/// and a cross. A click puts it back in the fields to change it.
 fn replacement_row(p: Ink, i: usize, r: &wrat_core::config::Replacement) -> El {
     let lines = r.text.lines().count();
     let first = r.text.lines().next().unwrap_or("").to_string();
@@ -277,12 +272,7 @@ fn replacement_row(p: Ink, i: usize, r: &wrat_core::config::Replacement) -> El {
                 .max_w(170.0)
                 .truncate(),
         )
-        .child(
-            text("→")
-                .font(type_::LABEL)
-                .color(p.t.text_secondary)
-                .a11y_hidden(),
-        )
+        .child(glyph(&icons::RIGHT, 12.0, p.t.text_secondary))
         .child(
             text(shown)
                 .key("text")
@@ -297,7 +287,7 @@ fn replacement_row(p: Ink, i: usize, r: &wrat_core::config::Replacement) -> El {
         }))
 }
 
-/// Built-in starter voice snippets: (spoken trigger, replacement text).
+/// Replacements to start from: (spoken trigger, replacement text).
 pub(super) const STARTER_SNIPPETS: [(&str, &str); 4] = [
     ("shrug", r"¯\_(ツ)_/¯"),
     ("check", "✓"),
@@ -305,7 +295,7 @@ pub(super) const STARTER_SNIPPETS: [(&str, &str); 4] = [
     ("todo", "- [ ] "),
 ];
 
-pub(super) fn replacements(s: &Studio, p: Ink) -> El {
+pub(super) fn replacements_block(s: &Studio, p: Ink) -> El {
     let list = &s.cfg.polish.replacements;
     let mut rows = col().key("list").role("list").gap(2.0);
     for (i, r) in list.iter().enumerate() {
@@ -398,27 +388,27 @@ pub(super) fn replacements(s: &Studio, p: Ink) -> El {
     let starters = button(
         p,
         "add-starter-snippets",
-        "Add starter snippets",
+        "Add examples",
         |s: &mut Studio| {
             let added = s.add_starter_snippets();
             s.note = if added == 0 {
-                "Starter snippets are already added".into()
+                "The examples are already there".into()
             } else if added == 1 {
-                "Added 1 starter snippet".into()
+                "1 example added".into()
             } else {
-                format!("Added {added} starter snippets")
+                format!("{added} examples added")
             };
         },
     );
-    let block = col()
+    col()
         .key("replacements-block")
         .px(space::S3)
         .py(10.0)
         .gap(10.0)
         .child(block_head(
             p,
-            "Say this, get that",
-            "a spoken phrase becomes saved text, exactly",
+            "",
+            "A phrase you say becomes the text you saved",
             vec![],
         ))
         .child(
@@ -431,13 +421,12 @@ pub(super) fn replacements(s: &Studio, p: Ink) -> El {
                 .children(actions),
         )
         .children((!list.is_empty()).then_some(rows))
-        .child(add);
-    section(p, "replacements", "Replacements", vec![block])
+        .child(add)
 }
 
 impl Studio {
-    /// Add built-in starter voice snippets without overwriting any existing
-    /// custom replacements. Returns how many snippets were added.
+    /// Add the examples without overwriting any existing
+    /// custom replacements. Returns how many went in.
     pub(super) fn add_starter_snippets(&mut self) -> usize {
         let mut added = 0;
         for &(say, text) in &STARTER_SNIPPETS {
@@ -451,6 +440,7 @@ impl Studio {
         }
         added
     }
+
     pub(super) fn add_replacement(&mut self) {
         let (say, text) = (
             self.say.text.trim().to_string(),
@@ -463,7 +453,7 @@ impl Studio {
         self.note = if new {
             String::new()
         } else {
-            format!("“{say}” changed")
+            format!("\"{say}\" changed")
         };
         self.say = TextEdit::new("");
         self.says = TextEdit::new("");

@@ -95,11 +95,13 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
             match &ev.key {
                 Key::Text(t) if t == "j" && shown > 0 => {
                     s.selected = (s.selected + 1).min(shown - 1);
+                    s.picking = true;
                     tx.scroll_into_view(format!("entry{}", s.selected));
                     return true;
                 }
                 Key::Text(t) if t == "k" && shown > 0 => {
                     s.selected = s.selected.saturating_sub(1);
+                    s.picking = true;
                     tx.scroll_into_view(format!("entry{}", s.selected));
                     return true;
                 }
@@ -161,6 +163,9 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// How long the keys stay lit after a press on the setup's shortcut step.
+const LIT: Duration = Duration::from_millis(450);
+
 /// Runs between frames: follows a download, and while a shortcut is being
 /// recorded watches the modifier keys directly, which is how a bare ⌃⇧ or a
 /// single right ⌥ can be a shortcut.
@@ -172,7 +177,26 @@ pub fn poll(s: &mut Studio, _now: f64, tx: &mut Tx) -> bool {
         && cfg!(target_os = "macos")
     {
         tx.wake_after(Duration::from_millis(500));
-        changed |= s.refresh_access();
+        if s.refresh_access() {
+            changed = true;
+            s.sync_meter();
+        }
+    }
+    // The setup's microphone check: a voice came through.
+    if let Some(meter) = &s.meter {
+        tx.wake_after(Duration::from_millis(150));
+        let heard = meter.heard();
+        changed |= heard != s.heard || meter.trouble().is_some();
+        s.heard = heard;
+    }
+    // A press on the setup's shortcut step stays lit for a moment.
+    if let Some(at) = s.pressed {
+        if at.elapsed() > LIT {
+            s.pressed = None;
+            changed = true;
+        } else {
+            tx.wake_after(Duration::from_millis(60));
+        }
     }
     changed |= s.follow_library(tx);
     if let Some(done) = s.warm.as_ref().map(|job| job.finished()) {

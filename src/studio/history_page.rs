@@ -1,4 +1,5 @@
-//! History: search everything you have said, and how long recordings are kept.
+//! History: search everything you have said, by day, and how long the sound
+//! of it is kept.
 
 use super::controls::*;
 use super::*;
@@ -27,6 +28,38 @@ const ORIGIN: [(Origin, &str, &str); 2] = [
 const LONG: usize = 260;
 
 pub(super) fn history_page(s: &Studio, p: Ink) -> El {
+    let open = s.unfolded.contains(&"recordings");
+    col()
+        .key("history")
+        .gap(14.0)
+        .child(
+            row()
+                .key("history-top")
+                .center_y()
+                .child(
+                    el().key("heading-box")
+                        .grow(1.0)
+                        .child(heading(p, "History", "")),
+                )
+                .child(
+                    button(
+                        p,
+                        "recordings-toggle",
+                        if open { "Close" } else { "Recordings" },
+                        |s: &mut Studio| s.fold("recordings"),
+                    )
+                    .expanded(open),
+                ),
+        )
+        .children(open.then(|| recordings_card(s, p)))
+        .child(find_box(s, p))
+        .child(filters(s, p))
+        .children((!s.note.is_empty()).then(|| note(p, &s.note)))
+        .child(results(s, p))
+}
+
+/// What is kept of the sound, put away until it is asked for.
+fn recordings_card(s: &Studio, p: Ink) -> El {
     let (bytes, files) = s.usage;
     // Whatever it is set to shows, even a number of days set elsewhere.
     let days = s.cfg.keep_days;
@@ -45,83 +78,61 @@ pub(super) fn history_page(s: &Studio, p: Ink) -> El {
             (keep.as_str(), custom.as_str()),
         );
     }
-    col()
-        .key("history")
-        .gap(16.0)
-        .child(heading(p, "History", ""))
-        .child(search_card(s, p))
-        .children((!s.note.is_empty()).then(|| note(p, &s.note)))
-        .child(section(
-            p,
-            "recordings",
-            "Recordings and settings",
-            vec![
-                setting(
-                    p,
-                    "keep",
-                    "Keep recordings",
-                    "",
-                    toggle(p, s.cfg.keep_recordings),
-                    Some(|s: &mut Studio| {
-                        s.cfg.keep_recordings = !s.cfg.keep_recordings;
-                        s.changed();
-                    }),
+    section_bare(
+        p,
+        "recordings",
+        vec![
+            setting(
+                p,
+                "keep",
+                "Keep the sound of each take",
+                "",
+                toggle(p, s.cfg.keep_recordings),
+                Some(|s: &mut Studio| {
+                    s.cfg.keep_recordings = !s.cfg.keep_recordings;
+                    s.changed();
+                }),
+            ),
+            setting(
+                p,
+                "keep-for",
+                "For",
+                &format!(
+                    "{} {}, {}",
+                    thousands(files),
+                    if files == 1 { "file" } else { "files" },
+                    size(bytes)
                 ),
-                setting(
-                    p,
-                    "keep-for",
-                    "Keep them for",
-                    &format!(
-                        "{files} {}, {}",
-                        if files == 1 { "file" } else { "files" },
-                        size(bytes)
-                    ),
-                    segmented(p, "keep-for", &keep_options, &keep, |s, v| {
-                        s.cfg.keep_days = v.parse().unwrap_or(0);
-                        s.changed();
-                        if s.cfg.keep_days > 0 {
-                            let gone = history::prune_recordings(s.cfg.keep_days);
-                            s.usage = history::recordings_usage();
-                            s.note = format!(
-                                "Removed {gone} recordings older than {} days",
-                                s.cfg.keep_days
-                            );
-                        }
-                    }),
-                    None,
-                ),
-                setting(
-                    p,
-                    "folder",
-                    "Recordings folder",
-                    &tilde(&history::recordings_dir()),
-                    button(
-                        p,
-                        "open-folder",
-                        "Open recordings folder",
-                        |_: &mut Studio| open_recordings(),
-                    ),
-                    None,
-                ),
-                setting(
-                    p,
-                    "settings-file",
-                    "Settings file",
-                    &Config::path().map(|p| tilde(&p)).unwrap_or_default(),
-                    button(
-                        p,
-                        "open-settings",
-                        "Open settings file",
-                        |s: &mut Studio| open_settings(&mut s.cfg),
-                    ),
-                    None,
-                ),
-            ],
-        ))
+                segmented(p, "keep-for", &keep_options, &keep, |s, v| {
+                    s.cfg.keep_days = v.parse().unwrap_or(0);
+                    s.changed();
+                    if s.cfg.keep_days > 0 {
+                        let gone = history::prune_recordings(s.cfg.keep_days);
+                        s.usage = history::recordings_usage();
+                        s.note = format!(
+                            "{gone} recordings older than {} days removed",
+                            s.cfg.keep_days
+                        );
+                    }
+                }),
+                None,
+            ),
+            setting(
+                p,
+                "folder",
+                "Folder",
+                &tilde(&history::recordings_dir()),
+                button(p, "open-folder", "Show in Finder", |_: &mut Studio| {
+                    open_recordings()
+                }),
+                None,
+            ),
+        ],
+    )
 }
 
-/// The field, the filters and what they find, in one card.
-fn search_card(s: &Studio, p: Ink) -> El {
+/// The search field.
+fn find_box(s: &Studio, p: Ink) -> El {
     let t = p.t;
     let field = text_input(&s.find, type_::BODY)
         .key("find")
@@ -136,19 +147,14 @@ fn search_card(s: &Studio, p: Ink) -> El {
         .on_input_change(|s: &mut Studio, _: &mut Tx| s.research())
         .on_input_key(|s: &mut Studio, ev: &KeyEvent, tx: &mut Tx| s.search_key(ev, tx))
         .on_submit(|s: &mut Studio, _: &mut Tx| s.copy_selected());
-    let shortcut = if cfg!(target_os = "macos") {
-        "⌘F"
-    } else {
-        "Ctrl+F"
-    };
-    let field = row()
+    row()
         .key("find-box")
         .label("Search history")
-        .h(32.0)
-        .px(10.0)
-        .gap(8.0)
-        .radius(radius::MD)
-        .fill(t.bg)
+        .h(38.0)
+        .px(12.0)
+        .gap(10.0)
+        .radius(radius::LG)
+        .fill(t.card)
         .border(
             p.hair,
             if s.find.focused {
@@ -159,21 +165,22 @@ fn search_card(s: &Studio, p: Ink) -> El {
         )
         .center_y()
         .on_press_tx(|_: &mut Studio, tx: &mut Tx| tx.focus("find", false))
-        .child(
-            text("⌕")
-                .font(TextStyle::new(15.0, 500.0))
-                .color(t.text_secondary)
-                .a11y_hidden(),
-        )
+        .child(glyph(&icons::SEARCH, 16.0, t.text_secondary))
         .child(field)
-        .child(
-            text(shortcut)
-                .key("find-hint")
-                .font(type_::LABEL)
-                .color(t.text_secondary.alpha(0.7))
-                .a11y_hidden(),
-        );
+        .children(
+            Combo::parse(if cfg!(target_os = "macos") {
+                "cmd+f"
+            } else {
+                "ctrl+f"
+            })
+            .filter(|_| !s.find.focused)
+            .map(|c| keycaps(p, &c, Cap::Small, false)),
+        )
+}
 
+/// When, where from, and how many there are.
+fn filters(s: &Studio, p: Ink) -> El {
+    let t = p.t;
     let mut filters = row().key("filters").gap(6.0).center_y().flex_wrap();
     for (id, title) in WHEN {
         filters = filters.child(
@@ -200,72 +207,88 @@ fn search_card(s: &Studio, p: Ink) -> El {
             ),
         );
     }
-    if s.status.raw.is_some() {
-        filters = filters.child(
-            filter_chip(
-                p,
-                "toggle-raw",
-                if s.show_raw { "Raw (u)" } else { "Cleaned (u)" },
-                s.show_raw,
-            )
-            .on_press(|s: &mut Studio| s.toggle_raw()),
-        );
-    }
     let searching = !s.query.is_empty() || s.when != "all" || s.origin.is_some();
     let n = s.hits.ids.len();
     let count = match (searching, n) {
         (_, 0) => String::new(),
         (true, 1) => "1 match".into(),
         (true, n) => format!("{} matches", thousands(n)),
-        (false, 1) => "1 entry".into(),
-        (false, n) => format!("{} entries", thousands(n)),
+        (false, 1) => "1 take".into(),
+        (false, n) => format!("{} takes", thousands(n)),
     };
-    filters = filters.child(el().key("filters-fill").grow(1.0)).child(
+    filters.child(el().key("filters-fill").grow(1.0)).child(
         text(count)
             .key("count")
             .font(type_::LABEL)
             .color(t.text_secondary),
-    );
+    )
+}
 
-    let mut card = card(p, "search")
-        .padding(space::S3)
-        .gap(10.0)
-        .child(field)
-        .child(filters);
+/// What the search finds, newest first, under the day each was said.
+fn results(s: &Studio, p: Ink) -> El {
+    let t = p.t;
+    let n = s.hits.ids.len();
     let empty = if s.index.is_empty() {
-        Some("No transcripts yet")
+        Some("Nothing dictated yet")
     } else if n == 0 {
         Some("No matches")
     } else {
         None
     };
     if let Some(words) = empty {
-        card = card.child(
-            text(words)
-                .key("empty")
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .py(space::S2)
-                .ml(2.0),
-        );
-        return card;
+        return col()
+            .key("results")
+            .h(180.0)
+            .center()
+            .gap(10.0)
+            .child(glyph(&icons::CLOCK, 26.0, t.text_secondary.alpha(0.6)))
+            .child(
+                text(words)
+                    .key("empty")
+                    .font(type_::BODY)
+                    .color(t.text_secondary),
+            );
     }
-    let mut list = col().key("results").gap(2.0);
     let now = search::now();
+    let mut list = col().key("results").gap(18.0);
+    let mut day = String::new();
+    let mut group: Option<El> = None;
     for (row_at, &id) in s.hits.ids.iter().take(s.show).enumerate() {
-        if let Some(entry) = s.index.get(id) {
-            list = list.child(result(s, p, row_at, id, entry, now));
+        let Some(entry) = s.index.get(id) else {
+            continue;
+        };
+        let (on, _) = day_and_clock(entry.timestamp, now);
+        if on != day {
+            list = list.children(group.take());
+            group = Some(
+                col()
+                    .key(format!("day{row_at}"))
+                    .role("group")
+                    .label(on.clone())
+                    .gap(1.0)
+                    .child(
+                        text(on.clone())
+                            .key("day")
+                            .font(TextStyle::new(12.5, 620.0))
+                            .color(t.text_secondary)
+                            .px(10.0)
+                            .pb(4.0),
+                    ),
+            );
+            day = on;
         }
+        group = group.map(|g| g.child(result(s, p, row_at, id, entry, now)));
     }
-    card = card.child(list);
+    list = list.children(group);
     if n > s.show {
         let more = (n - s.show).min(PAGE);
-        card = card.child(
+        list = list.child(
             row()
                 .key("more-row")
+                .px(10.0)
                 .gap(space::S2)
                 .center_y()
-                .child(small_button(
+                .child(button(
                     p,
                     "more",
                     &format!("Show {more} more"),
@@ -278,7 +301,16 @@ fn search_card(s: &Studio, p: Ink) -> El {
                 ),
         );
     }
-    card
+    list
+}
+
+/// "Today" and "14:32".
+fn day_and_clock(timestamp: u64, now: u64) -> (String, String) {
+    let said = search::date_time(timestamp, now);
+    match said.rsplit_once(' ') {
+        Some((day, clock)) => (day.to_string(), clock.to_string()),
+        None => (said, String::new()),
+    }
 }
 
 /// A filter, on or off.
@@ -312,48 +344,35 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
     let has_raw = s.entry_raw(entry).is_some();
     let body = s.entry_text(entry);
     let long = body.chars().count() > LONG || body.lines().count() > 3;
-    let from = match entry.source_file() {
-        Some(name) => format!("from {name}"),
-        None => "Spoken".to_string(),
-    };
-    let mut actions = row().key("actions").gap(6.0).center_y();
+    let (_, clock) = day_and_clock(entry.timestamp, now);
+    let mut actions = row()
+        .key("actions")
+        .pin(None, Some(5.0), Some(6.0), None)
+        .px(2.0)
+        .gap(1.0)
+        .center_y()
+        .radius(radius::MD)
+        .fill(t.card)
+        .border(p.hair, t.card_border)
+        .shadow(1.0, 4.0, t.shadow)
+        // There for the pointer, for the row the arrow keys are on, and for
+        // whoever tabs into it.
+        .group_opacity(if selected && s.picking { 1.0 } else { 0.0 }, 1.0);
     if has_raw {
         actions = actions.child(small_button(
             p,
             "raw",
-            if s.show_raw { "Cleaned" } else { "Raw" },
+            if s.show_raw { "Clean" } else { "Raw" },
             |s: &mut Studio| s.toggle_raw(),
         ));
     }
-    if long {
-        actions = actions.child(small_button(
-            p,
-            "expand",
-            if expanded { "Less" } else { "More" },
-            move |s: &mut Studio| {
-                if let Some(at) = s.expanded.iter().position(|e| *e == id) {
-                    s.expanded.remove(at);
-                } else {
-                    s.expanded.push(id);
-                }
-            },
-        ));
-    }
-    actions = actions.child(small_button(
-        p,
-        "copy",
-        if copied { "Copied" } else { "Copy" },
-        move |s: &mut Studio| {
-            s.selected = row_at;
-            s.copy_entry(id);
-        },
-    ));
     if let Some(audio) = entry.audio.clone() {
-        actions = actions.child(small_button(
+        actions = actions.child(icon_button(
             p,
             "reveal",
+            &icons::FOLDER,
             "Show in Finder",
-            move |s: &mut Studio| {
+            move |s: &mut Studio, _: &mut Tx| {
                 let path = std::path::PathBuf::from(&audio);
                 if path.exists() {
                     history::reveal(&path);
@@ -363,6 +382,55 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
             },
         ));
     }
+    actions = actions.child(icon_button(
+        p,
+        "copy",
+        &icons::COPY,
+        "Copy",
+        move |s: &mut Studio, _: &mut Tx| {
+            s.selected = row_at;
+            s.copy_entry(id);
+        },
+    ));
+    let source = entry.source_file().map(|name| {
+        row()
+            .key("source")
+            .gap(5.0)
+            .center_y()
+            .child(glyph(&icons::FILE, 12.0, t.text_secondary))
+            .child(
+                text(name)
+                    .key("source-name")
+                    .font(TextStyle::new(11.5, 450.0))
+                    .color(t.text_secondary)
+                    .truncate(),
+            )
+    });
+    let expand = long.then(|| {
+        row()
+            .key("expand")
+            .role("button")
+            .label(if expanded { "Show less" } else { "Show all" })
+            .expanded(expanded)
+            .focusable(true)
+            .h(20.0)
+            .gap(4.0)
+            .center_y()
+            .self_start()
+            .radius(radius::SM)
+            .on_press(move |s: &mut Studio| {
+                if let Some(at) = s.expanded.iter().position(|e| *e == id) {
+                    s.expanded.remove(at);
+                } else {
+                    s.expanded.push(id);
+                }
+            })
+            .child(
+                text(if expanded { "Show less" } else { "Show all" })
+                    .font(TextStyle::new(11.5, 550.0))
+                    .color(p.tint),
+            )
+    });
     let marks = s.query.highlights(body);
     let (shown, marks) = if long && !expanded {
         excerpt(body, marks)
@@ -379,53 +447,54 @@ fn result(s: &Studio, p: Ink, row_at: usize, id: u32, entry: &history::Entry, no
         .collect();
     let mut words = text(shown)
         .key("text")
-        .font(TextStyle::new(13.0, 400.0).lh(19.0))
+        .font(TextStyle::new(13.5, 400.0).lh(20.0))
         .color(t.text)
         .wrap()
         .spans(spans);
     if long && !expanded {
         words = words.max_lines(3);
     }
-    col()
+    row()
         .key(format!("entry{row_at}"))
         .role("button")
-        .label("Copy this transcript")
+        .label(format!("Copy, {clock}"))
         .checked(selected)
         .focusable(true)
+        .hover_group()
+        .w_full()
         .px(10.0)
         .py(9.0)
-        .gap(5.0)
+        .gap(14.0)
         .radius(radius::MD)
-        .fill(if selected {
-            p.accent.alpha(if p.dark { 0.14 } else { 0.09 })
+        .fill(if selected && s.picking {
+            p.accent.alpha(if p.dark { 0.15 } else { 0.1 })
         } else {
             Color::TRANSPARENT
         })
-        .border(p.hair, if copied { p.accent } else { Color::TRANSPARENT })
         .hover(t.hover)
         .on_press(move |s: &mut Studio| {
             s.selected = row_at;
             s.copy_entry(id);
         })
         .child(
-            row()
-                .key("meta")
-                .justify_between()
-                .center_y()
-                .gap(space::S3)
-                .child(
-                    text(format!(
-                        "{}  ·  {from}",
-                        search::date_time(entry.timestamp, now)
-                    ))
-                    .key("when")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .truncate(),
-                )
-                .child(actions),
+            col().key("when").w(48.0).pt(1.0).child(
+                text(if copied { "Copied".to_string() } else { clock })
+                    .key("clock")
+                    .font(TextStyle::new(12.0, 500.0).lh(18.0).features("'tnum' 1"))
+                    .color(if copied { green(p) } else { t.text_secondary }),
+            ),
         )
-        .child(words)
+        .child(
+            col()
+                .key("body")
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .children(source)
+                .child(words)
+                .children(expand),
+        )
+        .child(actions)
 }
 
 /// A long transcript folded to three lines would hide a match further in:
@@ -499,6 +568,20 @@ pub(super) fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_and_times_come_apart() {
+        let now = search::now();
+        assert_eq!(day_and_clock(now, now).0, "Today");
+        assert_eq!(
+            day_and_clock(search::day_start(now, 1) + 60, now).0,
+            "Yesterday"
+        );
+        assert_eq!(
+            day_and_clock(search::day_start(now, 1) + 60, now).1,
+            "00:01"
+        );
+    }
 
     #[test]
     fn a_match_deep_in_a_long_transcript_is_brought_into_view() {

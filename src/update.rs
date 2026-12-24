@@ -32,7 +32,7 @@ pub enum Stage {
     Failed(String),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Update {
     pub stage: Stage,
     pub release: Option<Release>,
@@ -46,15 +46,40 @@ pub struct Update {
     pub asked: bool,
     /// When the last check started, this run.
     pub tried: Option<std::time::Instant>,
+    /// A check nobody asked for is running: what shows stays as it is.
+    pub quiet: bool,
+    /// The version that would not install. It is not tried again by itself.
+    pub refused: Option<String>,
+    /// What went wrong with the last download or install, kept until one
+    /// works or a newer version comes out.
+    pub trouble: Option<String>,
+    /// This copy came from Homebrew, so Homebrew updates it.
+    pub brew: bool,
+    /// Homebrew at work on it.
+    pub brewing: Option<Arc<wrat_core::onboard::InstallJob>>,
 }
+
+/// What updates a copy that came from Homebrew.
+pub const BREW: &str = "brew upgrade --cask wrat-app";
 
 impl Update {
     /// Why the last attempt failed, in one plain line.
     pub fn failure(&self) -> Option<&str> {
         match &self.stage {
             Stage::Failed(why) => why.lines().next(),
-            _ => None,
+            _ => self.trouble.as_deref().and_then(|t| t.lines().next()),
         }
+    }
+
+    /// The version that is out and not here yet: what the marks in the
+    /// sidebar and the menu bar stand for.
+    pub fn newer(&self) -> Option<&str> {
+        self.release.as_ref().map(|r| r.version.as_str())
+    }
+
+    /// This very version has been refused before.
+    fn was_refused(&self) -> bool {
+        self.refused.is_some() && self.refused.as_deref() == self.newer()
     }
 
     /// The line under the version on the About page.
@@ -68,32 +93,168 @@ impl Update {
             Stage::Unchecked => format!("Version {VERSION}"),
             Stage::Checking => "Checking…".into(),
             Stage::UpToDate => format!("Up to date · {VERSION}"),
+            _ if self.brewing.is_some() => format!("Homebrew is installing {newer}…"),
+            Stage::Available if self.trouble.is_some() => format!("{newer} is not installed"),
             Stage::Available => match self.release.as_ref().and_then(|r| r.needs_os.as_deref()) {
-                Some(os) => format!("{newer} available · needs macOS {os}"),
-                None => format!("{newer} available"),
+                Some(os) => format!("{newer} is out · needs macOS {os}"),
+                None => format!("{newer} is out"),
             },
             Stage::Downloading(done, total) if *total > 0 => {
                 format!("Downloading {newer} · {}%", done * 100 / total)
             }
             Stage::Downloading(..) => format!("Downloading {newer}…"),
-            Stage::Ready => format!("{newer} ready to install"),
+            Stage::Ready => format!("{newer} is ready to install"),
             Stage::Installing => format!("Installing {newer}…"),
-            Stage::Failed(_) if self.release.is_some() => format!("{newer} not installed"),
             Stage::Failed(_) => "Could not check".into(),
         }
     }
 
     /// Working on it: no second check or install meanwhile.
     pub fn busy(&self) -> bool {
-        matches!(
-            self.stage,
-            Stage::Checking | Stage::Downloading(..) | Stage::Installing
-        )
+        self.quiet
+            || self.brewing.is_some()
+            || matches!(
+                self.stage,
+                Stage::Checking | Stage::Downloading(..) | Stage::Installing
+            )
     }
 
     /// There is a newer version and this copy can put it in place.
     pub fn installable(&self) -> bool {
-        self.release.as_ref().is_some_and(|r| r.needs_os.is_none()) && self.blocker.is_none()
+        self.release
+            .as_ref()
+            .is_some_and(|r| r.needs_os.is_none() && !r.url.is_empty())
+            && self.blocker.is_none()
+            && !self.brew
+            && !self.was_refused()
+    }
+
+    /// What the last check of an earlier run found, so the mark is there
+    /// from the start. Only the version is known until the first check.
+    pub fn remembered() -> Update {
+        match update::known_newer(Product::App, VERSION) {
+            Some(version) => Update {
+                stage: Stage::Available,
+                release: Some(Release {
+                    product: Product::App,
+                    version,
+                    notes: String::new(),
+                    date: String::new(),
+                    page: Product::App.releases_page(),
+                    url: String::new(),
+                    sha256: String::new(),
+                    size: 0,
+                    needs_os: None,
+                }),
+                ..Update::default()
+            },
+            None => Update::default(),
+        }
+    }
+
+    /// The answer of a check goes in. `before` is what showed before it.
+    fn found(&mut self, found: Result<Found, String>, by_hand: bool, before: Stage) {
+        match found {
+            Ok(Found::UpToDate) => {
+                self.stage = Stage::UpToDate;
+                self.release = None;
+                self.archive = None;
+                self.trouble = None;
+            }
+            Ok(Found::Newer(release)) => {
+                let same = self.newer() == Some(release.version.as_str());
+                if !same {
+                    self.archive = None;
+                    self.trouble = None;
+                }
+                self.release = Some(release);
+                self.stage = if same && self.archive.is_some() {
+                    Stage::Ready
+                } else {
+                    Stage::Available
+                };
+            }
+            // An update that is known stays known; what went wrong is said
+            // only when someone asked.
+            Err(why) if self.release.is_some() => {
+                self.stage = before;
+                if by_hand {
+                    self.trouble = Some(capitalized(&why));
+                }
+            }
+            Err(why) if by_hand => self.stage = Stage::Failed(capitalized(&why)),
+            Err(_) => self.stage = before,
+        }
+    }
+
+    /// An install that was refused or broke off: the old version is still in
+    /// place, and this one is left to the person from now on.
+    fn install_failed(&mut self, why: &str) {
+        self.asked = false;
+        self.archive = None;
+        self.refused = self.newer().map(str::to_string);
+        self.trouble = Some(capitalized(why));
+        self.stage = Stage::Available;
+    }
+
+    fn download_failed(&mut self, why: &str) {
+        self.asked = false;
+        self.trouble = Some(capitalized(why));
+        self.stage = Stage::Available;
+    }
+}
+
+/// Whether the feed's server has an address right now. wrat-core answers
+/// "up to date" when it could not ask at all, and then leaves it for a day,
+/// which on a laptop that wakes before its Wi-Fi does is every day.
+fn online() -> bool {
+    use std::net::ToSocketAddrs;
+    if cfg!(debug_assertions) && std::env::var_os("WRAT_UPDATE_ORIGIN").is_some() {
+        return true;
+    }
+    ("github.com", 443)
+        .to_socket_addrs()
+        .is_ok_and(|mut a| a.next().is_some())
+}
+
+/// Whether Homebrew put this bundle here: its Caskroom has the cask, and
+/// the cask's app is this one.
+fn from_homebrew(bundle: Option<&std::path::Path>) -> bool {
+    let Some(bundle) = bundle else { return false };
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"]
+        .iter()
+        .filter_map(|room| std::fs::read_dir(format!("{room}/wrat-app")).ok())
+        .flat_map(|dir| dir.flatten())
+        .any(|version| real(&version.path().join("Wrat.app")) == real(bundle))
+}
+
+/// Where the `brew` command is; an app does not get a shell's PATH.
+fn brew_command() -> Option<&'static str> {
+    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+        .into_iter()
+        .find(|b| std::path::Path::new(b).exists())
+}
+
+/// Find out what this copy can do about an update before there is one: the
+/// switch on the About page says so.
+pub fn look_at_self(s: &mut Studio) {
+    let look = || {
+        let bundle = crate::studio::login::bundle();
+        (
+            update::app_blocker(bundle.as_deref()),
+            from_homebrew(bundle.as_deref()),
+        )
+    };
+    match s.me.clone() {
+        // Reading the signature takes a moment.
+        Some(me) => drop(std::thread::spawn(move || {
+            let found = look();
+            me.update(move |s: &mut Studio, _| {
+                (s.update.blocker, s.update.brew) = found;
+            });
+        })),
+        None => (s.update.blocker, s.update.brew) = look(),
     }
 }
 
@@ -105,60 +266,108 @@ pub fn check_now(s: &mut Studio, by_hand: bool) {
     }
     let Some(me) = s.me.clone() else { return };
     let before = s.update.stage.clone();
-    s.update.stage = Stage::Checking;
+    if by_hand {
+        s.update.stage = Stage::Checking;
+    } else {
+        s.update.quiet = true;
+    }
     s.update.tried = Some(std::time::Instant::now());
     let bundle = crate::studio::login::bundle();
     std::thread::spawn(move || {
-        let found = update::check(Product::App, VERSION);
-        // Only worth the codesign call once there is something to install.
-        let blocker = match &found {
-            Ok(Found::Newer(_)) => update::app_blocker(bundle.as_deref()),
-            _ => None,
+        let found = if online() {
+            update::check(Product::App, VERSION)
+        } else {
+            Err("no connection".to_string())
         };
+        // What this copy can do about an update, known before there is one:
+        // the switch on the About page says so.
+        let blocker = update::app_blocker(bundle.as_deref());
+        let brew = from_homebrew(bundle.as_deref());
         me.update(move |s: &mut Studio, _| {
-            match found {
-                Ok(Found::UpToDate) => {
-                    s.update.stage = Stage::UpToDate;
-                    s.update.release = None;
-                }
-                Ok(Found::Newer(release)) => {
-                    let same = s
-                        .update
-                        .release
-                        .as_ref()
-                        .is_some_and(|r| r.version == release.version);
-                    if !same {
-                        s.update.archive = None;
-                    }
-                    s.update.release = Some(release);
-                    s.update.blocker = blocker;
-                    s.update.stage = if same && s.update.archive.is_some() {
-                        Stage::Ready
-                    } else {
-                        Stage::Available
-                    };
-                    if let Some(tray) = &s.tray {
-                        tray.set_update(s.update.release.as_ref().map(|r| r.version.as_str()));
-                    }
-                    // Fetched ahead, so the install itself is quick.
-                    if s.update.stage == Stage::Available
-                        && s.update.installable()
-                        && s.cfg.updates.install
-                    {
-                        download(s);
-                    }
-                }
-                Err(why) if by_hand => s.update.stage = Stage::Failed(capitalized(&why)),
-                Err(_) => {
-                    s.update.stage = if before == Stage::Checking {
-                        Stage::Unchecked
-                    } else {
-                        before
-                    }
-                }
+            s.update.quiet = false;
+            s.update.blocker = blocker;
+            s.update.brew = brew;
+            s.update.found(found, by_hand, before);
+            mark(s);
+            // Fetched ahead, so the install itself is quick.
+            if s.update.stage == Stage::Available && s.update.installable() && s.cfg.updates.install
+            {
+                download(s);
             }
         });
     });
+}
+
+/// The menu-bar item says there is a newer version, or stops saying it.
+pub fn mark(s: &Studio) {
+    if let Some(tray) = &s.tray {
+        tray.set_update(s.update.newer());
+    }
+}
+
+/// "Update with Homebrew": run the upgrade, then open the new version.
+pub fn brew_now(s: &mut Studio) {
+    if s.update.busy() {
+        return;
+    }
+    let (Some(me), Some(brew), Some(bundle)) =
+        (s.me.clone(), brew_command(), crate::studio::login::bundle())
+    else {
+        s.update.trouble = Some("Homebrew was not found. Run the command in Terminal".into());
+        return;
+    };
+    s.update.trouble = None;
+    let args: Vec<String> = BREW.split(' ').skip(1).map(str::to_string).collect();
+    let job = Arc::new(wrat_core::onboard::spawn_install(
+        BREW.into(),
+        brew.into(),
+        args,
+    ));
+    s.update.brewing = Some(job.clone());
+    std::thread::spawn(move || {
+        let done = loop {
+            if let Some(done) = job.finished() {
+                break done;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        // Homebrew is content when it has nothing newer: then nothing
+        // changed here, and saying it worked would be wrong.
+        let here = update::bundle_version(&bundle).unwrap_or_default();
+        let done = done.map_err(|why| {
+            job.log
+                .lock()
+                .ok()
+                .and_then(|l| l.iter().rev().find(|l| !l.trim().is_empty()).cloned())
+                .unwrap_or(why)
+        });
+        let done = done.and_then(|()| {
+            if update::is_newer(&here, VERSION) {
+                Ok(())
+            } else {
+                Err("Homebrew does not have this version yet".to_string())
+            }
+        });
+        me.update(move |s: &mut Studio, _| {
+            s.update.brewing = None;
+            match done {
+                Ok(()) => reopen(s, &bundle),
+                Err(why) => s.update.trouble = Some(capitalized(&why)),
+            }
+        });
+    });
+}
+
+/// Leave, and open the bundle that is in place now.
+fn reopen(s: &mut Studio, bundle: &std::path::Path) {
+    if let Err(why) = update::relaunch_after_exit(bundle) {
+        eprintln!("wrat: {why}");
+    }
+    wrat_core::daemon::clear_app();
+    s.send(Cmd::Quit);
+    if let Some(me) = &s.me {
+        me.quit();
+    }
 }
 
 /// "Install and relaunch".
@@ -188,6 +397,7 @@ fn download(s: &mut Studio) {
     let (Some(me), Some(release)) = (s.me.clone(), s.update.release.clone()) else {
         return;
     };
+    s.update.trouble = None;
     s.update.stage = Stage::Downloading(0, release.size);
     std::thread::spawn(move || {
         let mut shown = u64::MAX;
@@ -214,10 +424,7 @@ fn download(s: &mut Studio) {
                     tick(s);
                 }
             }
-            Err(why) => {
-                s.update.asked = false;
-                s.update.stage = Stage::Failed(capitalized(&why));
-            }
+            Err(why) => s.update.download_failed(&why),
         });
     });
 }
@@ -229,7 +436,7 @@ fn install(s: &mut Studio) {
         s.update.archive.clone(),
         crate::studio::login::bundle(),
     ) else {
-        s.update.stage = Stage::Failed("Not running as an app".into());
+        s.update.install_failed("not running as an app");
         return;
     };
     s.update.stage = Stage::Installing;
@@ -239,23 +446,10 @@ fn install(s: &mut Studio) {
             let _ = std::fs::remove_file(&archive);
         }
         me.update(move |s: &mut Studio, _| match done {
-            Ok(()) => {
-                if let Err(why) = update::relaunch_after_exit(&bundle) {
-                    eprintln!("wrat: {why}");
-                }
-                wrat_core::daemon::clear_app();
-                s.send(Cmd::Quit);
-                if let Some(me) = &s.me {
-                    me.quit();
-                }
-            }
+            Ok(()) => reopen(s, &bundle),
             Err(why) => {
-                // Refused or failed: the old version is still in place. The
-                // download page stays one click away.
-                s.update.asked = false;
-                s.update.archive = None;
-                s.update.blocker = Some(why.clone());
-                s.update.stage = Stage::Failed(capitalized(&why));
+                s.update.install_failed(&why);
+                mark(s);
             }
         });
     });
@@ -278,6 +472,7 @@ fn idle(s: &Studio) -> bool {
 /// Once a minute: the launch and daily checks, and an install that was
 /// waiting for a quiet moment.
 pub fn tick(s: &mut Studio) {
+    s.tend_models();
     if !s.cfg.updates.check || s.update.busy() {
         return;
     }
@@ -290,17 +485,19 @@ pub fn tick(s: &mut Studio) {
                 && update::due(update::read_stamp(Product::App).as_ref(), now())
         }
     };
-    if due
-        && matches!(
-            s.update.stage,
-            Stage::Unchecked | Stage::UpToDate | Stage::Failed(_)
-        )
-    {
+    // Whatever is known already: a version found last week may have been
+    // followed by another.
+    if due {
         check_now(s, false);
         return;
     }
-    // Automatic installs switched on after the update was found.
-    if s.update.stage == Stage::Available && s.cfg.updates.install && s.update.installable() {
+    // Automatic installs switched on after the update was found. One that
+    // failed waits for the next check.
+    if s.update.trouble.is_none()
+        && s.update.stage == Stage::Available
+        && s.cfg.updates.install
+        && s.update.installable()
+    {
         download(s);
         return;
     }
@@ -321,6 +518,13 @@ fn now() -> u64 {
 /// once a minute.
 pub fn spawn_daily(me: rune::AppHandle<Studio>) {
     std::thread::spawn(move || {
+        // What the last look found is known before this run looks again.
+        me.update(|s: &mut Studio, _| {
+            if s.update.release.is_none() {
+                s.update = Update::remembered();
+                mark(s);
+            }
+        });
         std::thread::sleep(Duration::from_secs(8));
         loop {
             me.update(|s: &mut Studio, _| tick(s));
@@ -337,15 +541,16 @@ pub fn third_party_file() -> Option<PathBuf> {
 }
 
 /// A made-up state for previews: "uptodate", "available", "downloading",
-/// "failed", "manual" (an update this copy can only point to).
+/// "failed", "manual" (an update this copy can only point to), "brew" (one
+/// Homebrew installs).
 pub fn demo(stage: &str) -> Update {
     let release = Release {
         product: Product::App,
-        version: "0.3.1".into(),
-        notes: "Updates install themselves between takes.\nThe About page lists every open-source licence.\nFaster first take after launch.".into(),
+        version: "9.9.0".into(),
+        notes: "### New\n- Words show on the overlay while you talk\n- Meetings: your microphone and the call in one transcript\n### Fixed\n- The first take after a restart no longer waits for the model".into(),
         date: "2026-12-01".into(),
         page: Product::App.releases_page(),
-        url: String::new(),
+        url: "https://github.com/egesecgin/wrat-app/releases/download/v9.9.0/Wrat.zip".into(),
         sha256: String::new(),
         size: 9_400_000,
         needs_os: None,
@@ -356,22 +561,23 @@ pub fn demo(stage: &str) -> Update {
     };
     match stage {
         "uptodate" => u.stage = Stage::UpToDate,
-        "available" | "manual" => {
+        "available" | "manual" | "brew" => {
             u.stage = Stage::Available;
             u.release = Some(release);
             if stage == "manual" {
                 u.blocker = Some("This copy is not signed by a developer".into());
             }
+            u.brew = stage == "brew";
         }
         "downloading" => {
             u.stage = Stage::Downloading(4_100_000, 9_400_000);
             u.release = Some(release);
         }
         "failed" => {
-            u.stage = Stage::Failed(
-                "The update was refused: it is not signed by the developer of this copy".into(),
-            );
             u.release = Some(release);
+            u.install_failed(
+                "the update was refused: it is not signed by the developer of this copy",
+            );
         }
         _ => {}
     }
@@ -434,7 +640,84 @@ pub fn cli(only_check: bool) -> i32 {
 pub fn from_menu(me: &rune::AppHandle<Studio>, open_main: &Arc<dyn Fn() + Send + Sync>) {
     open_main();
     me.update(|s: &mut Studio, _| {
+        s.setup = None;
         s.go(crate::studio::Tab::About);
-        check_now(s, true);
+        // Already known: go straight to it.
+        if s.update.newer().is_none() {
+            check_now(s, true);
+        }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn newer(version: &str) -> Result<Found, String> {
+        let mut r = demo("available").release.expect("a made-up release");
+        r.version = version.into();
+        Ok(Found::Newer(r))
+    }
+
+    /// The owner's copy sat two versions behind: found, refused, and gone
+    /// from sight again. Once found, a version stays on show until it is
+    /// here.
+    #[test]
+    fn a_version_that_is_out_stays_on_show() {
+        let mut u = Update::default();
+        assert_eq!(u.newer(), None);
+        u.found(newer("9.0.0"), false, Stage::Unchecked);
+        assert_eq!(u.newer(), Some("9.0.0"));
+        // Offline the next day: still known, and nothing said about it.
+        let before = u.stage.clone();
+        u.found(Err("no connection".into()), false, before);
+        assert_eq!((u.newer(), u.failure()), (Some("9.0.0"), None));
+        // Asked by hand while offline: known, and why it could not look.
+        u.found(Err("no connection".into()), true, Stage::Available);
+        assert_eq!(u.newer(), Some("9.0.0"));
+        assert_eq!(u.failure(), Some("No connection"));
+        // A later one takes its place, with a clean slate.
+        u.found(newer("9.1.0"), false, Stage::Available);
+        assert_eq!((u.newer(), u.failure()), (Some("9.1.0"), None));
+        // Installed by hand: nothing left to say.
+        u.found(Ok(Found::UpToDate), false, Stage::Available);
+        assert_eq!((u.newer(), &u.stage), (None, &Stage::UpToDate));
+    }
+
+    #[test]
+    fn a_refused_install_leaves_a_trace_and_is_not_tried_again() {
+        let mut u = Update::default();
+        u.found(newer("9.0.0"), false, Stage::Unchecked);
+        assert!(u.installable());
+        u.install_failed("the update was refused: signed by someone else");
+        assert_eq!(
+            u.failure(),
+            Some("The update was refused: signed by someone else")
+        );
+        assert_eq!(u.newer(), Some("9.0.0"), "the mark stays");
+        assert!(!u.installable());
+        // The next daily check finds the same one: still refused, still said.
+        u.found(newer("9.0.0"), false, Stage::Available);
+        assert!(!u.installable() && u.failure().is_some());
+        // The one after it may well be fine.
+        u.found(newer("9.0.1"), false, Stage::Available);
+        assert!(u.installable() && u.failure().is_none());
+    }
+
+    #[test]
+    fn a_download_that_broke_off_can_be_tried_again() {
+        let mut u = Update::default();
+        u.found(newer("9.0.0"), false, Stage::Unchecked);
+        u.download_failed("the connection was lost");
+        assert_eq!(u.failure(), Some("The connection was lost"));
+        assert!(u.installable());
+    }
+
+    #[test]
+    fn only_a_copy_homebrew_put_here_is_homebrews() {
+        assert!(!from_homebrew(None));
+        assert!(!from_homebrew(Some(std::path::Path::new(
+            "/nowhere/Wrat.app"
+        ))));
+    }
 }

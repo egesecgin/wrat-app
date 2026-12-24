@@ -26,14 +26,17 @@ mod apps;
 mod cleanup;
 mod colors;
 mod controls;
+pub mod demo;
 mod history_page;
 mod home;
+mod icons;
 pub mod login;
 mod look;
-mod models;
+mod meter;
+pub mod models;
 mod permissions;
 mod recorder;
-mod setup;
+pub mod setup;
 mod shortcuts;
 mod speech;
 #[cfg(test)]
@@ -61,28 +64,34 @@ pub enum Tab {
     Shortcuts,
     Cleanup,
     Access,
+    /// Not reachable yet: laid out for what the core is about to gain.
+    Meetings,
+    Notes,
     /// At the bottom of the sidebar, apart from the others.
     About,
 }
 
-const TABS: [(Tab, &str, &str); 7] = [
-    (Tab::Home, "home", "Dictate"),
-    (Tab::History, "history", "History"),
-    (Tab::Look, "look", "Look"),
-    (Tab::Engine, "engine", "Speech"),
-    (Tab::Shortcuts, "shortcuts", "Shortcuts"),
-    (Tab::Cleanup, "cleanup", "Post-processing"),
-    (Tab::Access, "access", "Permissions"),
+/// A page's place in the sidebar: its key, its name and its drawing.
+type Nav = (Tab, &'static str, &'static str, &'static rune::Icon);
+
+const TABS: [Nav; 7] = [
+    (Tab::Home, "home", "Dictate", &icons::MIC),
+    (Tab::History, "history", "History", &icons::CLOCK),
+    (Tab::Look, "look", "Look", &icons::LOOK),
+    (Tab::Engine, "engine", "Speech", &icons::SPEECH),
+    (Tab::Shortcuts, "shortcuts", "Shortcuts", &icons::KEYS),
+    (Tab::Cleanup, "cleanup", "Post-processing", &icons::PEN),
+    (Tab::Access, "access", "Permissions", &icons::LOCK),
 ];
 
 /// The hotkeys, in config order.
 const SLOTS: [(&str, &str); 6] = [
-    ("Dictate", "the source set under Speech"),
-    ("System audio", "what the computer is playing"),
-    ("Mic + system", "both at once"),
-    ("Edit selection", "say how to change the selected text"),
-    ("Search history", "brings up History, ready to type"),
-    ("Show shortcuts", "lists every shortcut"),
+    ("Dictate", "Start and stop from any app"),
+    ("Dictate system audio", "What the computer is playing"),
+    ("Dictate mic + system", "Both at once"),
+    ("Edit selection", "Say how to change the selected text"),
+    ("Search history", "Opens History, ready to type"),
+    ("Show shortcuts", "Lists every shortcut"),
 ];
 
 /// Push the look to the capsule and the menu after a change.
@@ -98,7 +107,10 @@ pub(super) fn slot_title(i: usize) -> &'static str {
     if i < TAKE {
         SLOTS[i].0
     } else {
-        hotkeys::TAKE_KEYS[i - TAKE].2
+        match hotkeys::TAKE_KEYS[i - TAKE].2 {
+            "Open wrat" => "Open Wrat",
+            title => title,
+        }
     }
 }
 
@@ -128,6 +140,8 @@ pub struct Studio {
     pub when: &'static str,
     pub origin: Option<Origin>,
     pub selected: usize,
+    /// The arrow keys (or j and k) are choosing one: it shows.
+    pub picking: bool,
     pub show: usize,
     pub expanded: Vec<u32>,
     /// The main window's living graph, and how wide it was laid out.
@@ -209,9 +223,44 @@ pub struct Studio {
     /// Floating overlay position/resize lock: true while onboarding or when
     /// "Adjust floating position" is toggled on in Look.
     pub adjusting: bool,
+    /// The folded sections that are open.
+    pub unfolded: Vec<&'static str>,
+    /// When the shortcut was last pressed on the setup's shortcut step.
+    pub pressed: Option<std::time::Instant>,
+    /// It has been pressed there at least once.
+    pub practised: bool,
+    /// The card clicked on the setup's model step: (engine, model).
+    pub setup_pick: Option<(String, String)>,
+    /// The cloud card is open there.
+    pub setup_cloud: bool,
+    /// The shortcut that just lost its keys to another: which, the keys, and
+    /// to which.
+    pub lost: Option<(usize, String, usize)>,
+    /// The setup's microphone check, while it runs, and whether it has
+    /// heard a voice.
+    meter: Option<meter::Meter>,
+    pub heard: bool,
+    /// The Look page's graph, in the shape and size of the overlay, what
+    /// draws it, and what it was drawn for.
+    pub sample: Pixels,
+    sampler: Option<meter::Sample>,
+    sampled: String,
+    /// Each view as a small picture, and the palette they are drawn in.
+    pub thumbs: Vec<(&'static str, Pixels)>,
+    thumbs_in: String,
+    /// The last take written again in another style, and which of its
+    /// versions shows.
+    pub rewrite: Option<home::Rewrite>,
+    pub show_rewrite: bool,
+    /// A preview of pages that are laid out but not wired yet: which.
+    pub later: Option<String>,
 }
 
 fn system_access() -> (State, bool) {
+    // A scripted run asks nothing of the system.
+    if crate::session::stand_in_words().is_some() {
+        return (State::Allowed, true);
+    }
     (access::microphone(), access::accessibility())
 }
 
@@ -236,6 +285,7 @@ impl Studio {
             when: "all",
             origin: None,
             selected: 0,
+            picking: false,
             show: PAGE,
             expanded: Vec::new(),
             preview,
@@ -283,6 +333,22 @@ impl Studio {
             running: Vec::new(),
             list_apps: system_apps,
             adjusting: false,
+            unfolded: Vec::new(),
+            pressed: None,
+            practised: false,
+            setup_pick: None,
+            setup_cloud: false,
+            lost: None,
+            meter: None,
+            heard: false,
+            sample: Pixels::new(),
+            sampler: None,
+            sampled: String::new(),
+            thumbs: Vec::new(),
+            thumbs_in: String::new(),
+            rewrite: None,
+            show_rewrite: false,
+            later: None,
         };
         s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.edit_paint(0);
@@ -332,7 +398,25 @@ impl Studio {
             },
         );
         self.selected = 0;
+        // Return copies the first match, so it shows as the one picked.
+        self.picking = !self.find.text.trim().is_empty();
         self.show = PAGE;
+    }
+
+    /// Open a folded section, or put it away.
+    pub(super) fn fold(&mut self, key: &'static str) {
+        match self.unfolded.iter().position(|k| *k == key) {
+            Some(at) => {
+                self.unfolded.remove(at);
+            }
+            None => self.unfolded.push(key),
+        }
+    }
+
+    pub(super) fn unfold(&mut self, key: &'static str) {
+        if !self.unfolded.contains(&key) {
+            self.unfolded.push(key);
+        }
     }
 
     /// Go to a page, as its sidebar item does.
@@ -353,8 +437,24 @@ impl Studio {
             self.reload_app_notes();
             self.refresh_polish_models();
         }
+        if tab == Tab::Look {
+            self.draw_thumbs();
+        }
+        if tab == Tab::About && self.update.stage == crate::update::Stage::Unchecked {
+            crate::update::look_at_self(self);
+        }
         if tab == Tab::Engine {
             self.models = engine::models(&self.engine_id());
+            self.ask_system_language();
+            // Something other than the usual choices is in use: show it.
+            let now = (self.engine_id(), self.cfg.model_for(&self.engine_id()));
+            if !self
+                .offers()
+                .iter()
+                .any(|o| (&o.engine, &o.id) == (&now.0, &now.1))
+            {
+                self.unfold("engines");
+            }
         }
     }
 
@@ -377,6 +477,7 @@ impl Studio {
         let shown = self.hits.ids.len().min(self.show);
         let step = |s: &mut Studio, to: usize, tx: &mut Tx| {
             s.selected = to;
+            s.picking = true;
             tx.scroll_into_view(format!("entry{to}"));
         };
         match ev.key {
@@ -503,28 +604,36 @@ impl Studio {
         self.changed();
     }
 
-    /// Copy the latest transcript (respecting Raw vs. Cleaned view), falling
+    /// The last take as it shows: rewritten, raw or clean.
+    pub(super) fn last_shown(&self) -> Option<String> {
+        let last = self.status.last.as_ref()?;
+        if self.show_rewrite
+            && let Some(again) = self.rewritten()
+        {
+            return Some(again.to_string());
+        }
+        if self.show_raw
+            && let Some(raw) = &self.status.raw
+        {
+            return Some(raw.clone());
+        }
+        Some(last.clone())
+    }
+
+    /// Copy the latest transcript as it shows, falling
     /// back to the newest history entry if no take ran in this session yet.
     pub fn copy_latest(&mut self) {
-        let text = if let Some(last) = &self.status.last {
-            if self.show_raw {
-                self.status.raw.clone().unwrap_or_else(|| last.clone())
-            } else {
-                last.clone()
-            }
+        let text = if let Some(shown) = self.last_shown() {
+            shown
         } else if let Some(entry) = self.index.newest().next() {
             entry.text.clone()
         } else {
-            self.note = "No transcript to copy yet".into();
+            self.note = "Nothing to copy yet".into();
             return;
         };
         match (self.copy)(&text) {
             Ok(()) => {
-                self.note = if self.show_raw && self.status.raw.is_some() {
-                    "Copied raw transcript".into()
-                } else {
-                    "Copied".into()
-                };
+                self.note = "Copied".into();
             }
             Err(e) => self.note = e,
         }
@@ -533,11 +642,7 @@ impl Studio {
     /// Toggle Raw vs. Cleaned transcript view.
     pub fn toggle_raw(&mut self) {
         self.show_raw = !self.show_raw;
-        self.note = if self.show_raw {
-            "Showing raw transcript".into()
-        } else {
-            "Showing cleaned transcript".into()
-        };
+        self.show_rewrite = false;
     }
 
     /// Unlock or lock dragging and resizing on the floating overlay.
@@ -568,23 +673,28 @@ impl Studio {
         changed
     }
 
-    /// The page in front has the sample graph on it: only then is it drawn.
+    /// The page in front has the take's graph on it: only then is it drawn.
     pub fn shows_graph(&self) -> bool {
-        matches!(self.tab, Tab::Home | Tab::Look)
+        self.setup.is_none() && self.tab == Tab::Home
     }
 
-    /// Draw the preview only while someone can be looking at it: the window
+    /// Draw the graphs only while someone can be looking at them: the window
     /// is open, on screen, in front, and on a page with the graph.
-    pub fn sync_preview(&self) {
+    pub fn sync_preview(&mut self) {
         self.send(Cmd::Preview(
             self.open && self.shown && self.focused && self.shows_graph(),
         ));
+        self.sync_sample();
+        self.sync_meter();
     }
 
     /// The preview was laid out this wide: draw it at that width.
     fn preview_laid_out(&mut self, w: f32) {
         if (w - self.preview_w).abs() > 0.5 {
             self.preview_w = w;
+            if let Some(meter) = &self.meter {
+                meter.set_width(w);
+            }
             self.send(Cmd::PreviewWidth(w));
         }
     }
@@ -699,6 +809,10 @@ impl Studio {
         self.send(Cmd::ConfigChanged);
         if let Some(apply) = &self.apply {
             apply(&self.cfg);
+        }
+        self.sync_sample();
+        if self.tab == Tab::Look || self.setup.is_some() {
+            self.draw_thumbs();
         }
     }
 
@@ -872,16 +986,15 @@ impl Studio {
         // it was, or two hotkeys would fight over the same keys.
         if let Some(t) = &text {
             for other in 0..ALL_SLOTS {
-                if self.slot(other).as_deref() == Some(t.as_str()) {
+                if other != i && self.slot(other).as_deref() == Some(t.as_str()) {
                     *self.slot_mut(other) = None;
+                    let keys = combo.as_ref().map(crate::capsule::pretty);
+                    self.lost = Some((other, keys.unwrap_or_default(), i));
                 }
             }
         }
         *self.slot_mut(i) = text;
-        self.note = match &combo {
-            Some(c) => format!("{} is now {}", slot_title(i), crate::capsule::pretty(c)),
-            None => format!("{} has no shortcut", slot_title(i)),
-        };
+        self.note.clear();
         self.capturing = None;
         self.changed();
         self.listen();
@@ -906,6 +1019,13 @@ pub fn route(
 ) -> bool {
     use hotkeys::{Fired, TakeKey};
     match fired {
+        // The setup's shortcut step: the press answers there.
+        Fired::Press(None) | Fired::Release if setup::practising() => {
+            if let (Fired::Press(_), Some(me)) = (fired, me) {
+                me.update(|s: &mut Studio, tx: &mut Tx| s.practise(tx));
+            }
+            true
+        }
         Fired::Press(Some(hotkeys::SEARCH)) | Fired::Take(TakeKey::History) => {
             if let Some(me) = me {
                 search_from_anywhere(me);
@@ -977,8 +1097,15 @@ pub fn open_settings(cfg: &mut Config) {
 /// Everything a control needs to paint itself.
 #[derive(Clone, Copy)]
 struct Ink {
+    /// Points. How wide the page's content is.
+    w: f32,
+    /// The window is big enough for the setup to be drawn larger.
+    roomy: bool,
     t: Theme,
     accent: Color,
+    /// The accent as text or a drawing on the page: dark enough on white,
+    /// light enough on black.
+    tint: Color,
     /// Text on the accent: black or white, whichever reads.
     on_accent: Color,
     /// The logo's four bars, in the palette's colours.
@@ -987,13 +1114,30 @@ struct Ink {
     dark: bool,
 }
 
+/// The colour as something to read on the page's background: a pale yellow
+/// is no use on white, nor a navy on black.
+fn readable(c: Color, dark: bool) -> Color {
+    let [l, a, b, alpha] = c.to_oklab();
+    let l = if dark { l.max(0.74) } else { l.min(0.55) };
+    Color::from_oklab([l, a, b, alpha])
+}
+
 pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let dark = s.dark(cx);
     let pal = wrat_core::palette::of(&s.cfg);
     let accent = pal.accent(dark);
+    let [window, tall] = cx.layout_size("window").unwrap_or([800.0, 620.0]);
+    let mut t = tok::theme(dark);
+    if !dark {
+        // Lighter than Rune's: at its weight a button reads as switched off.
+        t.control_track = Color::BLACK.alpha(0.06);
+    }
     let p = Ink {
-        t: tok::theme(dark),
+        w: (window - SIDEBAR_W - 2.0 * PAGE_PAD).min(PAGE_W),
+        roomy: window >= 1000.0 && tall >= 760.0,
+        t,
         accent: srgb(accent),
+        tint: readable(srgb(accent), dark),
         on_accent: srgb(wrat_core::palette::text_on(accent)),
         marks: crate::capsule::marks(&pal, dark),
         hair: 1.0 / cx.env().scale,
@@ -1013,6 +1157,8 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         Tab::Cleanup => cleanup(s, p),
         Tab::Access => access_page(s, p),
         Tab::About => about(s, p),
+        Tab::Meetings => demo::meetings(s, p),
+        Tab::Notes => demo::notes_page(s, p),
     };
     row()
         .key("window")
@@ -1026,103 +1172,153 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         .border(if s.drop_over { 2.0 } else { 0.0 }, p.accent)
         .child(sidebar(s, p))
         .child(
-            col().key("page").grow(1.0).min_w(0.0).h_full().min_h(0.0).child(
-                col()
-                    .key("scroll")
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .min_h(0.0)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(
-                        col()
-                            .key(format!("content-{:?}", s.tab))
-                            .px(20.0)
-                            .pt(22.0)
-                            .pb(space::S6)
-                            .gap(18.0)
-                            .child(page),
-                    ),
-            ),
+            col()
+                .key("page")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .child(
+                    col()
+                        .key("scroll")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .min_h(0.0)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .child(
+                            col()
+                                .key(format!("content-{:?}", s.tab))
+                                .w_full()
+                                .px(PAGE_PAD)
+                                .pt(26.0)
+                                .pb(32.0)
+                                .items_center()
+                                // A wide window gets wider margins, not
+                                // longer rows.
+                                .child(page.w_full().max_w(PAGE_W)),
+                        ),
+                ),
         )
 }
 
-/// One page in the sidebar.
-fn nav_item(s: &Studio, p: Ink, tab: Tab, key: &str, title: &'static str) -> El {
+/// Points. The widest a page gets.
+const PAGE_W: f32 = 720.0;
+
+/// Points. The room on each side of a page.
+const PAGE_PAD: f32 = 24.0;
+
+/// Points.
+const SIDEBAR_W: f32 = 176.0;
+
+/// One page in the sidebar. `mark`: something there is waiting, and what a
+/// screen reader says about it.
+fn nav_item(s: &Studio, p: Ink, nav: Nav, mark: Option<(&str, Color)>) -> El {
     let t = p.t;
+    let (tab, key, title, icon) = nav;
     let on = s.tab == tab;
     row()
         .key(key)
         .role("tab")
-        .label(title)
+        .label(match mark {
+            Some((says, _)) => format!("{title}, {says}"),
+            None => title.to_string(),
+        })
         .checked(on)
         .focusable(true)
-        .h(30.0)
-        .px(10.0)
+        .hover_group()
+        .h(if s.later.is_some() { 29.0 } else { 32.0 })
+        .px(9.0)
+        .gap(9.0)
         .center_y()
         .radius(radius::MD)
-        .fill(if on { t.hover } else { Color::TRANSPARENT })
-        .hover(t.hover)
+        .fill(if on {
+            p.accent.alpha(if p.dark { 0.17 } else { 0.13 })
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if on { Color::TRANSPARENT } else { t.hover })
         .on_press_tx(move |s: &mut Studio, tx: &mut Tx| {
             s.go(tab);
             tx.color_motion(motion::SNAPPY);
         })
+        .child(controls::glyph(
+            icon,
+            17.0,
+            if on { p.tint } else { t.text_secondary },
+        ))
         .child(
             text(title)
                 .font(if on { type_::TITLE } else { type_::BODY })
-                .color(if on { t.text } else { t.text_secondary }),
+                .color(if on { t.text } else { t.text_secondary })
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
         )
+        .children(mark.map(|(_, tint)| el().key("mark").size(7.0, 7.0).radius(3.5).fill(tint)))
 }
 
 fn sidebar(s: &Studio, p: Ink) -> El {
     let t = p.t;
+    let missing = !s.access_missing().is_empty();
     let mut nav = col().key("nav").role("list").gap(2.0);
-    for (tab, key, title) in TABS {
-        nav = nav.child(nav_item(s, p, tab, key, title));
+    for item in TABS {
+        let mark = (item.0 == Tab::Access && missing)
+            .then(|| ("something is not allowed yet", controls::amber(p)));
+        nav = nav.child(nav_item(s, p, item, mark));
+        // After History, once core can do them; until then in previews only.
+        if item.0 == Tab::History && s.later.is_some() {
+            for page in demo::LATER {
+                nav = nav.child(nav_item(s, p, page, None));
+            }
+        }
     }
+    let newer = s.update.newer().is_some();
     let (dot, state) = match &s.status.phase {
-        Phase::Recording => (rune::oklch(0.66, 0.22, 25.0), "Recording".to_string()),
+        Phase::Recording => (controls::red(p), "Recording".to_string()),
         Phase::Transcribing { .. } => (p.accent, "Transcribing".to_string()),
-        Phase::Failed(_) => (
-            rune::oklch(0.8, 0.15, 80.0),
-            "Something went wrong".to_string(),
-        ),
+        Phase::Failed(_) => (controls::amber(p), "Last take failed".to_string()),
         _ if s.status.file.is_some() => (p.accent, "Transcribing a file".to_string()),
-        _ => (rune::oklch(0.74, 0.17, 150.0), "Ready".to_string()),
+        _ => (controls::green(p), "Ready".to_string()),
     };
     col()
         .key("sidebar")
-        .w(160.0)
+        .w(SIDEBAR_W)
         .h_full()
-        .px(space::S3)
+        .px(10.0)
         .pt(46.0)
         .pb(space::S3)
         .gap(space::S3)
+        .fill(if p.dark {
+            Color::BLACK.alpha(0.16)
+        } else {
+            Color::BLACK.alpha(0.025)
+        })
         .border_sides([0.0, p.hair, 0.0, 0.0], t.separator)
         .child(
             row()
                 .key("brand")
-                .px(10.0)
-                .gap(8.0)
+                .px(9.0)
+                .gap(9.0)
                 .center_y()
                 .child(crate::capsule::mark(p.marks, 18.0))
-                .child(text("wrat").font(TextStyle::new(15.0, 650.0)).color(t.text)),
+                .child(text("Wrat").font(TextStyle::new(15.0, 680.0)).color(t.text)),
         )
         .child(nav)
         .child(el().key("fill").grow(1.0))
+        .children(models::fetching(s, p))
         .child(col().key("nav-end").role("list").child(nav_item(
             s,
             p,
-            Tab::About,
-            "about",
-            "About",
+            (Tab::About, "about", "About", &icons::INFO),
+            newer.then_some(("an update is out", p.accent)),
         )))
         .child(
             row()
                 .key("state")
-                .px(10.0)
-                .gap(8.0)
+                .px(12.0)
+                .gap(11.0)
                 .center_y()
                 .child(el().key("state-dot").size(7.0, 7.0).radius(3.5).fill(dot))
                 .child(

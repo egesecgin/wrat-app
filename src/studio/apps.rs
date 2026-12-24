@@ -60,12 +60,7 @@ fn mini_picker(
                 .color(p.t.text)
                 .truncate(),
         )
-        .child(
-            text("▾")
-                .font(TextStyle::new(9.0, 600.0))
-                .color(p.t.text_secondary)
-                .a11y_hidden(),
-        )
+        .child(glyph(&icons::DOWN, 11.0, p.t.text_secondary))
 }
 
 fn notes_of(i: usize) -> impl for<'a> Fn(&'a mut Studio) -> &'a mut TextEdit {
@@ -248,8 +243,8 @@ fn primary_button_at(p: Ink, i: usize) -> El {
         .child(text("Save").font(type_::LABEL).color(p.on_accent))
 }
 
-/// Built-in per-app cleanup presets: (bundle id, display name, style id).
-pub(super) const SMART_APP_PRESETS: [(&str, &str, &str); 17] = [
+/// Apps most people write in, with the style that suits each: (bundle id, display name, style id).
+pub(super) const USUAL_APPS: [(&str, &str, &str); 17] = [
     ("com.tinyspeck.slackmacgap", "Slack", "casual"),
     ("com.hnc.Discord", "Discord", "casual"),
     ("com.apple.MobileSMS", "Messages", "casual"),
@@ -273,23 +268,23 @@ pub(super) fn apps_block(s: &Studio, p: Ink) -> El {
     let rules = &s.cfg.polish.apps;
     let presets = button(
         p,
-        "add-smart-presets",
-        "Add smart app presets",
+        "add-usual-apps",
+        "Add the usual apps",
         |s: &mut Studio| {
-            let added = s.add_smart_app_presets();
+            let added = s.add_usual_apps();
             s.note = if added == 0 {
-                "Smart app presets are already added".into()
+                "The usual apps are already here".into()
             } else if added == 1 {
-                "Added 1 smart app preset".into()
+                "1 app added".into()
             } else {
-                format!("Added {added} smart app presets")
+                format!("{added} apps added")
             };
         },
     );
     let add = button_tx(
         p,
         "add-app",
-        "Add current app…",
+        "Add an open app…",
         |s: &mut Studio, tx: &mut Tx| {
             let have: Vec<String> = s
                 .cfg
@@ -343,8 +338,8 @@ pub(super) fn apps_block(s: &Studio, p: Ink) -> El {
         .gap(8.0)
         .child(block_head(
             p,
-            "Style per app",
-            "its own style, language and instructions",
+            "",
+            "Its own style, language and instructions",
             vec![],
         ))
         .child(
@@ -360,11 +355,11 @@ pub(super) fn apps_block(s: &Studio, p: Ink) -> El {
 }
 
 impl Studio {
-    /// Add smart default per-app cleanup rules without overwriting any
-    /// existing custom rules. Returns how many rules were added.
-    pub(super) fn add_smart_app_presets(&mut self) -> usize {
+    /// Add the usual apps without overwriting any rule that is there.
+    /// Returns how many went in.
+    pub(super) fn add_usual_apps(&mut self) -> usize {
         let mut added = 0;
-        for &(app, name, style) in &SMART_APP_PRESETS {
+        for &(app, name, style) in &USUAL_APPS {
             let exists = self
                 .cfg
                 .polish
@@ -388,6 +383,7 @@ impl Studio {
         }
         added
     }
+
     /// The instructions fields, one per rule, as the settings have them.
     pub(super) fn reload_app_notes(&mut self) {
         self.app_notes = self

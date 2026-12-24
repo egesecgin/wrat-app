@@ -3,41 +3,88 @@
 use super::controls::*;
 use super::*;
 
+/// What is wrong with a shortcut, on its own row: another one has the same
+/// keys, it has just lost its keys to another, or the system would not give
+/// them.
+pub(super) fn slot_trouble(s: &Studio, i: usize) -> Option<String> {
+    if let Some((lost, keys, to)) = &s.lost
+        && *lost == i
+        && s.slot(i).is_none()
+    {
+        return Some(format!("{keys} now belongs to {}", slot_title(*to)));
+    }
+    let mine = s.slot(i).as_deref().and_then(Combo::parse)?;
+    let same = (0..ALL_SLOTS).find(|other| {
+        *other != i
+            && s.slot(*other)
+                .as_deref()
+                .and_then(Combo::parse)
+                .is_some_and(|c| c.canonical() == mine.canonical())
+    });
+    if let Some(other) = same {
+        return Some(format!("Same keys as {}", slot_title(other)));
+    }
+    let text = s.slot(i).as_deref()?;
+    s.listener
+        .as_ref()?
+        .skipped
+        .iter()
+        .find(|why| why.starts_with(&format!("{text}:")))
+        .map(|_| "Another app has these keys".to_string())
+}
+
+/// A shortcut's row: its name, a line about it or what is wrong with it,
+/// and its keys.
+fn slot_row(s: &Studio, p: Ink, i: usize, about: &str) -> El {
+    let trouble = slot_trouble(s, i);
+    let row = setting(
+        p,
+        &format!("slot{i}"),
+        slot_title(i),
+        if trouble.is_some() { "" } else { about },
+        slot_control(s, p, i),
+        None,
+    );
+    match trouble {
+        None => row,
+        Some(why) => col().key(format!("clash{i}")).child(row).child(
+            self::row()
+                .key("why")
+                .px(space::S3)
+                .pb(10.0)
+                .gap(6.0)
+                .center_y()
+                .child(glyph(&icons::WARN, 13.0, amber(p)))
+                .child(
+                    text(why)
+                        .key("words")
+                        .font(TextStyle::new(12.0, 500.0))
+                        .color(amber(p)),
+                ),
+        ),
+    }
+}
+
 pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
     let mut rows = Vec::new();
-    for (i, (title, what)) in SLOTS.into_iter().enumerate() {
-        rows.push(setting(
-            p,
-            &format!("slot{i}"),
-            title,
-            slot_about(s, i, what),
-            slot_control(s, p, i),
-            None,
-        ));
+    for (i, (_, what)) in SLOTS.into_iter().enumerate() {
+        rows.push(slot_row(s, p, i, slot_about(s, i, what)));
     }
     // Keys that work only while a take records: none of them is taken from
     // the app in front at any other time.
     let mut during = vec![hint_row(
         p,
         "during-hint",
-        "Taken only while a take records, and given back the moment it ends.",
+        "These work only while a take records.",
     )];
-    for (j, (key, _, title)) in hotkeys::TAKE_KEYS.into_iter().enumerate() {
-        let i = TAKE + j;
-        during.push(setting(
-            p,
-            &format!("slot{i}"),
-            title,
-            &take_about(s, key),
-            slot_control(s, p, i),
-            None,
-        ));
+    for (j, (key, ..)) in hotkeys::TAKE_KEYS.into_iter().enumerate() {
+        during.push(slot_row(s, p, TAKE + j, &take_about(s, key)));
     }
     let mut behaviour = vec![setting(
         p,
         "hold",
         "Hold to talk",
-        "records while the shortcut is held",
+        "A tap still starts and stops",
         toggle(p, s.cfg.push_to_talk()),
         Some(|s: &mut Studio| {
             s.cfg.push_to_talk = Some(!s.cfg.push_to_talk());
@@ -51,7 +98,7 @@ pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
             p,
             "lock",
             "Double-tap to lock",
-            "while holding, let go and tap again to keep recording",
+            "While holding, let go and tap again to keep recording",
             toggle(p, s.cfg.double_tap_lock),
             Some(|s: &mut Studio| {
                 s.cfg.double_tap_lock = !s.cfg.double_tap_lock;
@@ -74,7 +121,7 @@ pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
     }
     col()
         .key("shortcuts")
-        .gap(16.0)
+        .gap(20.0)
         .child(
             row()
                 .key("shortcuts-top")
@@ -88,11 +135,11 @@ pub(super) fn shortcuts(s: &Studio, p: Ink) -> El {
                     s.toggle_sheet()
                 })),
         )
-        .child(section(p, "hotkeys", "Global shortcuts", rows))
-        .children(s.capturing.map(|_| note(p, "Esc to cancel")))
+        .child(section(p, "hotkeys", "In any app", rows))
+        .children(super::demo::commands(s, p))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(p, "during", "During a take", during))
-        .child(section(p, "behaviour", "Behaviour", behaviour))
+        .child(section(p, "behaviour", "How they behave", behaviour))
 }
 
 /// A shortcut's box and, once one is set, the button that removes it. Every
@@ -112,17 +159,10 @@ fn slot_control(s: &Studio, p: Ink, i: usize) -> El {
             .size(REMOVE, REMOVE)
             .center()
             .radius(radius::MD)
-            .fill(t.control_track)
-            .border(p.hair, t.card_border)
             .hover(t.hover)
             .press(t.press)
             .on_press(move |s: &mut Studio| s.set_slot(i, None))
-            .child(
-                text("✕")
-                    .font(TextStyle::new(11.5, 600.0))
-                    .color(t.text)
-                    .a11y_hidden(),
-            )
+            .child(glyph(&icons::CROSS, 13.0, t.text_secondary))
     } else {
         el().key(format!("clear{i}-space"))
             .size(REMOVE, REMOVE)
@@ -142,18 +182,18 @@ pub(super) fn take_about(s: &Studio, key: hotkeys::TakeKey) -> String {
     use wrat_core::config::CleanMode;
     match key {
         Clean if s.cfg.polish.backend.is_empty() => {
-            "needs an AI rewrite, under Post-processing".into()
+            "Needs a rewrite, set up under Post-processing".into()
         }
         Clean if s.cfg.polish.clean != CleanMode::Key => {
-            "used when Clean takes is On a key, under Post-processing".into()
+            "Used when Clean takes is set to On a key".into()
         }
-        Clean => "the take is cleaned up; press again to paste it as said".into(),
-        Stop => "transcribe now".into(),
-        Cancel => "throw the take away".into(),
-        View => "the graph's next view".into(),
-        Colors => "the next palette".into(),
-        Open => "bring the window forward".into(),
-        History => "bring up History, ready to type".into(),
+        Clean => "Rewrites this take. Press again to leave it as said".into(),
+        Stop => "Ends the take".into(),
+        Cancel => "Throws the take away".into(),
+        View => "Changes the graph".into(),
+        Colors => "Changes the palette".into(),
+        Open => "Brings this window forward".into(),
+        History => "Opens History, ready to type".into(),
     }
 }
 
@@ -161,7 +201,7 @@ pub(super) fn take_about(s: &Studio, key: hotkeys::TakeKey) -> String {
 /// work: without one, it says so.
 pub(super) fn slot_about(s: &Studio, i: usize, what: &'static str) -> &'static str {
     if i == EDIT && s.cfg.polish.backend.is_empty() {
-        "needs an AI rewrite, under Post-processing"
+        "Needs a rewrite, set up under Post-processing"
     } else {
         what
     }
@@ -179,24 +219,30 @@ pub(super) fn recorder(s: &Studio, p: Ink, i: usize) -> El {
     let t = p.t;
     let title = slot_title(i);
     let capturing = s.capturing == Some(i);
-    let shown = if capturing {
-        "Press keys…".to_string()
-    } else {
-        s.slot(i)
-            .as_deref()
-            .and_then(Combo::parse)
-            .map(|c| crate::capsule::pretty(&c))
-            .unwrap_or_else(|| "Not set".into())
+    let combo = s.slot(i).as_deref().and_then(Combo::parse);
+    let shown: El = match (&combo, capturing) {
+        (_, true) => text("Press the keys, Esc to cancel")
+            .key("press")
+            .font(TextStyle::new(12.0, 550.0))
+            .color(p.tint),
+        (Some(c), _) => keycaps(p, c, Cap::Row, false),
+        (None, _) => text("Set")
+            .key("unset")
+            .font(TextStyle::new(12.5, 500.0))
+            .color(t.text_secondary),
     };
-    let set = s.slot(i).is_some();
+    let said = combo.as_ref().map(crate::capsule::pretty);
     row()
         .key(format!("recorder{i}"))
         .role("button")
-        .label(format!("Change the {title} shortcut"))
+        .label(match said {
+            Some(keys) => format!("Change the {title} shortcut, {keys}"),
+            None => format!("Set the {title} shortcut"),
+        })
         .focusable(true)
-        .h(28.0)
-        .min_w(104.0)
-        .px(space::S3)
+        .h(34.0)
+        .min_w(76.0)
+        .px(6.0)
         .center()
         .radius(radius::MD)
         .fill(if capturing {
@@ -219,15 +265,8 @@ pub(super) fn recorder(s: &Studio, p: Ink, i: usize) -> El {
             s.capture_mods = 0;
             s.capture_keys.clear();
             s.note.clear();
+            s.lost = None;
             tx.wake_after(Duration::from_millis(30));
         })
-        .child(
-            text(shown)
-                .font(TextStyle::new(12.5, 550.0))
-                .color(if set || capturing {
-                    t.text
-                } else {
-                    t.text_secondary
-                }),
-        )
+        .child(shown)
 }
