@@ -3,7 +3,7 @@
 use super::controls::*;
 use super::models::{fetch_trouble, nice_name};
 use super::*;
-use crate::session::Save;
+use crate::session::{Save, Unfinished};
 use wrat_core::engine::library;
 use wrat_core::segments::Format;
 
@@ -84,6 +84,11 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
     if let Some(warning) = &s.status.warning {
         page = page.child(banner(p, "warning", warning, amber(p)));
     }
+    if !s.status.takes.is_empty() {
+        let rows = s.status.takes.iter().map(|t| unfinished(s, p, t));
+        let title = "Not transcribed";
+        page = page.child(section(p, "unfinished", title, rows.collect()));
+    }
     page.child(match s.last_shown() {
         Some(_) => last_take(s, p),
         None => text("Your last take shows here. Drop an audio or video file anywhere on this window to transcribe it.")
@@ -94,6 +99,54 @@ pub(super) fn home(s: &Studio, p: Ink) -> El {
             .wrap(),
     })
     .children(stats_line(s, p))
+}
+
+/// A take that wrat was quit in the middle of, with what can be done about
+/// it.
+fn unfinished(s: &Studio, p: Ink, t: &Unfinished) -> El {
+    let asked = s.dropping.as_ref() == Some(&t.path);
+    let name = wrat_core::media::file_name(&t.path);
+    let path = t.path.clone();
+    let about = match t.seconds {
+        _ if asked => "Delete this recording?".into(),
+        Some(secs) => format!("{}:{:02}", secs as u32 / 60, secs as u32 % 60),
+        None => String::new(),
+    };
+    let actions = row().key("actions").gap(space::S2).center_y();
+    setting(
+        p,
+        &format!("take-{name}"),
+        &search::date_time(t.started, search::now()),
+        &about,
+        if asked {
+            actions
+                .child(danger_button(p, "take-yes", "Delete", |s: &mut Studio| {
+                    if let Some(path) = s.dropping.take() {
+                        s.send(Cmd::DropTake(path));
+                    }
+                }))
+                .child(button(p, "take-no", "Keep", |s: &mut Studio| {
+                    s.dropping = None
+                }))
+        } else {
+            let gone = path.clone();
+            actions
+                .child(button_tx(
+                    p,
+                    "take-finish",
+                    "Transcribe",
+                    move |s: &mut Studio, _: &mut Tx| s.send(Cmd::FinishTake(path.clone())),
+                ))
+                .child(icon_button(
+                    p,
+                    "take-drop",
+                    &icons::CROSS,
+                    "Delete the recording",
+                    move |s: &mut Studio, _: &mut Tx| s.dropping = Some(gone.clone()),
+                ))
+        },
+        None,
+    )
 }
 
 /// Where the words go, as one plain line.

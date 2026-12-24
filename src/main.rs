@@ -1355,7 +1355,7 @@ fn preview_take(c: &mut Capsule, view: &str, style: &str, flags: &[&str]) {
     c.status.locked = has("locked");
     c.status.marked = has("marked");
     c.status.into = Some("Notes".into());
-    c.status.warning = has("warned").then(|| "Could not switch back to your app.".into());
+    c.status.warning = has("warned").then(|| session::AWAY.into());
     c.status.notice = has("notice")
         .then(|| "Waiting for system audio. If macOS is asking, allow Wrat Audio.".into());
     c.named = has("named").then_some("destination");

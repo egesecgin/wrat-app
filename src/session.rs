@@ -18,6 +18,7 @@
 //! | `FilesTimed(paths, format)` | as `Files`, and writes a file beside each: `status.saved` |
 //! | `SaveFile(Save)` | a transcribed file's words as text or with their times: `status.saved` |
 //! | `Retry` | `status.retry` names what failed last; it is transcribed again and not pasted |
+//! | `FinishTake(path)`, `DropTake(path)` | one of `status.takes`: transcribed and not pasted, or deleted |
 //! | `PasteLast` | the newest entry of the history, into the app in front |
 //!
 //! * `meetings.recording`: `paused`, `seconds`, `problem` (a sentence, or none).
@@ -47,6 +48,7 @@
 //! dictated is then also in the meeting, as "You".
 
 mod hand;
+mod kept;
 mod lent;
 mod meetings;
 
@@ -68,6 +70,8 @@ use wrat_core::segments::{self, Format, Segment};
 use wrat_core::take::{self, FileJob, TakeDone, TakeJob, Timed};
 use wrat_core::{clipboard, history, notes, paste, polish};
 
+pub use hand::AWAY;
+pub use kept::{Unfinished, list as unfinished_takes};
 use lent::{Board, Lent, Pending};
 pub use meetings::{Ask, KEPT, METER, Meetings, Recording, SIDE, Waiting, WriteUp, demo_meeting};
 
@@ -115,6 +119,9 @@ pub enum Cmd {
     Meeting(Ask),
     /// Paste the newest text of the history again.
     PasteLast,
+    /// Transcribe one of `Status::takes`, or delete it.
+    FinishTake(PathBuf),
+    DropTake(PathBuf),
     /// Transcribe what failed last once more, see `Status::retry`.
     Retry,
     Quit,
@@ -208,6 +215,8 @@ pub struct Status {
     /// What could be transcribed again after it failed: a file's name, or
     /// "the last take".
     pub retry: Option<String>,
+    /// Takes that were cut short by the end of the app, newest first.
+    pub takes: Vec<Unfinished>,
     pub meetings: Meetings,
 }
 
@@ -237,6 +246,7 @@ impl Default for Status {
             scratched: false,
             saved: None,
             retry: None,
+            takes: Vec::new(),
             meetings: Meetings::default(),
         }
     }
@@ -367,6 +377,9 @@ fn grab_selection() -> Result<Option<(String, Option<String>)>, String> {
 /// What Edit selection says when nothing can rewrite.
 pub const EDIT_NEEDS_REWRITE: &str =
     "Edit selection needs an AI rewrite: choose one under Post-processing";
+
+/// Comes before the path of a recording in the reason a take failed.
+const SAFE: &str = "Your recording is safe: ";
 
 /// What it says while the last take is still on its way.
 pub const EDIT_WAITS: &str =
@@ -520,6 +533,7 @@ struct Sent {
     /// How far the job has got (transcribing or polishing), set by the job.
     progress: Arc<AtomicU8>,
     words: Option<Result<TakeDone, String>>,
+    wav: PathBuf,
     kept: Option<PathBuf>,
     front: Option<String>,
     front_name: Option<Receiver<String>>,
@@ -800,7 +814,9 @@ impl Session {
     fn run(mut self, rx: Receiver<Cmd>) {
         let mut last = Instant::now();
         self.look_for_unfinished();
-        if !self.status.meetings.unfinished.is_empty() {
+        kept::sweep();
+        self.look_for_takes();
+        if !self.status.meetings.unfinished.is_empty() || !self.status.takes.is_empty() {
             self.publish();
         }
         loop {
@@ -912,11 +928,24 @@ impl Session {
                     self.publish();
                 }
             }
+            Cmd::FinishTake(path) => {
+                self.queue_files(vec![path], None);
+                self.look_for_takes();
+                self.publish();
+            }
+            Cmd::DropTake(path) => {
+                if kept::is_one(&path) {
+                    let _ = std::fs::remove_file(path);
+                }
+                self.look_for_takes();
+                self.publish();
+            }
             Cmd::CancelFiles => {
                 self.files.clear();
                 if let Some(work) = self.file.take() {
                     work.cancel.store(true, Ordering::Relaxed);
                 }
+                self.look_for_takes();
                 self.files_done = 0;
                 self.status.file = None;
                 self.status.file_problem = Some(take::CANCELLED.into());
@@ -924,7 +953,7 @@ impl Session {
             }
             Cmd::SetAdjusting(on) => (self.out.adjusting_changed)(on),
             Cmd::Quit => {
-                self.capture = None;
+                self.keep_takes();
                 self.give_back_clipboard();
                 let board = self.clipboard();
                 if let Some(before) = self.pending.recall(&board) {
@@ -939,6 +968,68 @@ impl Session {
             }
         }
         true
+    }
+
+    /// The app is going: what was said and is not text yet is offered at the
+    /// next launch. An edit goes, as its selection does.
+    fn keep_takes(&mut self) {
+        let wav = self.wav.take();
+        if let Some(capture) = self.capture.take() {
+            // However it closed, what is in the file is what there is.
+            let _ = capture.finish();
+            match wav {
+                Some(wav) if self.command => drop(std::fs::remove_file(wav)),
+                Some(wav) => drop(kept::keep(&wav)),
+                None => {}
+            }
+        }
+        for sent in std::mem::take(&mut self.sent) {
+            let words = sent
+                .words
+                .or_else(|| sent.rx.as_ref().and_then(|rx| rx.try_recv().ok()));
+            self.kept = sent.kept;
+            match words {
+                Some(Ok(done)) if done.text.trim().is_empty() => {
+                    if let Some(said) = done.raw {
+                        self.keep(&said, None);
+                    }
+                }
+                Some(Ok(done)) => self.keep(&done.text, done.raw),
+                Some(Err(e)) => {
+                    if let Some((_, wav)) = e.rsplit_once(SAFE) {
+                        kept::keep(std::path::Path::new(wav));
+                    }
+                }
+                None if sent.command => drop(std::fs::remove_file(&sent.wav)),
+                // Its engine has the recording open, or is still to get it.
+                None if sent.wav.is_file() => {
+                    if kept::keep(&sent.wav).is_some()
+                        && let Some(copy) = TakeJob::kept(self.kept.as_ref())
+                    {
+                        let _ = std::fs::remove_file(copy);
+                    }
+                }
+                None => {
+                    if let Some(copy) = TakeJob::kept(self.kept.as_ref()) {
+                        kept::keep(&copy);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The takes of earlier runs that are still to be transcribed, but not
+    /// one that is on its way or has a "Try again" of its own.
+    fn look_for_takes(&mut self) {
+        let busy = self
+            .files
+            .iter()
+            .chain(self.file.as_ref().map(|work| &work.ask))
+            .chain(&self.failed)
+            .map(|ask| ask.path.clone())
+            .collect::<Vec<_>>();
+        self.status.takes = kept::list();
+        self.status.takes.retain(|t| !busy.contains(&t.path));
     }
 
     /// Throw the take being recorded away.
@@ -1133,7 +1224,11 @@ impl Session {
                 drop(tx.send(done))
             })
             .expect("could not start a file transcription");
-        let name = wrat_core::media::file_name(&ask.path);
+        let name = if kept::is_one(&ask.path) {
+            "the unfinished take".into()
+        } else {
+            wrat_core::media::file_name(&ask.path)
+        };
         self.status.file = Some(FileStatus {
             name: name.clone(),
             stage: FileStage::Converting,
@@ -1189,6 +1284,7 @@ impl Session {
         self.files_done += 1;
         self.file_finished(&work, result);
         self.next_file();
+        self.look_for_takes();
         self.publish();
     }
 
@@ -1219,6 +1315,12 @@ impl Session {
                 return;
             }
         };
+        // A take of an earlier run: from here on it is like any other.
+        let audio = if kept::is_one(&work.ask.path) {
+            kept::done(&work.ask.path, self.cfg.keep_recordings)
+        } else {
+            Some(work.ask.path.clone())
+        };
         let engine = wrat_core::engine::resolve(&self.cfg);
         let entry = history::Entry {
             before: None,
@@ -1231,7 +1333,9 @@ impl Session {
             engine,
             // The file itself: "Show in Finder" finds it, and the history
             // says which file it was.
-            audio: Some(work.ask.path.to_string_lossy().to_string()),
+            audio: audio
+                .as_ref()
+                .map(|path| path.to_string_lossy().to_string()),
             raw: done.raw.clone(),
         };
         history::append(&entry);
@@ -1246,7 +1350,7 @@ impl Session {
         self.status.scratched = false;
         self.status.saved = done.saved.filter(|_| times.is_none());
         self.times = times.unwrap_or_default();
-        self.status.timed = (!self.times.is_empty()).then(|| work.ask.path.clone());
+        self.status.timed = audio.filter(|_| !self.times.is_empty());
         (self.out.history_changed)();
     }
 
@@ -1522,11 +1626,14 @@ impl Session {
         let (wav, seconds) = match finished {
             Ok(pair) => pair,
             Err(e) => {
-                // Half a file is no use to anyone.
-                if let Some(path) = path {
-                    let _ = std::fs::remove_file(path);
-                }
                 self.give_back_clipboard();
+                // Most of it is in the file, as a full disk leaves it.
+                let said = path.filter(|_| !self.command);
+                let Some(path) = said.and_then(|path| kept::keep(&path)) else {
+                    return self.set_phase(Phase::Failed(e));
+                };
+                let e = format!("{e}. {SAFE}{}", path.display());
+                self.can_retry(path);
                 return self.set_phase(Phase::Failed(e));
             }
         };
@@ -1544,6 +1651,7 @@ impl Session {
         job.clean = polish::cleans(&self.cfg, self.status.marked);
         self.stopped_at = Some(Instant::now());
         self.sent.push_back(Sent {
+            wav: job.wav.clone(),
             kept: job.archive.clone(),
             job: Some(job),
             rx: None,
@@ -1785,14 +1893,8 @@ impl Session {
             Ok(done) => done,
             Err(e) => {
                 self.give_back_clipboard();
-                if let Some((_, wav)) = e.rsplit_once("Your recording is safe: ") {
-                    self.failed = Some(FileAsk {
-                        path: wav.into(),
-                        format: None,
-                        to: None,
-                        again: false,
-                    });
-                    self.status.retry = Some("the last take".into());
+                if let Some((_, wav)) = e.rsplit_once(SAFE) {
+                    self.can_retry(wav.into());
                 }
                 return self.set_phase(Phase::Failed(e));
             }
@@ -1839,6 +1941,18 @@ impl Session {
         }
         (self.out.history_changed)();
         self.set_phase(Phase::Done { pasted });
+    }
+
+    /// The last take's recording is here and can be transcribed again.
+    fn can_retry(&mut self, path: PathBuf) {
+        self.failed = Some(FileAsk {
+            path,
+            format: None,
+            to: None,
+            again: false,
+        });
+        self.status.retry = Some("the last take".into());
+        self.look_for_takes();
     }
 
     /// A take's words, and its recording if that is kept, in the history.
@@ -2796,15 +2910,169 @@ mod tests {
         assert!(!path.exists(), "the cancelled take's wav is gone");
     }
 
+    /// A take of this many seconds where takes are recorded, as run `pid` left
+    /// it: its header does not say how long it is.
+    fn cut_short(pid: u32, seconds: usize) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("wrat-rec-1700000000-{pid}-0.wav"));
+        let mut bytes = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        bytes.extend(16_000u32.to_le_bytes());
+        bytes.extend(32_000u32.to_le_bytes());
+        bytes.extend(b"\x02\0\x10\0data\0\0\0\0");
+        assert_eq!(bytes.len(), 44);
+        bytes.extend(std::iter::repeat_n([1u8, 2], seconds * 16_000).flatten());
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// How long a wav says it is.
+    fn says(path: &std::path::Path) -> usize {
+        let bytes = std::fs::read(path).unwrap();
+        u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize / 32_000
+    }
+
+    /// The disk is full as a take is closed: what is in the file is kept, can
+    /// be heard and is offered again. Only a file with nothing in it goes.
     #[test]
-    fn a_recording_that_cannot_be_closed_is_deleted() {
+    fn a_recording_that_cannot_be_closed_can_be_tried_again() {
         let (mut s, _) = session();
-        let path = wav("unfinished");
+        s.run_file = words_of;
+        let path = cut_short(std::process::id(), 2);
         s.wav = Some(path.clone());
         s.status.phase = Phase::Recording;
         s.stopped(Err("could not finalize the recording".into()));
-        assert!(matches!(s.status.phase, Phase::Failed(_)));
-        assert!(!path.exists());
+        assert!(matches!(&s.status.phase, Phase::Failed(why) if why.contains(SAFE)));
+        assert_eq!(s.status.retry.as_deref(), Some("the last take"));
+        let kept = s.failed.clone().unwrap().path;
+        assert_eq!(says(&kept), 2);
+        assert!(!path.exists() && s.status.takes.is_empty(), "offered once");
+        s.handle(Cmd::Retry);
+        settle_files(&mut s);
+        assert!(s.status.last.as_deref().unwrap().starts_with("words of"));
+        assert!(!kept.exists() && s.status.last_file.is_none());
+
+        let empty = wav("nothing-in-it");
+        s.wav = Some(empty.clone());
+        s.status.phase = Phase::Recording;
+        s.stopped(Err("could not finalize the recording".into()));
+        assert_eq!(s.status.retry, None);
+        assert!(!empty.exists());
+    }
+
+    /// Quitting with one take being transcribed, one waiting and one being
+    /// recorded loses none of them, and leaves nothing in the temp folder.
+    #[test]
+    fn quitting_keeps_the_takes_that_are_not_text_yet() {
+        let (mut s, _) = session();
+        for t in kept::list() {
+            std::fs::remove_file(t.path).unwrap();
+        }
+        s.open = |_, path, _| Capture::stand_in(path, vec![0.2; 1600]);
+        s.run_take = |_, _| {
+            std::thread::sleep(Duration::from_secs(60));
+            Err("too late".into())
+        };
+        speak(&mut s);
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        speak(&mut s);
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        speak(&mut s);
+        let mut recorded = vec![s.wav.clone().unwrap()];
+        recorded.extend(s.sent.iter().map(|sent| sent.wav.clone()));
+        assert_eq!(recorded.len(), 3);
+        assert!(!s.handle(Cmd::Quit));
+        assert!(recorded.iter().all(|wav| !wav.exists()));
+
+        // The next launch.
+        let (mut s, _) = session();
+        s.look_for_takes();
+        let takes = s.status.takes.clone();
+        assert_eq!(takes.len(), 3);
+        assert!(takes.iter().all(|t| t.seconds.unwrap() > 0.4), "{takes:?}");
+        s.run_file = |job, _, _| {
+            Ok(TakeDone {
+                text: format!("{} bytes", std::fs::metadata(&job.path).unwrap().len()),
+                ..TakeDone::default()
+            })
+        };
+        s.paste = |_| panic!("pasted long after it was said");
+        s.cfg.keep_recordings = true;
+        s.cfg.save();
+        s.handle(Cmd::FinishTake(takes[0].path.clone()));
+        assert_eq!(s.status.takes.len(), 2, "on its way");
+        settle_files(&mut s);
+        assert!(s.status.last.as_deref().unwrap().ends_with("bytes"));
+        let entry = history::last().unwrap();
+        assert!(std::path::Path::new(entry.audio.as_ref().unwrap()).exists());
+        assert_eq!(entry.source_file(), None, "a take, not a file");
+        s.handle(Cmd::DropTake(takes[1].path.clone()));
+        assert!(!takes[1].path.exists());
+        assert_eq!(s.status.takes, takes[2..]);
+        // Not a recording of wrat's: left alone.
+        let other = media("mine.wav");
+        s.handle(Cmd::DropTake(other.clone()));
+        assert!(other.exists());
+        s.handle(Cmd::DropTake(takes[2].path.clone()));
+        std::fs::remove_file(entry.audio.unwrap()).unwrap();
+        s.cfg = Config::default();
+        s.cfg.save();
+    }
+
+    /// Words that were waiting for their turn go to the history.
+    #[test]
+    fn quitting_keeps_words_that_were_not_pasted_yet() {
+        let (mut s, _) = session();
+        s.open = |_, path, _| Capture::stand_in(path, vec![0.2; 1600]);
+        s.run_take = |job, _| {
+            let _ = std::fs::remove_file(job.wav);
+            Ok(TakeDone {
+                text: "Said in time.".into(),
+                ..TakeDone::default()
+            })
+        };
+        speak(&mut s);
+        s.handle(Cmd::Fired(Fired::Press(None)));
+        speak(&mut s);
+        until(&mut s, |s| s.sent[0].words.is_some());
+        assert!(!s.handle(Cmd::Quit));
+        assert_eq!(history::last().unwrap().text, "Said in time.");
+        for t in kept::list() {
+            std::fs::remove_file(t.path).unwrap();
+        }
+    }
+
+    /// What a run that is over left in the temp folder: its takes are offered,
+    /// the rest goes. A run that is still going keeps its files.
+    #[test]
+    fn leftovers_of_earlier_runs_are_offered_or_deleted() {
+        let (mut s, _) = session();
+        // More than any process id.
+        let over = 99_999_999;
+        let long = cut_short(over, 3);
+        let mine = cut_short(std::process::id(), 3);
+        let temp = |name: String| {
+            let path = std::env::temp_dir().join(name);
+            std::fs::write(&path, b"RIFF").unwrap();
+            path
+        };
+        let slip = temp(format!("wrat-rec-1700000001-{over}-1.wav"));
+        let voice = temp(format!("wrat-meter-{over}.wav"));
+        let times = temp(format!("wrat-times-{over}-7.srt"));
+        let piece = temp(format!("wrat-piece-{over}-0.wav"));
+        let live = temp(format!("wrat-rec-1700000000-{over}-0.live.wav"));
+        let file = temp(format!("wrat-file-1700000000000-{over}-0.m4a"));
+        let other = temp("wrat-notes.wav".into());
+        kept::sweep();
+        let gone = [&long, &slip, &voice, &times, &piece, &live, &file];
+        assert!(gone.iter().all(|p| !p.exists()));
+        assert_eq!(kept::list().len(), 1, "one take, nothing else");
+        assert!(mine.exists() && other.exists());
+        s.look_for_takes();
+        let take = s.status.takes[0].clone();
+        assert_eq!((take.started, take.seconds), (1_700_000_000, Some(3.0)));
+        assert_eq!(says(&take.path), 3);
+        for path in [&mine, &other, &take.path] {
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]

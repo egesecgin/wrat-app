@@ -262,6 +262,8 @@ pub struct Studio {
     wish: TextEdit,
     /// What a transcribed file is to be saved as, see `segments::Format`.
     save_as: &'static str,
+    /// The unfinished take whose deletion is being asked about.
+    dropping: Option<std::path::PathBuf>,
     /// The meetings that were, and what is going on with them.
     pub held: meetings_page::Held,
     /// Today's notes, newest first: the time and the words.
@@ -364,6 +366,7 @@ impl Studio {
             asking: None,
             wish: TextEdit::new(""),
             save_as: "srt",
+            dropping: None,
             held: Default::default(),
             today: Vec::new(),
             one_file: None,

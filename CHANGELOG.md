@@ -21,6 +21,7 @@ shows when it is offered as an update. `scripts/release.sh <version>` turns
 - A take is pasted only into the app it was started in. If that app does not come back to the front, the text is copied and the capsule says why.
 - Keep my clipboard gives back what was there after two quick takes, and leaves alone anything copied right after a paste.
 - The shortcut works while the last take is still being transcribed: the next one starts at once, and both are pasted in order when it stops.
+- Quitting keeps a take that is being recorded or transcribed. Dictate offers to transcribe it or delete it at the next launch.
 - A failed take or file says what happened and has a "Try again" button.
 - An update check that gets no answer says "Could not check". It used to say "Up to date".
 - `⌘1` to `⌘9` follow the new order of the sidebar.

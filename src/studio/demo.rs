@@ -60,7 +60,8 @@ pub fn dress(s: &mut Studio, tab: &str) {
 /// The last touches on a made-up window: a setup step in the state asked
 /// for (`denied`, `allowed`, `heard`, `pressed`, `said`), the display in
 /// place of the capsule (`stage`), a meeting in the state asked for (see
-/// `demo_meeting`), a transcribed file (`file`), or nothing at all
+/// `demo_meeting`), a transcribed file (`file`), a take cut short by quitting
+/// (`unfinished`) or not pasted (`away`), or nothing at all
 /// (`empty`). And the pictures a real window draws when it needs them.
 pub fn finish(s: &mut Studio, tab: &str, state: &str) {
     if s.setup.is_some() {
@@ -88,6 +89,16 @@ pub fn finish(s: &mut Studio, tab: &str, state: &str) {
         _ => Vec::new(),
     };
     demo_meeting(&mut s.status.meetings, &flags);
+    if state == "unfinished" {
+        s.status.takes = vec![crate::session::Unfinished {
+            path: "/tmp/wrat-unfinished-1.wav".into(),
+            started: search::day_start(search::now(), 0) + 32_520,
+            seconds: Some(72.0),
+        }];
+    }
+    if state == "away" {
+        s.status.warning = Some(crate::session::AWAY.into());
+    }
     if state == "empty" {
         s.held.past.clear();
         s.today.clear();

@@ -5,7 +5,7 @@
 //! Besides `dictate`, `system`, `note`, `paste-last`, `meeting` and the names
 //! of the during-a-take keys, a step may be something the main window asks
 //! for: `pause`, `resume`, `discard`, `finish-unfinished`,
-//! `discard-unfinished`, `paste`, `retry`, `srt=/a/file` (or another format)
+//! `discard-unfinished`, `finish-take`, `drop-take`, `paste`, `retry`, `srt=/a/file` (or another format)
 //! to transcribe a file with times, and `quit`.
 
 use crate::session::{Ask, Cmd};
@@ -59,6 +59,8 @@ fn asked(what: &str) -> Option<Cmd> {
         "discard-unfinished" => Cmd::Meeting(Ask::DiscardUnfinished(newest()?)),
         "paste" => Cmd::PasteLast,
         "retry" => Cmd::Retry,
+        "finish-take" => Cmd::FinishTake(crate::session::unfinished_takes().first()?.path.clone()),
+        "drop-take" => Cmd::DropTake(crate::session::unfinished_takes().first()?.path.clone()),
         _ => {
             let (ext, path) = what.split_once('=')?;
             Cmd::FilesTimed(vec![path.into()], Format::from_ext(ext)?)

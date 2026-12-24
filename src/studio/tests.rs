@@ -2960,3 +2960,45 @@ fn the_rewrite_page_says_when_words_are_sent() {
         assert!(on_page(&rt).iter().any(|t| t.contains(words)), "{words}");
     }
 }
+
+/// A take that quitting cut short is a quiet row on Dictate: it can be
+/// transcribed, or deleted once that is confirmed.
+#[test]
+fn an_unfinished_take_is_offered_on_dictate() {
+    let mut rt = window();
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.state.tx = Some(tx);
+    settle(&mut rt);
+    assert!(rt.find("take-finish").is_none());
+    let path = std::path::PathBuf::from("/tmp/wrat-unfinished-1.wav");
+    rt.state.status.takes = vec![crate::session::Unfinished {
+        path: path.clone(),
+        started: search::now(),
+        seconds: Some(72.4),
+    }];
+    settle(&mut rt);
+    assert!(on_page(&rt).iter().any(|t| t == "1:12"));
+    // The row comes up.
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let sent = |rt: &mut Runtime<Studio>, key: &str| {
+        click(rt, key);
+        settle(rt);
+        rx.try_iter()
+            .filter(|c| matches!(c, Cmd::FinishTake(_) | Cmd::DropTake(_)))
+            .map(|c| format!("{c:?}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sent(&mut rt, "take-finish"),
+        [format!("{:?}", Cmd::FinishTake(path.clone()))]
+    );
+    assert!(sent(&mut rt, "take-drop").is_empty(), "asked first");
+    assert!(sent(&mut rt, "take-no").is_empty());
+    assert!(sent(&mut rt, "take-drop").is_empty());
+    assert_eq!(
+        sent(&mut rt, "take-yes"),
+        [format!("{:?}", Cmd::DropTake(path))]
+    );
+}
